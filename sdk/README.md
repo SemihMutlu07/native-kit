@@ -157,7 +157,7 @@ Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)`
 | `preview_open`, `preview_navigate`, `preview_resize`, `preview_status` | `tabId`, `url`, `title`, `loading`, `viewport`, `visible`, `backend`, `clockMode`, Scene `reloadRequired` |
 | `preview_act`, `preview_evaluate`, `preview_send` | `value` containing the JSON result |
 | `preview_snapshot` | Status, `dom`, `accessibilityTree`, `interactiveElements`, `consoleEntries`, `networkEntries`, optional PNG. `save` without `output` writes a temporary PNG and returns `screenshotPath` |
-| `preview_capture`, `film_frames` | `text` and `screenshot` with base64 `data`, `mimeType`, `width`, `height`. Over MCP `data` is `null` and the PNG is in the image block. With `output`, read `screenshotPath`, `width`, `height` |
+| `preview_capture`, `film_frames` | `text` and `screenshot` with base64 `data`, `mimeType`, `width`, `height`. With `output`, read `screenshotPath`, `width`, `height` |
 | `preview_trace`, `preview_cookies`, `preview_receive` | Trace returns `consoleEntries` and `networkEntries`. Cookies returns `cookies`. Receive drains `messages` |
 | `preview_wait_for` | `value` set to true on success |
 | `preview_set_cookies` | `written` preference count |
@@ -172,6 +172,8 @@ Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)`
 | `tab_fork` | Cloned tab status with `forkedFrom` (requires `backend='scene'`) |
 | `clock_step` | Updated `tabId`, `clockMode`, `clockMs`, `frameSeq` (requires `backend='scene'`) |
 | `scene_render` | `capability`, `tabId`, `text` and `screenshot` or `screenshotPath` (or `iosurfaceId` on `backend='scene'`) |
+
+Over MCP, every inline `screenshot.data` is `null` and the PNG is in the image block.
 
 Viewport dimensions and pointer coordinates use CSS pixels. PNG dimensions use backing pixels. For a screenshot click, convert each axis separately, for example `x = pixelX * viewport.width / screenshot.width`.
 
