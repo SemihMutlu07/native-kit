@@ -66,15 +66,20 @@ pub fn Tool.schema_for(tool: Tool, domain: str) -> str { tool.schema_for_version
 
 pub fn Tool.schema_for_version(tool: Tool, domain: str, version: u64) -> str {
     let props: Vec<str> = []
+    // Without the Scene engine, preview_open takes no fixtures and offers WebKit alone.
+    let wk_only = tool.name == "preview_open" && !tool.optional.contains("network")
     for keys in [tool.required.clone(), tool.optional.clone()] {
-        for key in keys { props.push("\"$key\":${property_for(tool.name, key)}") }
+        for key in keys {
+            let property = if !wk_only || (key != "backend" && key != "clock") { property_for(tool.name, key) }
+                else if key == "backend" { r#"{"type":"string","enum":["auto","wk"]}"# }
+                else { r#"{"type":"string","enum":["live"]}"# }
+            props.push("\"$key\":$property")
+        }
     }
     let fields = std.text.join(props, ",")
     let desc = std.json.encode(tool.description)
     let req = std.json.encode(tool.required)
-    let source = if tool.name == "media_transcode" && !tool.optional.contains("audioPath") {
-        r#","oneOf":[{"required":["path"]},{"required":["iosurfaceIds"]},{"required":["sceneTabId","frameCount"]}],"dependentRequired":{"frameCount":["sceneTabId"],"sceneTabId":["frameCount"]},"not":{"required":["path","fps"]}"#
-    } else if tool.name == "media_transcode" {
+    let source = if tool.name == "media_transcode" && tool.optional.contains("sceneTabId") {
         r#","oneOf":[{"required":["path"]},{"required":["iosurfaceIds"]},{"required":["sceneTabId","frameCount"]}],"dependentRequired":{"frameCount":["sceneTabId"],"sceneTabId":["frameCount"],"audioOffsetMs":["audioPath"]},"not":{"anyOf":[{"required":["path","fps"]},{"required":["path","audioPath"]}]}"#
     } else if tool.name == "preview_check" {
         r#","not":{"required":["deep","replay"],"properties":{"deep":{"const":true}}}"#
