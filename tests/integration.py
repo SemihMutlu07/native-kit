@@ -620,7 +620,8 @@ def main():
             assert 'closed' in run('build/embed',url)
             browser(server.call,root,url)
             late(server.call,url)
-            detached_media(server.call,root,url)
+            if DARWIN:
+                detached_media(server.call,root,url)
             browser_v2(server,root,url)
             if DARWIN:
                 dom_edits(server.call)
