@@ -8,6 +8,7 @@ fn check_script() -> str {
         version: 1, backend: 'wk', input: 'synthetic', height: 844, limited: false,
         pages: 0, layouts: 0, states: 0, actions: 0, issues: [], incomplete: [], warnings: [],
     };
+    let probe = null;
     const groups = new Map();
     const allWidths = Array.from({length: 1121}, (_, i) => 320 + i);
     const primary = [390, 1280];
@@ -31,6 +32,10 @@ fn check_script() -> str {
     }
 
     function record(state, check, target, detail) {
+        if (probe) {
+            if (probe.check === check && probe.selector === target) probe.found = true;
+            return;
+        }
         const {page, width, steps, height = report.height} = state;
         // The stress pass adds only failures that the real label did not have.
         if (state.variant === 'long-text') {
@@ -62,7 +67,7 @@ fn check_script() -> str {
 
     let shots = 0;
     async function capture(start, width, height = report.height) {
-        if (!options.save || shots >= 8 || start === report.issues.length) return;
+        if (probe || !options.save || shots >= 8 || start === report.issues.length) return;
         const doc = document.querySelector('iframe').contentDocument;
         const win = doc.defaultView, original = win.scrollY, files = new Map();
         const scroll = top => win.scrollTo({top, behavior:'instant'});
@@ -85,7 +90,7 @@ fn check_script() -> str {
     }
 
     function incomplete(reason) {
-        if (!report.incomplete.includes(reason)) report.incomplete.push(reason);
+        if (!probe && !report.incomplete.includes(reason)) report.incomplete.push(reason);
     }
 
     function named(el) {
@@ -498,6 +503,7 @@ fn check_script() -> str {
             report.pages++;
         }
     }
+    if (options.minimize) report.minimized = await minimize(report.issues);
     for (const issue of report.issues) issue.widths = ranges(issue.widths);
     report.status = report.incomplete.length ? 'incomplete' : report.issues.length ? 'fail' : 'pass';
     return report;

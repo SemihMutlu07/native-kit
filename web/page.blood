@@ -36,7 +36,7 @@ fn with_boxes(body: str) -> str {
 /// explicit evaluation and local app event delivery run with page globals.
 pub fn script(name: str) -> str {
     match name {
-        "preview_check" => check_script(),
+        "preview_check" => "${minimize_script()}${check_script()}",
         "preview_open" => r#"
             (() => {
               const send = (level, values) => {

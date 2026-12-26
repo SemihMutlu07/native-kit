@@ -34,6 +34,7 @@ test-scene: adapters check test-worker
 	build/scene_view
 test-check: all
 	python3 -B tests/check.py
+	python3 -B tests/minimize.py
 test: test-scene test-check
 	clang -fobjc-arc -Wall -Wextra -Werror tests/background.m -framework AppKit -framework CoreGraphics -o build/background
 	python3 tests/integration.py

@@ -4,6 +4,7 @@ fn check(args: Vec<str>) -> u8 needs { kit.Native, std.sys.Stdio } {
     let path = ""
     let json = args.contains("--json")
     let deep = args.contains("--deep")
+    let minimize = args.contains("--minimize")
     let replay = ""
     let directory = ""
     let i: u64 = 1
@@ -20,7 +21,7 @@ fn check(args: Vec<str>) -> u8 needs { kit.Native, std.sys.Stdio } {
             i += 1
             continue
         }
-        if arg == "--json" || arg == "--deep" { continue }
+        if arg == "--json" || arg == "--deep" || arg == "--minimize" { continue }
         if arg == "--help" || arg == "-h" {
             let help = r#"Usage: dormer check [PATH] [--deep | --replay REPORT.json] [--save DIR] [--json]
 
@@ -28,6 +29,7 @@ Check a trusted local HTML file or build folder at widths from 320 to 1440px.
 With no path, look for index.html in dist, out, build or the current folder.
 
   --deep           Try longer labels, more interactions and other screen heights
+  --minimize       Shorten failing paths and save verified static repros with --save
   --save DIR       Write report.json and up to eight screenshots to a new folder
   --replay FILE    Repeat failing cases from a saved JSON report
   --json           Print one JSON object for an agent or script
@@ -42,7 +44,7 @@ Exit codes: 0 passed, 1 found issues, 2 incomplete or invalid request"#
     }
     let extra = if replay.is_empty() { "" } else { ",\"replay\":${std.json.encode(replay)}" }
     let files = if directory.is_empty() { "" } else { ",\"directory\":${std.json.encode(directory)}" }
-    show_check(kit.call("preview_check", "{\"path\":${std.json.encode(path)},\"deep\":$deep$extra$files}"), json)
+    show_check(kit.call("preview_check", "{\"path\":${std.json.encode(path)},\"deep\":$deep,\"minimize\":$minimize$extra$files}"), json)
 }
 
 fn show_check(result: str, json: bool) -> u8 needs { std.sys.Stdio } {
@@ -104,6 +106,14 @@ fn check_summary(report: std.json.Cursor) -> str fails { std.json.Bad } {
     let layouts = report.field("layouts")?.as_u64()?
     let actions = report.field("actions")?.as_u64()?
     let states = report.field("states")?.as_u64()?
+    if report.get_field("minimized")? is .Some(examples) {
+        let cases = examples
+        while cases.next_elem()? is .Some(example) {
+            let path = example.str_or("html", "actions only")?
+            let target = example.field("selector")?.as_str()?
+            lines.push("Reduced $target  $path")
+        }
+    }
     let warnings = report.field("warnings")?
     while warnings.next_elem()? is .Some(warning) {
         lines.push("Warning: ${warning.as_str()?}")

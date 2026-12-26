@@ -10,7 +10,7 @@ pub struct Tool {
 priv fn kind_for(tool_name: str, key: str) -> str {
     if tool_name == "clock_step" && key == "frames" { return "integer" }
     match key {
-        "includeImage" | "open" | "clear" | "lockOrigin" | "save" | "preferSpeed" | "offscreen" | "marks" | "show" | "blockAssets" | "popups" | "safari" | "native" | "interactiveOnly" | "includePixels" | "deep" => "boolean",
+        "includeImage" | "open" | "clear" | "lockOrigin" | "save" | "preferSpeed" | "offscreen" | "marks" | "show" | "blockAssets" | "popups" | "safari" | "native" | "interactiveOnly" | "includePixels" | "deep" | "minimize" => "boolean",
         "width" | "height" | "count" | "maxSize" | "columns" | "bitrate" | "frameCount" | "fps" | "timeoutMs" | "maxNodes" | "minHitPx" | "step" | "offset" | "limit" => "integer",
         "x" | "y" | "deltaX" | "deltaY" | "minApca" | "minWcag" | "deltaMs" | "threshold" => "number",
         "seconds" | "frames" | "variants" | "paths" | "checks" | "iosurfaceIds" => "array",

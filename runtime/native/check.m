@@ -5,12 +5,21 @@
 @interface DMRCheckEvidence : NSObject <WKScriptMessageHandlerWithReply>
 @property(copy) NSString *folder;
 @property(weak) DMRTab *tab;
-@property NSUInteger count;
+@property NSUInteger count, examples;
 @end
 
 @implementation DMRCheckEvidence
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message
                 replyHandler:(void (^)(id, NSString *))reply {
+    if (message.frameInfo.isMainFrame && self.tab && [message.body isKindOfClass:NSString.class]) {
+        NSData *html = [message.body dataUsingEncoding:NSUTF8StringEncoding];
+        if (html.length > 131072 || self.examples >= 8) return reply(nil, @"Example limit reached");
+        NSString *file = [NSString stringWithFormat:@"repro-%lu.html", (unsigned long)++self.examples];
+        NSError *error = nil;
+        if (![html writeToFile:[self.folder stringByAppendingPathComponent:file]
+                       options:NSDataWritingWithoutOverwriting error:&error]) return reply(nil,error.localizedDescription);
+        return reply(file,nil);
+    }
     NSArray *size = message.body;
     if (!message.frameInfo.isMainFrame || !self.tab || self.count >= 8 ||
         ![size isKindOfClass:NSArray.class] || size.count != 2 ||
@@ -67,6 +76,7 @@ void CheckPages(Object args, NSString *script, Reply done) {
     }
     if (!pages.count) return done(Problem(@"invalid_arguments", @"Expected a local HTML file or folder containing HTML pages"));
     NSMutableDictionary *options = [@{@"pages":pages, @"deep":args[@"deep"] ?: @NO} mutableCopy];
+    options[@"minimize"] = args[@"minimize"] ?: @NO;
     if (args[@"replay"]) {
         NSDictionary *attr = [fs attributesOfItemAtPath:args[@"replay"] error:nil];
         if (![attr.fileType isEqual:NSFileTypeRegular] || attr.fileSize > 1048576)
@@ -139,6 +149,12 @@ void CheckPages(Object args, NSString *script, Reply done) {
             if (evidence) {
                 NSString *output = [evidence.folder stringByAppendingPathComponent:@"report.json"];
                 NSError *error = nil;
+                if ([report[@"minimized"] count]) {
+                    NSString *cases = [evidence.folder stringByAppendingPathComponent:@"repro.json"];
+                    Object minimal = @{@"version":@1, @"issues":report[@"minimized"]};
+                    if (![Encoded(minimal) writeToFile:cases options:NSDataWritingWithoutOverwriting error:&error])
+                        return finish(Failure(error.localizedDescription));
+                }
                 if (![Encoded(report) writeToFile:output options:NSDataWritingWithoutOverwriting error:&error])
                     return finish(Failure(error.localizedDescription));
             }

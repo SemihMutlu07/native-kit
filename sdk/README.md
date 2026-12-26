@@ -35,6 +35,17 @@ The interaction pass starts at 390 and 1280 px and adds up to four widths where 
 
 For agents, use `--json` or call `preview_check` with `{"path":"./dist","deep":true}`. Optional `directory` and `replay` map to `--save` and `--replay`. The CLI exits **0** for a pass, **1** for findings, and **2** for an incomplete run or invalid request. Width ranges include both endpoints. Use the finding’s `height`. When `startWidth` is present, run the steps at that width before resizing. MCP clients can set `timeoutMs` from 100 to 60000.
 
+### Reduce a failure
+
+```sh
+bin/dormer check ./dist --replay proof/report.json --minimize --save small
+bin/dormer check ./dist --replay small/repro.json
+```
+
+For up to eight findings, Dormer tries shorter subsequences of the original actions at one failing width. It keeps the shortest path that still triggers the same check on the same selector. The original report stays intact.
+
+When possible, Dormer also removes unrelated elements and CSS rules from a static copy. It saves HTML only after reloading it and reproducing the finding. The HTML contains no app scripts or form values. Review visible text and styles before sharing. Use `repro.json` against the app for interactive failures.
+
 ## Time travel
 
 Run `bin/dormer debug ./index.html` on a trusted Scene page. Use `show` to read the visible text or `query #menu` to inspect a control. Each action and clock tick gets a step, even when it leaves the display unchanged. A step can fire several timers. Step 0 includes the page’s load handlers.
