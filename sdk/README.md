@@ -1,6 +1,6 @@
 # Dormer SDK
 
-Use the extracted `Dormer` folder on Apple Silicon, macOS 14+. The SDK includes its runtime. Consumers need no Blood compiler. WebKit requires a logged-in desktop session, including for offscreen capture. In the source repo, run `make package` and change into `dist/Dormer` before trying the commands below.
+Use the extracted `Dormer` folder on Apple Silicon, macOS 14+, or Linux x86-64 with WebKitGTK 4.1. Linux ships `libdormer.so`, the CLI, Python, Node, Rust and C clients. Swift, Scene and the check, compare, debug and render commands require macOS. The SDK includes its runtime. Consumers need no Blood compiler. WebKit requires a logged-in desktop session, including for offscreen capture. In the source repo, run `make package` and change into `dist/Dormer` before trying the commands below.
 
 | Host | Entry point | Lifetime |
 | --- | --- | --- |
@@ -151,6 +151,8 @@ Send `{"v":2,"id":7,"name":"preview_status","arguments":{"tabId":"demo"}}`. Read
 
 ## Scene backend
 
+Linux lists only the 24 web and media tools. It rejects Scene-only options with `unsupported_backend`. Use WebKit with a Wayland or X11 display.
+
 `preview_open` defaults to `backend: "wk"`. Use WebKit for HTTP(S), native views, cookies, uploads, IPC and trusted input. WebKit exposes approximate queries, structural diffs, basic audits and current viewport PNGs with `capability: "wk_approx"`. Check `skippedChecks` before treating an empty audit as a pass. A WebKit audit covers the first 500 visible elements and sets `truncated` when more remain.
 
 Use `backend: "scene"` for **trusted** local content only. Open `about:blank` without a root, or pass an absolute directory `root` for a UTF-8 `kit://app/` document. By default QuickJS runs inline scripts, local scripts and modules in the host process. The engine also loads linked CSS, PNG and JPEG images, and local TTF, OTF and WOFF2 fonts. It has no HTTP loader or full browser API.
@@ -177,7 +179,7 @@ Streaming sessions use one dedicated Scene thread. Live waits yield to other tab
 - Forking replays captured document and asset data, events, edits, resizing, scrolling and clock steps. The runtime checks the resulting frame hash and sequence. System randomness and exhausted logs disable replay. The runtime never records OS random bytes for later reproduction. Check for `replay_failed` before relying on a branch. After a failed mutation, `reloadRequired` signals that only the previous frame is safe to inspect. Reload or navigate before editing again.
 - Ordinary QuickJS execution has a 100 ms interrupt budget. Trusted local module startup gets a separate 500 ms thread CPU budget inside a 2 s wall-clock limit for the graph. The heap limit starts at 32 MiB and rises to 64 MiB for rooted modules. These limits do not isolate untrusted content.
 - `scene_audit` reports up to 512 issues. Inspect `truncated` and `skippedChecks`. Shift is measured between frames. Occlusion and contrast are estimates based on geometry and sampled backgrounds.
-- `scene_render` returns a 2× PNG by default. Pass `format: "iosurface"` to receive a process-local, single-use `iosurfaceId`. Unclaimed handles expire when their tab closes, reloads or navigates, so encode before closing it. The oldest handles expire above 24 frames or 256 MiB. Pass matching handles in order to `media_transcode` as `iosurfaceIds`, with `fps` (1 to 120, default 60), `codec` and a fresh absolute MP4 `output`. Omit `path`. The encoder consumes handles even if encoding later fails. It writes video only. The host wraps each IOSurface in a CVPixelBuffer without copying the pixel data. VideoToolbox can perform internal color conversion.
+- `scene_render` returns a 2× PNG by default. Pass `format: "iosurface"` to receive a process-local, single-use `iosurfaceId`. Unclaimed handles expire when their tab closes, reloads or navigates, so encode before closing it. The oldest handles expire above 24 frames or 256 MiB. Pass matching handles in order to `media_transcode` as `iosurfaceIds`, with `fps` (1 to 120, default 60), `codec` and a fresh absolute MP4 `output`. Omit `path`. The encoder consumes handles even if encoding later fails. Video is silent unless you provide an audio track. The host wraps each IOSurface in a CVPixelBuffer without copying the pixel data. VideoToolbox can perform internal color conversion.
 
 ### Optional Scene worker on macOS
 
@@ -257,7 +259,7 @@ For concurrency use `import { Session } from './lib/index.mjs'`, then `const kit
 
 ## C and Rust
 
-Compile the catalog example with `clang examples/catalog.c -Iinclude -Llib -ldormer -Wl,-rpath,@loader_path/lib -o catalog` and run `./catalog`. Keep the header and library from the same build. Sign the library with your app for distribution. The Rust example uses the same ABI.
+Compile the catalog example with `clang examples/catalog.c -Iinclude -Llib -ldormer -Wl,-rpath,@loader_path/lib -o catalog` and run `./catalog`. On Linux use `-Wl,-rpath,'$ORIGIN/lib'` in place of the macOS rpath. Keep the header and library from the same build. Sign the library with your app for distribution. The Rust example uses the same ABI.
 
 ```sh
 rustc --edition 2021 examples/embed.rs -L lib -C link-arg=-Wl,-rpath,@loader_path/lib -o embed

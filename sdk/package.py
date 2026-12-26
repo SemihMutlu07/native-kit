@@ -1,8 +1,9 @@
-"""Build the macOS arm64 SDK from the same Blood packages as the CLI."""
+"""Build the SDK archive from the same Blood packages as the CLI."""
 import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import plistlib
 import re
 import shutil
@@ -16,8 +17,10 @@ BUILD = ROOT / 'build'
 DIST = ROOT / 'dist'
 NAME = 'Dormer'
 MODULE = 'CDormer'
-SLICE = 'macos-arm64'
 METAL = os.getenv('GPU') == '1'
+DARWIN = sys.platform == 'darwin'
+ARCH = {'x86_64': 'x86_64', 'amd64': 'x86_64', 'aarch64': 'arm64', 'arm64': 'arm64'}[platform.machine()]
+SLICE = f'macos-{ARCH}' if DARWIN else f'linux-{ARCH}'
 
 
 def build_swift(package, work):
@@ -138,9 +141,12 @@ def declarations(catalog):
             fields.append(f'  {name}{optional}: {ts_type(prop)};')
         required = '' if schema['required'] else '?'
         args = tool['name'] + '_args'
-        if tool['name'] == 'media_transcode':
+        if tool['name'] == 'media_transcode' and 'audioPath' not in schema['properties']:
+            lines.extend([f'export type {args} = {{', *fields,
+                          '} & {path: string; fps?: never; iosurfaceIds?: never; sceneTabId?: never; frameCount?: never};'])
+        elif tool['name'] == 'media_transcode':
             lines.extend([f'export type {args} = {{', *fields, '} & (',
-                          '  | { path: string; iosurfaceIds?: never; sceneTabId?: never; frameCount?: never; fps?: never; audioPath?: never; audioOffsetMs?: never; fps?: never }',
+                          '  | { path: string; iosurfaceIds?: never; sceneTabId?: never; frameCount?: never; fps?: never; audioPath?: never; audioOffsetMs?: never }',
                           '  | { path?: never; iosurfaceIds: number[]; sceneTabId?: never; frameCount?: never }',
                           '  | { path?: never; iosurfaceIds?: never; sceneTabId: string; frameCount: number })',
                           '  & ({audioPath: string} | {audioOffsetMs?: never});'])
@@ -160,20 +166,28 @@ def declarations(catalog):
 
 
 def assemble(package, work):
-    build_swift(package, work)
-    for target, source in {
-        'bin/dormer-worker': BUILD / 'dormer-worker',
+    if DARWIN:
+        build_swift(package, work)
+    copies = {
         'bin/dormer': BUILD / 'dormer', 'include/dormer.h': BUILD / 'dormer.h',
-        'lib/libdormer.dylib': BUILD / 'libdormer.dylib', 'lib/dormer.node': BUILD / 'dormer.node',
+        'lib/dormer.node': BUILD / 'dormer.node',
         'examples/embed.rs': ROOT / 'examples/embed.rs', 'LICENSE': ROOT / 'LICENSE',
         'lib/index.mjs': BUILD / 'index.mjs', 'README.md': SDK / 'README.md',
         'python/dormer.py': SDK / 'python/dormer.py',
-    }.items():
+    }
+    if DARWIN:
+        copies['bin/dormer-worker'] = BUILD / 'dormer-worker'
+    lib = 'libdormer.dylib' if DARWIN else 'libdormer.so'
+    copies['lib/' + lib] = BUILD / lib
+    for target, source in copies.items():
         path = package / target
-        path.parent.mkdir(exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, path)
+    ignore = ['.build', '.swiftpm', '__pycache__', '.DS_Store']
+    if not DARWIN:
+        ignore.append('Desktop')
     shutil.copytree(SDK / 'examples', package / 'examples', dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns('.build', '.swiftpm', '__pycache__', '.DS_Store'))
+                    ignore=shutil.ignore_patterns(*ignore))
     catalog = json.loads(subprocess.check_output([package / 'bin/dormer', 'list']))
     (package / 'lib/index.d.mts').write_text(declarations(catalog))
     (package / 'tools.json').write_text(json.dumps(catalog, indent=2) + '\n')

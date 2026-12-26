@@ -2,11 +2,11 @@
 
 Dormer lets Mac apps, scripts and AI agents open web pages, click buttons, inspect layouts and take screenshots. It can also turn a local HTML animation into an MP4.
 
-**Early alpha.** APIs may change. Dormer runs on Apple Silicon Macs with macOS 14 or later.
+**Early alpha.** APIs may change. The full SDK runs on Apple Silicon Macs with macOS 14 or later. Linux has an experimental WebKitGTK and media backend.
 
 ## Check a site
 
-From a project with a trusted local build, run this with Dormer on your PATH. You can also use `build/dormer` from this repo or `bin/dormer` from the SDK.
+On macOS, from a project with a trusted local build, run this with Dormer on your PATH. You can also use `build/dormer` from this repo or `bin/dormer` from the SDK.
 
 ```sh
 dormer check
@@ -70,8 +70,14 @@ Look for `{"value":"Waiting"}` before the clock step and `{"value":"Ready"}` aft
 
 The [SDK guide](sdk/README.md) covers setup, examples and limitations. The [benchmarks](BENCHMARKS.md) show where Dormer, Chromium and FFmpeg each perform best.
 
+## Linux
+
+Use `make` on Linux x86-64 with Blood 0.0.19, Clang, pkg-config, the WebKitGTK 4.1 and GTK 3 development packages, and FFmpeg 6.1+ development libraries. The sandbox needs bubblewrap and xdg-dbus-proxy. A Wayland or X11 display is required even for hidden tabs.
+
+Linux offers 24 tools. The check, compare, debug and render commands, Scene, the worker and Swift embedding require macOS. Video encoding uses VAAPI when available, with a software fallback. The background-window test uses sway or Hyprland.
+
 ## Run the tests
 
-Run `make test-check` for the local site checker or `make test-scene` for offline engine and embedding tests. Run `make verify` for the full browser, media and SDK suite, including temporary local HTTP fixtures. Full verification also needs Swift 5.9+, Python 3.9+, Node.js 24 and FFmpeg.
+On macOS, `make test-check` covers local builds and `make test-scene` covers the engine and embedding. `make test-audio` checks MP4 timing. Run `make verify` for the full browser, media and SDK suite, including temporary local HTTP fixtures. Full verification on macOS also needs Swift 5.9+, Python 3.9+, Node.js 24 and FFmpeg.
 
 [Report a bug](https://github.com/danielwh2/dormer/issues) · [MIT license](LICENSE)
