@@ -415,12 +415,13 @@ impl DomArena {
     fn collect_text(&self, id: NodeId, out: &mut String, skip_non_visual: bool) {
         match &self.nodes[id].kind {
             NodeKind::Text(t) => out.push_str(t),
-            NodeKind::Element { tag, .. } => {
+            NodeKind::Element { tag, attrs, .. } => {
                 if skip_non_visual
-                    && matches!(
-                        tag.as_str(),
-                        "script" | "style" | "head" | "title" | "meta" | "link" | "template"
-                    )
+                    && (attrs.contains_key("hidden")
+                        || matches!(
+                            tag.as_str(),
+                            "script" | "style" | "head" | "title" | "meta" | "link" | "template"
+                        ))
                 {
                     return;
                 }

@@ -2052,6 +2052,19 @@ mod tests {
     }
 
     #[test]
+    fn hidden_subtrees_keep_their_contents_but_do_not_contribute_visible_text() {
+        for value in ["", "hidden", "false"] {
+            let html = format!(r#"<section hidden="{value}"><b>Later</b></section><p>Now</p>"#);
+            let mut dom = DomArena::try_parse_html(&html).unwrap();
+            assert_eq!(dom.visible_text(dom.doc_id), "Now");
+            let id = dom.find_first_tag("section").unwrap();
+            assert_eq!(dom.text_content(id), "Later");
+            dom.remove_attr(id, "hidden");
+            assert!(dom.visible_text(dom.doc_id).contains("Later"));
+        }
+    }
+
+    #[test]
     fn only_real_flex_items_shrink_an_explicit_inline_width() {
         for width in [160.0, 320.0, 399.0, 400.0, 720.0] {
             let frame = styled_frame(
