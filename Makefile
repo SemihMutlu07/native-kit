@@ -59,13 +59,17 @@ test-check: all
 	python3 -B tests/minimize.py
 	python3 -B tests/observations.py
 	python3 -B tests/compare.py
+	python3 -B tests/future.py --known
+# Milestone 1 acceptance. Fails until identity and observation deltas are fixed.
+test-future: all
+	python3 -B tests/future.py
 test-audio: all
 	python3 -B tests/audio.py
 test: test-scene test-check test-audio
 	clang -fobjc-arc -Wall -Wextra -Werror tests/background.m -framework AppKit -framework CoreGraphics -o build/background
 	python3 tests/integration.py
 # Opt-in renderer verification. Default build stays independent of wgpu.
-.PHONY: test-metal test-react test-wpt test-leaks test-check test-audio
+.PHONY: test-metal test-react test-wpt test-leaks test-check test-audio test-future
 test-metal:
 	$(MAKE) GPU=1 adapters
 	$(CARGO) test --manifest-path engine/Cargo.toml --locked -p scene-gpu --features vello -j$(JOBS)

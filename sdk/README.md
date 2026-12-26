@@ -132,6 +132,8 @@ Call `scene_query` with `{"compact":true}` to get small rows keyed by `nodeKey`.
 
 Boxes are `[x,y,width,height]`. The projection covers roles, labels, interaction, disabled state and geometry. Scene also sets `contentChanged` for other render changes. Use a full query for style provenance. Keep these queries unfiltered. On `truncated` or an expired ID, take a new compact snapshot and increase `maxNodes` if needed.
 
+Three gaps remain, and `make test-future` tracks them. Scene builds `nodeKey` from the HTML id or position, so a replaced element can keep its key and a `scene-node=` locator can reach the replacement. WebKit references reject a replaced element. Rows carry no ARIA state, so a change such as `aria-expanded` gives an empty patch on both backends. Compact rows drop the label of a parent that is not interactive, such as a named `nav`. Use a full query for that label.
+
 ## Discover and run
 
 `bin/dormer list` prints the same input schemas as `tools.json` and MCP `tools/list`. Send only the listed keys. Use a single command for a media job or keep a process open for a sequence. This offline example uses one tab and no network access.
