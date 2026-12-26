@@ -121,12 +121,14 @@ pub fn script(name: str) -> str {
             const resolve = () => locator?.startsWith('aria-ref=') ? ref :
               locator ? document.querySelector(locator) : x!=null ? document.elementFromPoint(x,y) :
               action==='scroll' ? window : document.activeElement;
-            const end = performance.now()+Math.max(0,(options.timeoutMs??15000)-150);
+            // WebKit can queue this script behind page work. Only spend the time left at dispatch.
+            const end = performance.now() + (options.deadlineMs - Date.now());
             let el = resolve();
-            while (!el && !locator?.startsWith('aria-ref=') && performance.now()<end) {
+            while (!el && !locator?.startsWith('aria-ref=') && performance.now()<end-150) {
               await new Promise(done=>setTimeout(done,30)); el = resolve();
             }
             function checkTarget() {
+              if (performance.now()>=end) throw Error('Input timed out');
               if (!el || el.isConnected===false || el.matches?.(':disabled')) throw Error('Missing, stale or disabled target');
             }
             // WebKitGTK moves DOM focus without firing the focus event, so onfocus handlers never run.
@@ -137,16 +139,22 @@ pub fn script(name: str) -> str {
               // Focusing the element that already has focus fires no focus event, so none is added.
               if (isActive()) { target.focus(); return; }
               let fired = false;
-              const seen = () => { fired = true; };
-              target.addEventListener('focus', seen);
-              target.focus();
-              // An element that cannot take focus fires no focus event, so do not wait for one.
-              if (!isActive()) { target.removeEventListener('focus', seen); return; }
-              // WebKit can deliver the focus event a little after focus() returns, so wait briefly for it.
-              const end = performance.now()+250;
-              while (!fired && performance.now()<end) await new Promise(done=>setTimeout(done,10));
-              target.removeEventListener('focus', seen);
-              if (!fired && isActive()) target.dispatchEvent(new FocusEvent('focus'));
+              const win = target.ownerDocument.defaultView;
+              const seen = e => { if (e.composedPath()[0]===target) fired = true; };
+              win.addEventListener('focus', seen, true);
+              try {
+                target.focus();
+                // WebKit can deliver focus after focus() returns. Only wait if focus moved.
+                const until = Math.min(end, performance.now()+250);
+                while (!fired && isActive() && performance.now()<until)
+                  await new Promise(done=>setTimeout(done,Math.min(10,until-performance.now())));
+              } finally {
+                win.removeEventListener('focus', seen, true);
+              }
+              if (!fired && isActive()) {
+                checkTarget();
+                target.dispatchEvent(new FocusEvent('focus'));
+              }
             }
             checkTarget();
             if (action==='select_option') {
@@ -205,7 +213,12 @@ pub fn script(name: str) -> str {
             }
             if (action==='right_click') el.dispatchEvent(new MouseEvent('contextmenu',{button:2,bubbles:true,cancelable:true}));
             if (action==='scroll') el.scrollBy({left:deltaX,top:deltaY,behavior:'instant'});
-            if (action==='click') { el.scrollIntoView({block:'nearest'}); await focusElement(el); el.click(); }
+            if (action==='click') {
+              el.scrollIntoView({block:'nearest'});
+              await focusElement(el);
+              checkTarget();
+              el.click();
+            }
             if (action==='type') {
               await focusElement(el);
               checkTarget();

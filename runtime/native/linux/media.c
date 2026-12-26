@@ -487,7 +487,7 @@ typedef struct {
     const char *error;
     AVAudioFifo *fifo;
     int vaapi;
-    int64_t frames;
+    int64_t frames, first_pts, last_duration;
 } Sink;
 
 static int WriteReady(Sink *sink) {
@@ -522,7 +522,6 @@ static int WriteReady(Sink *sink) {
 }
 
 static int EncodeVideo(Sink *sink, AVFrame *decoded) {
-    sink->frames++;
     AVFrame *frame = sink->vframe;
     av_frame_unref(frame);
     frame->width = sink->venc->width;
@@ -538,6 +537,9 @@ static int EncodeVideo(Sink *sink, AVFrame *decoded) {
         sink->shift += sink->vpts + step - pts;
         pts = sink->vpts + step;
     } else if (sink->vpts != AV_NOPTS_VALUE && pts <= sink->vpts) pts = sink->vpts + 1;
+    if (!sink->frames) sink->first_pts = pts;
+    sink->frames++;
+    sink->last_duration = decoded->duration > 0 ? decoded->duration : step;
     sink->vpts = pts;
     if (sink->vaapi) {
         frame->format = AV_PIX_FMT_NV12;
@@ -798,7 +800,10 @@ static JVal *TranscodeRun(Video *video, JVal *args, const char *path, const char
     for (;;) {
         int read = av_read_frame(input, packet);
         if (read < 0) {
-            if (read != AVERROR_EOF) { reason = g_strdup("Cannot read media"); goto failed; }
+            if (read != AVERROR_EOF || (input->pb && input->pb->error)) {
+                reason = g_strdup("Cannot read media");
+                goto failed;
+            }
             avcodec_send_packet(vdec, NULL);
             if (adec) avcodec_send_packet(adec, NULL);
             for (;;) {
@@ -849,11 +854,16 @@ static JVal *TranscodeRun(Video *video, JVal *args, const char *path, const char
             if (!WriteReady(&sink)) goto failed;
         }
     }
-    {
-        int64_t expected = vstream->nb_frames;
-        if (expected <= 0 && video->fps > 0 && vstream->duration > 0)
-            expected = llround(vstream->duration * av_q2d(vstream->time_base) * video->fps);
-        if (expected > 0 && sink.frames + 1 < expected) { reason = g_strdup("Video ended before its declared length"); goto failed; }
+    if (!sink.frames || sink.frames < vstream->nb_frames) {
+        reason = g_strdup("Video ended before its declared length");
+        goto failed;
+    }
+    if (vstream->nb_frames <= 0) {
+        // Timestamp gaps count toward playback time. Allow for imprecise container durations.
+        double span = (sink.vpts - sink.first_pts + sink.last_duration) * av_q2d(vtime);
+        double declared = vstream->duration > 0 ? vstream->duration * av_q2d(vtime)
+                                               : input->duration / (double)AV_TIME_BASE;
+        if (span + 0.5 < declared) { reason = g_strdup("Video ended before its declared length"); goto failed; }
     }
     if (!FlushEncoder(&sink, sink.venc)) goto failed;
     if (sink.aenc && !FlushEncoder(&sink, sink.aenc)) goto failed;

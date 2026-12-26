@@ -203,13 +203,28 @@ def late(call, url):
     expire('preview_evaluate',250,expression='new Promise(r=>setTimeout(()=>r("late"),400))')
     assert evaluate('new Promise(r=>setTimeout(()=>r("next"),300))') == 'next'
     evaluate('document.body.innerHTML="<button id=late onclick=clicks++>Late</button>",window.clicks=0')
-    # Block the page past three deadlines, so each late callback lands after its timeout reply.
+    # Both native and scripted clicks can be queued behind a busy page.
     expire('preview_evaluate',150,expression=busy % 800)
     expire('preview_act',150,action='click',locator='#late',native=True)
+    expire('preview_act',150,action='click',locator='#late',native=False)
     expire('preview_wait_for',150,condition='selector',value='#never')
     assert evaluate('"next"') == 'next'
     time.sleep(.3)
     assert evaluate('String(clicks)') == '0'
+    if DARWIN:
+        # A document capture listener can hide the native focus event from the button.
+        evaluate('''window.focuses=0,document.addEventListener("focus",e=>{
+            focuses++;e.stopImmediatePropagation()
+        },true),true''')
+        call('preview_act',action='click',locator='#late',native=False,timeoutMs=150)
+        assert evaluate('[focuses,clicks]') == [1,1]
+        # An earlier window listener can hide it even from our capture listener.
+        evaluate('''document.activeElement.blur(),window.addEventListener("focus",e=>{
+            e.stopImmediatePropagation()
+        },true),true''')
+        assert 'timed out' in call('preview_act',action='click',locator='#late',native=False,timeoutMs=150,fail=True)
+        time.sleep(.3)
+        assert evaluate('[focuses,clicks]') == [1,1]
     expire('preview_navigate',300,url=url+'slow')
     assert call('preview_navigate',url=url+'index.html')['url'] == url+'index.html'
     assert not call('preview_status')['loading']
@@ -352,6 +367,25 @@ def media(call, tmp, clip):
         encoded(call('media_transcode',path=str(joined),output=str(tmp/'joined.mp4'),codec='h264'))
         meta = json.loads(run('ffprobe','-v','error','-select_streams','v','-show_streams','-of','json',str(tmp/'joined.mp4')))
         assert abs(float(meta['streams'][0]['duration'])-4) < .15, meta
+        # Cut at packet boundaries so decoding succeeds up to the missing tail.
+        full = tmp/'full.mp4'
+        run('ffmpeg','-v','error','-f','lavfi','-i','testsrc2=s=96x64:r=10:d=10',
+            '-c:v','libx264','-bf','0','-g','10','-movflags','+faststart',str(full))
+        run('ffmpeg','-v','error','-i',str(full),'-c','copy',str(tmp/'full.mkv'))
+        for source, keep in [(full,99),(tmp/'full.mkv',50)]:
+            packets = json.loads(run('ffprobe','-v','error','-show_entries','packet=pos','-of','json',str(source)))['packets']
+            short = tmp/('short'+source.suffix)
+            short.write_bytes(source.read_bytes()[:int(packets[keep]['pos'])])
+            output = tmp/'incomplete.mp4'
+            call('media_transcode',path=str(short),output=str(output),codec='h264',fail=True)
+            assert not output.exists()
+        # A gap removes 31 frames without shortening the ten-second timeline.
+        gap, output = tmp/'gap.ts', tmp/'gap.mp4'
+        run('ffmpeg','-v','error','-i',str(full),'-vf',r'select=not(between(n\,30\,60))',
+            '-fps_mode','passthrough','-c:v','libx264','-bf','0',str(gap))
+        encoded(call('media_transcode',path=str(gap),output=str(output),codec='h264'))
+        video = json.loads(run('ffprobe','-v','error','-show_streams','-of','json',str(output)))['streams'][0]
+        assert int(video['nb_frames']) == 69 and abs(float(video['duration'])-10) < .05, video
     print('Media, codecs, CLI and Node-API passed')
 
 

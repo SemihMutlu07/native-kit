@@ -851,6 +851,8 @@ static void Input(Tab *tab, JVal *args, const char *script, Reply *reply) {
     if (native && !tab->window) { Reply_Send(reply, Failure("Missing window")); return; }
     JVal *options = jclone(args);
     jsetbool(options, "native", native);
+    double timeout_ms = jgetn(args, "timeoutMs", 15000);
+    jsetnum(options, "deadlineMs", g_get_real_time() / 1000.0 + timeout_ms);
     InputCtx *ctx = g_new0(InputCtx, 1);
     ctx->tab = TabRef(tab);
     ctx->args = jclone(args);
@@ -858,7 +860,7 @@ static void Input(Tab *tab, JVal *args, const char *script, Reply *reply) {
     ctx->native = native;
     ctx->key = key;
     ctx->upload = upload;
-    ctx->expiry = g_get_monotonic_time() / 1e6 + jgetn(args, "timeoutMs", 15000) / 1000.0;
+    ctx->expiry = g_get_monotonic_time() / 1e6 + timeout_ms / 1000.0;
     PageScript(tab, script, options, 1, Reply_New(InputJsDone, ctx));
     jfree(options);
 }
