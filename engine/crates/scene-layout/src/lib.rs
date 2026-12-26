@@ -641,8 +641,7 @@ fn build_taffy_node(
                     let child = build_taffy_node(dom, c, styles, taffy, dom_to_taffy, vw, vh);
                     // The wrapping flex row is internal. CSS flex shrinking only
                     // applies when the author actually requested a flex container.
-                    let inline = flow
-                        && matches!(cs.display, DisplayMode::Inline | DisplayMode::InlineBlock);
+                    let inline = flow && cs.inline_origin;
                     if inline
                         && cs.display == DisplayMode::InlineBlock
                         && cs.width != LengthVal::Auto
@@ -2613,6 +2612,39 @@ article{border-radius:8px;padding:12px;background:linear-gradient(125deg,#4573ac
             (top - (lines + 1.0) * 27.2).abs() <= 0.5,
             "{top} after {lines} lines"
         );
+    }
+
+    #[test]
+    fn type_position_tracks_detached_and_reattached_nodes_after_indexing() {
+        let mut dom = DomArena::parse_html("<section></section>");
+        let root = dom.find_first_tag("section").unwrap();
+        dom.node_key(root);
+        let parent = dom.create_element("div", BTreeMap::new());
+        let a = dom.create_element("button", BTreeMap::new());
+        let b = dom.create_element("button", BTreeMap::new());
+        assert_eq!(dom.type_position(b), 1);
+        dom.append_child(parent, a);
+        dom.append_child(parent, b);
+        assert_eq!(dom.type_position(b), 2);
+        dom.append_child(root, parent);
+        assert_eq!(dom.type_position(b), 2);
+        dom.remove_from_parent(b);
+        assert_eq!(dom.type_position(b), 1);
+    }
+
+    #[test]
+    fn out_of_flow_controls_keep_their_static_row_without_splitting_it() {
+        let frame=styled_frame("<main><header></header><button id=a>A</button><button id=moved>Out</button><button id=b>B</button><button id=fixed>Fixed</button><footer id=end></footer></main>",
+            "body{margin:0}main{padding:12px;text-align:center}header{height:30px;margin-bottom:10px}button{width:100px;height:32px;margin:4px;padding:0;border:0}footer{height:12px}#moved{position:absolute;left:420px}#fixed{position:fixed;left:10px}",400.);
+        for (key, x, y) in [
+            ("#a", 96., 56.),
+            ("#moved", 424., 56.),
+            ("#b", 204., 56.),
+            ("#fixed", 14., 56.),
+            ("#end", 12., 92.),
+        ] {
+            assert_eq!(rect(&frame, key)[..2], [x, y], "{key}");
+        }
     }
 
     #[test]

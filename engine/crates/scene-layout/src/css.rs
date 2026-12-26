@@ -64,6 +64,7 @@ pub struct CompoundSelector {
 
 #[derive(Debug, Clone)]
 enum FunctionalPseudo {
+    NthOfType(i64, i64),
     Any(Vec<ComplexSelector>),
     Not(Vec<ComplexSelector>),
     Has {
@@ -558,6 +559,21 @@ fn parse_complex_selector(parser: &mut Parser, within_has: bool) -> Option<Compl
                         }
                         spec.1 = spec.1.saturating_add(1);
                     }
+                    Token::Function(name) if name.eq_ignore_ascii_case("nth-of-type") => {
+                        let start = parser.position();
+                        let (a, b) = parser
+                            .parse_nested_block(|p| {
+                                Ok::<_, cssparser::ParseError<()>>(cssparser::parse_nth(p)?)
+                            })
+                            .ok()?;
+                        if !parser.slice_from(start).ends_with(')') {
+                            return None;
+                        }
+                        compound
+                            .pseudos
+                            .push(FunctionalPseudo::NthOfType(a.into(), b.into()));
+                        spec.1 = spec.1.saturating_add(1);
+                    }
                     Token::Function(name) => {
                         let name = name.to_ascii_lowercase();
                         let has = name == "has";
@@ -688,6 +704,10 @@ fn matches_compound(dom: &DomArena, id: NodeId, c: &CompoundSelector) -> bool {
             selectors.iter().any(|s| matches_selector(dom, node, s))
         };
         let matched = match pseudo {
+            FunctionalPseudo::NthOfType(a, b) => {
+                let offset = i64::from(dom.type_position(id)) - b;
+                offset == 0 || (*a != 0 && offset % a == 0 && offset / a >= 0)
+            }
             FunctionalPseudo::Any(list) => matches(id, list),
             FunctionalPseudo::Not(list) => !matches(id, list),
             FunctionalPseudo::Has {
@@ -852,6 +872,7 @@ pub(crate) enum LineHeight {
 pub struct ComputedStyle {
     pub(crate) transitions: Vec<crate::transition::Transition>,
     pub display: DisplayMode,
+    pub(crate) inline_origin: bool,
     pub position: PositionMode,
     pub visibility_visible: bool,
     pub pointer_events: bool,
@@ -914,6 +935,7 @@ impl Default for ComputedStyle {
     fn default() -> Self {
         Self {
             display: DisplayMode::Block,
+            inline_origin: false,
             transitions: Vec::new(),
             position: PositionMode::Static,
             visibility_visible: true,
@@ -1316,11 +1338,14 @@ pub(crate) fn resolve_tracked(
             sources.insert(key.into(), src.clone());
         }
     }
-    if matches!(
+    // An out-of-flow inline element keeps its static position in the row.
+    style.inline_origin = matches!(
         style.display,
         DisplayMode::Inline | DisplayMode::InlineBlock
-    ) && (matches!(parent.display, DisplayMode::Flex | DisplayMode::Grid)
-        || matches!(style.position, PositionMode::Fixed | PositionMode::Absolute))
+    );
+    if style.inline_origin
+        && (matches!(parent.display, DisplayMode::Flex | DisplayMode::Grid)
+            || matches!(style.position, PositionMode::Fixed | PositionMode::Absolute))
     {
         style.display = DisplayMode::Block;
     }

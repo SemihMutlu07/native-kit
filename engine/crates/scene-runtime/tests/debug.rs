@@ -255,6 +255,40 @@ fn live_history_does_not_tick_on_inspection_and_randomness_blocks_seek() {
 }
 
 #[test]
+fn checker_selectors_count_hidden_siblings_and_follow_edits_and_rewinds() {
+    let mut e = manual();
+    let init = r#"document.body.innerHTML='<button hidden>First</button>text<b>Other</b><button>Second</button><button>Third</button>'"#;
+    call(&mut e, "preview_evaluate", json!({"expression":init}));
+    let labels = |e: &mut EngineState, formula: &str| {
+        let selector = format!("html > body:nth-of-type(1) > button:nth-of-type({formula})");
+        let found = call(e, "scene_query", json!({"selector":selector}));
+        found["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["name"].clone())
+            .collect::<Vec<_>>()
+    };
+    for (formula, expected) in [
+        ("even", "Second"),
+        ("odd", "Third"),
+        ("-n+2", "Second"),
+        ("2n+3", "Third"),
+    ] {
+        assert_eq!(labels(&mut e, formula), [expected]);
+    }
+    assert!(labels(&mut e, "0").is_empty());
+    call(
+        &mut e,
+        "preview_evaluate",
+        json!({"expression":"document.querySelector('button').remove()"}),
+    );
+    assert_eq!(labels(&mut e, "2"), ["Third"]);
+    call(&mut e, "scene_seek", json!({"step":1}));
+    assert_eq!(labels(&mut e, "2"), ["Second"]);
+}
+
+#[test]
 fn debug_text_and_waits_follow_rendered_visibility_after_seek() {
     let mut e = manual();
     let code = r#"document.body.innerHTML='<style>.gone{display:none}section{display:flex;gap:20px}</style><section><span>Task</span><span>Today</span></section><p class=gone>Later</p><i style="visibility:hidden">Secret</i><input type=password value=private>'"#;
