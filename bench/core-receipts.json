@@ -1,0 +1,238 @@
+{
+ "utc": "2026-12-26T23:51:28Z",
+ "trials": 5,
+ "cli_sha256": "03aa2e8bfb8cc9012626a5b87128bfc965299dd3564b7e32af816b6e83a4cab0",
+ "commit": "27ead05e1f94f4d3c02b4522e5e23d570d77f4af",
+ "scene": {
+  "tasks": {
+   "click": {
+    "expected": "done",
+    "outcome": "done",
+    "correct": true
+   },
+   "type": {
+    "expected": "done",
+    "outcome": "done",
+    "correct": true
+   },
+   "wait": {
+    "expected": "done",
+    "outcome": "done",
+    "correct": true
+   },
+   "below fold": {
+    "expected": "done",
+    "outcome": "rejected",
+    "correct": false
+   },
+   "disabled": {
+    "expected": "rejected",
+    "outcome": "rejected",
+    "correct": true
+   },
+   "covered": {
+    "expected": "rejected",
+    "outcome": "rejected",
+    "correct": true
+   },
+   "replaced": {
+    "expected": "rejected",
+    "outcome": "wrong target",
+    "correct": false
+   }
+  },
+  "sameOutcomesEveryTrial": true,
+  "payloadBytes": {
+   "article": {
+    "snapshot": 7329,
+    "full": 11631,
+    "compact": 2960,
+    "patch": 423
+   },
+   "cards": {
+    "snapshot": 7605,
+    "full": 14021,
+    "compact": 3166,
+    "patch": 424
+   },
+   "form": {
+    "snapshot": 9714,
+    "full": 15852,
+    "compact": 3909,
+    "patch": 424
+   },
+   "nav": {
+    "snapshot": 6965,
+    "full": 10107,
+    "compact": 2562,
+    "patch": 423
+   },
+   "report": {
+    "snapshot": 9990,
+    "full": 20745,
+    "compact": 5489,
+    "patch": 424
+   },
+   "settings": {
+    "snapshot": 9808,
+    "full": 16082,
+    "compact": 4232,
+    "patch": 423
+   },
+   "table": {
+    "snapshot": 6334,
+    "full": 15315,
+    "compact": 3527,
+    "patch": 424
+   },
+   "todo": {
+    "snapshot": 7153,
+    "full": 11441,
+    "compact": 2969,
+    "patch": 424
+   }
+  },
+  "medianMs": {
+   "clock_step": 0.41,
+   "preview_act": 0.08,
+   "preview_close": 0.25,
+   "preview_evaluate": 0.08,
+   "preview_open": 3.95,
+   "preview_snapshot": 0.14,
+   "preview_status": 0.14,
+   "scene_query": 0.08,
+   "scene_seek": 2.26
+  },
+  "hostPeakBytes": 5833328,
+  "sameHashesEveryTrial": true,
+  "seekRestoresHash": true
+ },
+ "wk": {
+  "tasks": {
+   "click": {
+    "expected": "done",
+    "outcome": "done",
+    "correct": true
+   },
+   "type": {
+    "expected": "done",
+    "outcome": "done",
+    "correct": true
+   },
+   "wait": {
+    "expected": "done",
+    "outcome": "done",
+    "correct": true
+   },
+   "below fold": {
+    "expected": "done",
+    "outcome": "done",
+    "correct": true
+   },
+   "disabled": {
+    "expected": "rejected",
+    "outcome": "rejected",
+    "correct": true
+   },
+   "covered": {
+    "expected": "rejected",
+    "outcome": "done",
+    "correct": false
+   },
+   "replaced": {
+    "expected": "rejected",
+    "outcome": "rejected",
+    "correct": true
+   }
+  },
+  "sameOutcomesEveryTrial": true,
+  "payloadBytes": {
+   "article": {
+    "snapshot": 5240,
+    "full": 6819,
+    "compact": 3793,
+    "patch": 533
+   },
+   "cards": {
+    "snapshot": 4887,
+    "full": 7828,
+    "compact": 3937,
+    "patch": 524
+   },
+   "form": {
+    "snapshot": 7043,
+    "full": 9167,
+    "compact": 4990,
+    "patch": 533
+   },
+   "nav": {
+    "snapshot": 6499,
+    "full": 6209,
+    "compact": 3346,
+    "patch": 528
+   },
+   "report": {
+    "snapshot": 6353,
+    "full": 12531,
+    "compact": 6863,
+    "patch": 531
+   },
+   "settings": {
+    "snapshot": 6352,
+    "full": 9986,
+    "compact": 4942,
+    "patch": 533
+   },
+   "table": {
+    "snapshot": 2714,
+    "full": 8775,
+    "compact": 4641,
+    "patch": 534
+   },
+   "todo": {
+    "snapshot": 5481,
+    "full": 7375,
+    "compact": 3908,
+    "patch": 529
+   }
+  },
+  "medianMs": {
+   "preview_act": 0.63,
+   "preview_close": 2.23,
+   "preview_evaluate": 0.28,
+   "preview_open": 59.39,
+   "preview_snapshot": 1.16,
+   "preview_wait_for": 123.74,
+   "scene_query": 1.66
+  },
+  "hostPeakBytes": 20530232,
+  "interference": [
+   {
+    "hiddenAndInactive": true,
+    "frontAppUnchanged": true,
+    "pointerUnchanged": true
+   },
+   {
+    "hiddenAndInactive": true,
+    "frontAppUnchanged": true,
+    "pointerUnchanged": true
+   },
+   {
+    "hiddenAndInactive": true,
+    "frontAppUnchanged": true,
+    "pointerUnchanged": true
+   },
+   {
+    "hiddenAndInactive": true,
+    "frontAppUnchanged": true,
+    "pointerUnchanged": true
+   },
+   {
+    "hiddenAndInactive": true,
+    "frontAppUnchanged": true,
+    "pointerUnchanged": true
+   }
+  ]
+ },
+ "checkReplayRepeats": true
+}

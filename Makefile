@@ -2,7 +2,7 @@ BLOOD ?= $(HOME)/.local/bin/blood
 CARGO ?= $(HOME)/.cargo/bin/cargo
 JOBS ?= 2
 UNAME := $(shell uname -s)
-.PHONY: all check test bench clean phase1 adapters package verify
+.PHONY: all check test bench clean phase1 adapters package verify bench-core
 all:
 	mkdir -p build
 	$(BLOOD) build cli.main --release -o build/dormer
@@ -15,6 +15,9 @@ phase1: verify
 bench: all
 phase1 bench:
 	BLOOD="$(BLOOD)" python3 -B bench/run.py
+# Model-free tasks, payload bytes and latency. Needs no rival browsers.
+bench-core: all
+	python3 -B bench/core.py --save
 clean:
 	rm -rf build runtime/build
 

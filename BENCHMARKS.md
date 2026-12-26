@@ -206,6 +206,37 @@ pip3 install --only-binary=:all: --target pyav av==15.1.0 numpy
 PYAV=pyav python3 -B bench/frames.py
 ```
 
+## Core baseline
+
+[This run](bench/core.py) uses no model and no rival browser. Run it with `make bench-core`. The [receipt](bench/core-receipts.json) comes from the machine above, over 5 fresh sessions per backend, and names its commit and binary. It is the starting point for the identity and interaction work. Nothing here has been compared with another tool.
+
+Seven scripted tasks each name the outcome a user would get, and an oracle reads the page afterwards. A covered or disabled button should be rejected. A reference to a replaced button should be rejected too.
+
+| Task | Expected | Scene | WebKit |
+| --- | --- | --- | --- |
+| click | done | done | done |
+| type | done | done | done |
+| wait | done | done | done |
+| below fold | done | rejected | done |
+| disabled | rejected | rejected | rejected |
+| covered | rejected | rejected | done |
+| replaced | rejected | wrong target | rejected |
+
+Scene ended 5 of 7 as expected and WebKit 6 of 7. Scene's `preview_act` does not scroll to a control below the fold, and its `scene-node=` reference reached the replacement button. WebKit's default synthetic click ran the handler of a covered button. No task reported success without its effect. Outcomes matched on every trial.
+
+| Bytes over the eight [ordinary pages](bench/pages) | Scene | WebKit |
+| --- | ---: | ---: |
+| `preview_snapshot` | 64,898 | 44,569 |
+| `scene_query` | 115,194 | 68,690 |
+| `scene_query` compact | 28,814 | 36,420 |
+| Patch after adding one button | 3,389 | 4,245 |
+
+These are compact JSON bytes, not tokens, and they say nothing about model cost. The two backends walk different trees, so their totals are not a like-for-like comparison.
+
+Median times per call were 3.95 ms to open a page in Scene and 59.39 ms in WebKit, 0.08 and 0.63 ms for an action, and 0.08 and 1.66 ms for a query. They cover the JSON line round trip to a running session and leave out process launch. The fixtures are tiny, so treat these as a floor. The host process peaked at 5.8 MB with Scene. The WebKit figure of 20.5 MB leaves out WebKit's own processes, so it is not a total.
+
+Scene produced the same content hash after every task on all trials, and seeking to step 0 and back restored the last hash. A saved `dormer check` report replayed three times with the same findings. During the WebKit runs a separate process saw no visible window, no activation, the same front app and an unmoved pointer. That probe samples before and after a run, not during it, and it does not cover the keyboard, clipboard or audio.
+
 ## Metal build
 
 The optional `GPU=1` package is a separate 17,410,230 byte ZIP with its own [receipt](bench/metal-receipts.json), measured on the packaged library. All 110 boxes stayed within 0.7969 CSS px of WebKit and Chromium. The first render took 40.82 ms, including GPU setup, and fresh frames took 6.18 ms median. On this dashboard the default Core Graphics renderer is faster at both.
