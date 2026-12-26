@@ -24,6 +24,7 @@ fn minimize_script() -> str {
                     if (variant === 'long-text') expandLabels(doc);
                     const example = {page, width, height, variant, selector, check, steps, widths:[[width,width]]};
                     if (startWidth) example.startWidth = startWidth;
+                    else if (!steps.length) example.freshWidths = [width];
                     probe.found = false;
                     diagnostics(doc, example);
                     inspect(doc, example);

@@ -33,7 +33,11 @@ The interaction pass starts at 390 and 1280 px and adds up to four widths where 
 
 `--save` needs a new folder. It writes a replayable `report.json` and up to eight PNGs, which may show private content. Replay checks the recorded widths and actions against the current build. A missing trigger makes the result incomplete. Keep a report with findings to replay, since a passing report contains no failures. Run the full check again to catch new failures.
 
-For agents, use `--json` or call `preview_check` with `{"path":"./dist","deep":true}`. Optional `directory` and `replay` map to `--save` and `--replay`. The CLI exits **0** for a pass, **1** for findings, and **2** for an incomplete run or invalid request. Width ranges include both endpoints. Use the finding’s `height`. When `startWidth` is present, run the steps at that width before resizing. MCP clients can set `timeoutMs` from 100 to 60000.
+For agents, use `--json` or call `preview_check` with `{"path":"./dist","deep":true}`. Optional `directory` and `replay` map to `--save` and `--replay`. The CLI exits **0** for a pass, **1** for findings, and **2** for an incomplete run or invalid request. MCP clients can set `timeoutMs` from 100 to 60000.
+
+Width ranges include both endpoints. Replay keeps each finding’s height. With `startWidth`, it opens once at that width, performs the recorded steps and resizes through the failing widths. Without it, each width gets a fresh document. `freshWidths` records independent startup failures, including those also seen during a resize.
+
+Older version 1 reports can mix startup and resize failures. For ambiguous paths without actions, replay checks both a sweep from 320 px and fresh loads. Label stress uses only the sweep. More than eight fresh widths for one path returns `incomplete`. Run a new full check to record the exact triggers.
 
 ### Test a slow or offline API
 
