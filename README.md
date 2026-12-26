@@ -66,7 +66,7 @@ Look for `{"value":"Waiting"}` before the clock step and `{"value":"Ready"}` aft
 - **Mac apps** · [Embed a view with Swift](sdk/README.md#desktop-in-swift) or [use C or Rust](sdk/README.md#c-and-rust).
 - **Scripts** · Keep a session open from [Node.js or TypeScript](sdk/README.md#node-and-typescript) or [Python](sdk/README.md#terminal-ui-or-python-39).
 - **AI agents** · [Connect an MCP client](sdk/README.md#agent-configuration) using `build/dormer mcp`.
-- **Video** · [Export a Scene animation](sdk/README.md#direct-video-export) as H.264 or HEVC.
+- **Video** · [Render HTML to MP4](sdk/README.md#direct-video-export) with optional audio using `dormer render index.html demo.mp4 --audio voice.wav`.
 
 The [SDK guide](sdk/README.md) covers setup, examples and limitations. The [benchmarks](BENCHMARKS.md) show where Dormer, Chromium and FFmpeg each perform best.
 

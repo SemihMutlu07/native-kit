@@ -12,11 +12,11 @@ priv fn kind_for(tool_name: str, key: str) -> str {
     match key {
         "includeImage" | "open" | "clear" | "lockOrigin" | "save" | "preferSpeed" | "offscreen" | "marks" | "show" | "blockAssets" | "popups" | "safari" | "native" | "interactiveOnly" | "includePixels" | "deep" | "minimize" | "compact" => "boolean",
         "width" | "height" | "count" | "maxSize" | "columns" | "bitrate" | "frameCount" | "fps" | "timeoutMs" | "maxNodes" | "minHitPx" | "step" | "offset" | "limit" => "integer",
-        "x" | "y" | "deltaX" | "deltaY" | "minApca" | "minWcag" | "deltaMs" | "jumpPx" | "threshold" => "number",
+        "x" | "y" | "deltaX" | "deltaY" | "minApca" | "minWcag" | "deltaMs" | "jumpPx" | "audioOffsetMs" | "threshold" => "number",
         "seconds" | "frames" | "variants" | "network" | "paths" | "checks" | "iosurfaceIds" => "array",
         "rect" => "object",
         "message" | "cookies" => "any",
-        "tabId" | "sceneTabId" | "newTabId" | "timelineId" | "sceneId" | "sinceSceneId" | "fromSceneId" | "toSceneId" | "url" | "root" | "profile" | "downloadDirectory" | "uploadRoot" | "expression" | "action" | "locator" | "text" | "key" | "modifiers" | "path" | "replay" | "baseline" | "css" | "value" | "output" | "condition" | "codec" | "directory" | "backend" | "clock" | "mode" | "cloneJsMode" | "format" | "role" | "selector" => "string",
+        "tabId" | "sceneTabId" | "newTabId" | "timelineId" | "sceneId" | "sinceSceneId" | "fromSceneId" | "toSceneId" | "url" | "root" | "profile" | "downloadDirectory" | "uploadRoot" | "expression" | "action" | "locator" | "text" | "key" | "modifiers" | "path" | "audioPath" | "replay" | "baseline" | "css" | "value" | "output" | "condition" | "codec" | "directory" | "backend" | "clock" | "mode" | "cloneJsMode" | "format" | "role" | "selector" => "string",
         _ => "unknown",
     }
 }
@@ -35,6 +35,7 @@ priv fn property_for(tool_name: str, key: str) -> str {
         "cloneJsMode" => r#"{"type":"string","enum":["replay"]}"#,
         "format" => r#"{"type":"string","enum":["png","iosurface"]}"#,
         "frameCount" => if tool_name == "scene_motion" { r#"{"type":"integer","minimum":1,"maximum":600}"# } else { r#"{"type":"integer","minimum":1,"maximum":3600}"# },
+        "audioOffsetMs" => r#"{"type":"number","minimum":-3600000,"maximum":3600000}"#,
         "jumpPx" => r#"{"type":"number","minimum":0,"maximum":4096}"#,
         "fps" => r#"{"type":"integer","minimum":1,"maximum":120}"#,
         "iosurfaceIds" => r#"{"type":"array","items":{"type":"integer","minimum":1,"maximum":2147483647},"minItems":1,"maxItems":24,"uniqueItems":true}"#,
@@ -67,7 +68,7 @@ pub fn Tool.schema_for_version(tool: Tool, domain: str, version: u64) -> str {
     let desc = std.json.encode(tool.description)
     let req = std.json.encode(tool.required)
     let source = if tool.name == "media_transcode" {
-        r#","oneOf":[{"required":["path"]},{"required":["iosurfaceIds"]},{"required":["sceneTabId","frameCount"]}],"dependentRequired":{"frameCount":["sceneTabId"],"sceneTabId":["frameCount"]},"not":{"required":["path","fps"]}"#
+        r#","oneOf":[{"required":["path"]},{"required":["iosurfaceIds"]},{"required":["sceneTabId","frameCount"]}],"dependentRequired":{"frameCount":["sceneTabId"],"sceneTabId":["frameCount"],"audioOffsetMs":["audioPath"]},"not":{"anyOf":[{"required":["path","fps"]},{"required":["path","audioPath"]}]}"#
     } else if tool.name == "preview_check" {
         r#","not":{"required":["deep","replay"],"properties":{"deep":{"const":true}}}"#
     } else { "" }

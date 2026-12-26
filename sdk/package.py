@@ -140,9 +140,10 @@ def declarations(catalog):
         args = tool['name'] + '_args'
         if tool['name'] == 'media_transcode':
             lines.extend([f'export type {args} = {{', *fields, '} & (',
-                          '  | { path: string; iosurfaceIds?: never; sceneTabId?: never; frameCount?: never; fps?: never }',
+                          '  | { path: string; iosurfaceIds?: never; sceneTabId?: never; frameCount?: never; fps?: never; audioPath?: never; audioOffsetMs?: never; fps?: never }',
                           '  | { path?: never; iosurfaceIds: number[]; sceneTabId?: never; frameCount?: never }',
-                          '  | { path?: never; iosurfaceIds?: never; sceneTabId: string; frameCount: number });'])
+                          '  | { path?: never; iosurfaceIds?: never; sceneTabId: string; frameCount: number })',
+                          '  & ({audioPath: string} | {audioOffsetMs?: never});'])
         elif tool['name'] == 'preview_check':
             lines.extend([f'export type {args} = {{', *fields, '} & (',
                           '  | { deep?: false } | { replay?: never });'])

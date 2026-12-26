@@ -44,6 +44,9 @@ test "protocol rejects unsupported routes and ambiguous scene operations" {
             "scene_render" => [r#"{"sceneId":""}"#, r#"{"format":"iosurface","output":"/tmp/frame.png"}"#],
             "clock_step" => [r#"{"mode":"manual","frames":1,"deltaMs":2}"#],
             "media_transcode" => [
+                r#"{"path":"/source","output":"/out","codec":"hevc","audioPath":"/clip"}"#,
+                r#"{"sceneTabId":"t","frameCount":30,"output":"/out","codec":"hevc","audioOffsetMs":10}"#,
+                r#"{"sceneTabId":"t","frameCount":30,"output":"/out","codec":"h264","audioPath":"/clip","audioOffsetMs":9999999}"#,
                 r#"{"output":"/tmp/out.mp4","codec":"h264","sceneTabId":"demo"}"#,
                 r#"{"output":"/tmp/out.mp4","codec":"h264","sceneTabId":"demo","frameCount":0}"#,
                 r#"{"output":"/tmp/out.mp4","codec":"h264","sceneTabId":"demo","frameCount":3601}"#,

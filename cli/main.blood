@@ -10,7 +10,8 @@ pub fn main() -> u8 {
         let args = std.os.args()
         if args.len() > 0 && (args[0] == "check" || args[0] == "compare") { return check(args) }
         if args.len() > 0 && args[0] == "debug" { return debug_page(args) }
-        let usage = "Usage: dormer debug [FILE] | compare BEFORE AFTER | check [PATH] [--deep] [--json] | list | mcp | session | TOOL [JSON]"
+        if args.len() > 0 && args[0] == "render" { return render_page(args) }
+        let usage = "Usage: dormer render PAGE OUTPUT | debug [FILE] | compare BEFORE AFTER | check [PATH] [--deep] [--json] | list | mcp | session | TOOL [JSON]"
         if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
             return if print_line(usage) { 0 } else { 1 }
         }

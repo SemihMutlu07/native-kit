@@ -199,7 +199,15 @@ Check for `worker: true` and `jsEngine` in the open response. Omit `DORMER_SCENE
 
 ### Direct video export
 
-To encode a longer clip, supply `sceneTabId` and `frameCount` instead of a file or an array of handles. The source must be a replayable manual tab. The first frame uses its current time. Subsequent frames sample a private fork at exact offsets of `1000 * index / fps` ms. The source stays unchanged. The encoder accepts 1 to 3600 frames per call and publishes only a completed silent MP4.
+To encode a longer clip, supply `sceneTabId` and `frameCount` instead of a file or an array of handles. The source must be a replayable manual tab. The first frame uses its current time. Subsequent frames sample a private fork at exact offsets of `1000 * index / fps` ms. The source stays unchanged. The encoder accepts 1 to 3600 frames per call and publishes only a completed MP4.
+
+```sh
+bin/dormer render ./index.html ./demo.mp4 --frames 120 --fps 30 --audio ./voice.wav --offset-ms 250
+```
+
+Without `--audio`, video is silent. A positive offset delays the first audio sample. A negative offset skips the start of the audio. The clock starts at the first video frame. Dormer trims audio at the video end and rejects tracks that do not overlap the clip. The encoder writes stereo AAC at 48 kHz.
+
+In a session, pass an absolute `audioPath` and optional `audioOffsetMs` alongside a Scene tab or IOSurface input. For an existing video, use the original audio track.
 
 ```json
 {"name":"media_transcode","arguments":{"sceneTabId":"default","frameCount":120,"fps":30,"codec":"h264","output":"/absolute/new-clip.mp4"}}
@@ -277,7 +285,7 @@ Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)`
 | `preview_events` | Drains up to 200 `events` with `v`, `tabId`, `type` and `data`. See `TabEvent` in `lib/index.d.mts` |
 | `preview_close` | `closed` with the released ID |
 | `media_probe` | `type`, `width`, `height` and image `frames` or video `duration`, `fps`, `codec`, `audioTracks` |
-| `media_transcode`, `image_thumbnails` | Transcode returns `output`, `codec`, `hardware` and, for Scene inputs, `frames`. Thumbnails returns `paths` |
+| `media_transcode`, `image_thumbnails` | Transcode returns `output`, `codec`, `hardware` and, for Scene inputs, `frames`. A supplied audio track adds `audioTracks`. Thumbnails returns `paths` |
 | `scene_query` | `sceneId`, `tabId`, `frameSeq`, `clockMs`, `clockMode`, `viewport`, `rasterized`, `capability`, flat `nodes` arena |
 | `scene_diff` | `fromSceneId`, `toSceneId`, `capability`, `changed`, `added`, `removed`, `moved`, `resized` (and optional pixel diff on `scene`) |
 | `scene_audit` | `sceneId`, `tabId`, `capability`, `issues`, `truncated`, `skippedChecks` |

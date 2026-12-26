@@ -1,0 +1,58 @@
+namespace cli
+
+fn render_page(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, kit.Native } {
+    let help = r#"Usage: dormer render PAGE OUTPUT.mp4 [options]
+
+Render trusted local HTML. By default, capture 120 frames at 30 fps in H.264.
+  --frames N     --fps N      --codec h264|hevc
+  --width PX     --height PX  CSS viewport, rendered at 2x
+  --audio FILE   --offset-ms MS  Delay audio (+) or trim its beginning (-)
+  --network FILE Use local fetch fixtures"#
+    if args.contains("--help") || args.contains("-h") { return if print_line(help) { 0 } else { 1 } }
+    if args.len() < 3 { std.sys.Stdio.eprintln(help); return 2 }
+    let flags: Vec<str> = []
+    let frames: u64 = 120
+    let fps: u64 = 30
+    let codec = "h264"
+    let source = ""
+    let viewport = ""
+    let sound = ""
+    let offset = ""
+    let i: u64 = 3
+    while i < args.len() {
+        let key = args[i]
+        if i+1 == args.len() || args[i+1].is_empty() || flags.contains(key) { std.sys.Stdio.eprintln(help); return 2 }
+        flags.push(key.clone())
+        let value = args[i+1]
+        i += 2
+        match key {
+            "--frames" => { frames = value.parse_u64() ?? 0 },
+            "--fps" => { fps = value.parse_u64() ?? 0 },
+            "--codec" => { codec = value.clone() },
+            "--width" | "--height" => {
+                let dimension = key.strip_prefix("--") ?? ""
+                let px = value.parse_u64() ?? 0
+                viewport = "$viewport,\"$dimension\":$px"
+            },
+            "--audio" => { sound = ",\"audioPath\":${std.json.encode(absolute(value))}" },
+            "--offset-ms" => {
+                let ms = value.parse_i64() ?? 3600001
+                offset = ",\"audioOffsetMs\":$ms"
+            },
+            "--network" => {
+                source = network_file(value)
+                if source.is_empty() { std.sys.Stdio.eprintln("Expected a fixture array up to 256 KiB"); return 2 }
+            },
+            _ => { std.sys.Stdio.eprintln(help); return 2 },
+        }
+    }
+    let opened = debug_open(args[1], "$viewport$source")
+    if (std.json.Cursor.new(opened).get_field("error") ?? .None).is_some() {
+        std.sys.Stdio.eprintln(opened)
+        return 1
+    }
+    let dest = std.json.encode(absolute(args[2]))
+    let result = kit.call("media_transcode", "{\"sceneTabId\":\"default\",\"output\":$dest,\"codec\":${std.json.encode(codec)},\"frameCount\":$frames,\"fps\":$fps$sound$offset}")
+    if !print_line(result) { return 1 }
+    if (std.json.Cursor.new(result).get_field("error") ?? .None).is_some() { 1 } else { 0 }
+}
