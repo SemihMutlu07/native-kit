@@ -69,8 +69,10 @@ void Input(DMRTab *tab, Object args, NSString *script, Reply done) {
     BOOL native = key || upload || [args[@"native"] boolValue] || (tab.offscreen && !args[@"native"]);
     if ([@[@"right_click",@"select_option",@"type"] containsObject:action]) native = NO;
     if ([action isEqual:@"hover"] && !args[@"native"]) native = NO;
-    if (native && !tab.window) {
-        if (tab.web.superview) return done(Failure(@"Use host input for an embedded view"));
+    // A default tab now sits in a hidden window that is ordered out. Native input still
+    // needs the visible offscreen window it used to create on first use.
+    if (native && (!tab.window || tab.mediaHost || (!tab.offscreen && !tab.handoff && !tab.window.visible))) {
+        if ((!tab.window || tab.mediaHost) && tab.web.superview && tab.web.window != tab.window) return done(Failure(@"Use host input for an embedded view"));
         Present(tab,YES);
     }
     NSMutableDictionary *options = args.mutableCopy;
