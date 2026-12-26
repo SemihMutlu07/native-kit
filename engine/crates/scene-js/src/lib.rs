@@ -169,6 +169,14 @@ impl Budget {
             .set(Self::thread_cpu().map(|now| now + duration));
     }
 
+    // QuickJS may finish after a host callback without another interrupt check.
+    fn check_completion(&self, phase: &str) -> Result<(), String> {
+        if Instant::now() >= self.hard_stop.get() {
+            return Err(format!("{phase} exceeded 2 seconds"));
+        }
+        Ok(())
+    }
+
     // Static and dynamic imports may load nested dependencies. Pause only the
     // script clock. The hard stop for the whole graph can never move.
     fn loading<T>(&self, load: impl FnOnce() -> T) -> T {
@@ -509,9 +517,11 @@ impl QuickJsEngine {
             .map_err(js_error)?;
             parse_output(&json_str)
         });
-        if module.is_some() && Instant::now() >= self.budget.hard_stop.get() {
-            return Err("Module graph exceeded 2 seconds".into());
-        }
+        self.budget.check_completion(if module.is_some() {
+            "Module graph"
+        } else {
+            "QuickJS turn"
+        })?;
         result.map_err(|error: String| {
             let heap = self.rt.memory_usage();
             if error.contains("out of memory")
@@ -617,6 +627,7 @@ impl JsEngine for QuickJsEngine {
             let seed: rquickjs::Function = c.globals().get("__dormerSeed").map_err(js_error)?;
             seed.call((url, title, nodes, clock_ms)).map_err(js_error)
         });
+        self.budget.check_completion("Document seeding")?;
         result.map_err(|error| {
             let heap = self.rt.memory_usage();
             format!(
@@ -867,6 +878,30 @@ mod tests {
         let code = "__dormerText(0); for(let i=0; i<50000; i++) {}";
         js.script(code, 0.0).unwrap();
         js.module("kit://app/later.js", code, 0.0).unwrap();
+    }
+
+    #[test]
+    fn a_final_host_call_cannot_return_success_past_the_wall_deadline() {
+        let mut js = QuickJsEngine::new().unwrap();
+        let budget = Rc::clone(&js.budget);
+        js.bind_text(Box::new(move |_| {
+            budget.hard_stop.set(Instant::now());
+            Some("late".into())
+        }))
+        .unwrap();
+        let turn = js.script("__dormerText(0)", 0.0).unwrap_err();
+        assert!(turn.contains("2 seconds"), "{turn}");
+        let graph = js
+            .module("kit://app/test.js", "__dormerText(0)", 0.0)
+            .unwrap_err();
+        assert!(graph.contains("2 seconds"), "{graph}");
+        js.script("globalThis.__dormerSeed = () => { __dormerText(0) }", 0.0)
+            .unwrap();
+        let seed = js
+            .seed_document("about:blank", "", &json!([]), 0.0)
+            .unwrap_err();
+        assert!(seed.contains("2 seconds"), "{seed}");
+        assert_eq!(js.eval("6 * 7", 0.0).unwrap().value, 42);
     }
 
     #[test]
