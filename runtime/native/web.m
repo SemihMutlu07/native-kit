@@ -152,7 +152,7 @@ DMRTab *DMRTabForKey(NSString *key) { return tabs[key ?: @"default"]; }
 - (Object)status {
     return @{@"tabId":_key, @"url":_web.URL.absoluteString ?: @"", @"title":_web.title ?: @"",
         @"loading":@(_web.loading), @"viewport":@{@"width":@(_web.bounds.size.width),@"height":@(_web.bounds.size.height)},
-        @"visible":@((BOOL)(_window.visible && !_offscreen)),@"offscreen":@(_offscreen),@"handoff":@(_handoff),
+        @"visible":@((BOOL)(_window.visible && !_offscreen && !_mediaHost)),@"offscreen":@(_offscreen),@"handoff":@(_handoff),
         @"backend":_backend ?: @"wk", @"clockMode":_clockMode ?: @"live"};
 }
 - (void)dispose {
@@ -218,7 +218,7 @@ void Popup(DMRTab *parent, NSURL *url) {
         // Same as a default tab: keep the detached popup in a hidden window so media loads.
         Present(child,YES);
         child.offscreen = NO;
-        [child.window orderOut:nil];
+        child.mediaHost = YES;
     }
     [child navigate:@"preview_navigate" url:url timeout:15 done:^(Object status) {
         if (status[@"error"] || tabs[parent.key] != parent) [child dispose];
@@ -315,7 +315,7 @@ static void OpenWK(NSString *key, Object args, NSString *hook, double timeout, O
             // but leave the tab marked detached so input and status stay the same.
             Present(tab,YES);
             tab.offscreen = NO;
-            [tab.window orderOut:nil];
+            tab.mediaHost = YES;
         }
         [tab navigate:@"preview_open" url:url timeout:timeout done:^(Object status) {
             if (status[@"error"]) [tab dispose];
@@ -360,7 +360,8 @@ void WebCall(NSString *name, Object args, NSString *script, Reply done) {
     }
     if ([name isEqual:@"preview_resize"]) {
         NSSize size = NSMakeSize([args[@"width"] doubleValue],[args[@"height"] doubleValue]);
-        if (tab.window) [tab.window setContentSize:size];
+        // Resize the window only while it still holds the view; an embedded view is sized directly.
+        if (tab.window && tab.web.window == tab.window) [tab.window setContentSize:size];
         else [tab.web setFrameSize:size];
         return done(tab.status);
     }
