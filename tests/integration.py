@@ -448,6 +448,25 @@ def scene_backends(call, root, url):
     print('WK fallback, Scene fork, clock, diff and hardware encode passed')
 
 
+def detached_media(call, root, url):
+    # A default tab is detached, but its view still sits in a hidden window so media can load.
+    tone = Path(root)/'tone.wav'
+    run('ffmpeg','-v','error','-y','-f','lavfi','-i','sine=frequency=440','-t','3',str(tone))
+    (Path(root)/'audio.html').write_text('<audio id="a"></audio>')
+    opened = call('preview_open', url=url+'audio.html')
+    assert not opened['visible'] and not opened['offscreen'], opened
+    call('preview_evaluate', expression='(()=>{const a=document.getElementById("a");a.src="tone.wav";a.play();return 1})()')
+    call('preview_wait_for', condition='text', value='never-there', timeoutMs=1500, fail=True)
+    state = json.loads(call('preview_evaluate', expression='(()=>{const a=document.getElementById("a");return JSON.stringify([a.paused,a.currentTime,a.readyState])})()')['value'])
+    assert state[0] is False and state[1] > 0.5 and state[2] >= 3, state
+    status = call('preview_status')
+    assert not status['visible'] and not status['offscreen'], status
+    call('preview_close')
+    tone.unlink()
+    (Path(root)/'audio.html').unlink()
+    print('Detached tab loads and plays media passed')
+
+
 def main():
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory).resolve()
@@ -468,6 +487,7 @@ def main():
             print(run('build/abi',json.dumps(dict(path=str(clip))),json.dumps(dict(url=url))).strip())
             assert 'closed' in run('build/embed',url)
             browser(server.call,root,url)
+            detached_media(server.call,root,url)
             browser_v2(server,root,url)
             dom_edits(server.call)
             concurrent(url,Handler.gate)

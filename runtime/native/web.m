@@ -214,6 +214,12 @@ void Popup(DMRTab *parent, NSURL *url) {
     NSString *hook = config.userContentController.userScripts.firstObject.source;
     config.userContentController = [WKUserContentController new];
     Configure(child,config,parent.web.bounds,hook);
+    if (!child.web.superview) {
+        // Same as a default tab: keep the detached popup in a hidden window so media loads.
+        Present(child,YES);
+        child.offscreen = NO;
+        [child.window orderOut:nil];
+    }
     [child navigate:@"preview_navigate" url:url timeout:15 done:^(Object status) {
         if (status[@"error"] || tabs[parent.key] != parent) [child dispose];
         [parent event:status[@"error"] ? @"popup.failed" : @"popup.opened" data:status];
@@ -304,6 +310,13 @@ static void OpenWK(NSString *key, Object args, NSString *hook, double timeout, O
         if ([args[@"safari"] boolValue]) tab.web.customUserAgent = @"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
         BOOL offscreen = [args[@"offscreen"] boolValue];
         if (offscreen || [args[@"open"] boolValue]) Present(tab,offscreen);
+        else if (!tab.web.superview) {
+            // A detached view never loads media. Keep it in a hidden offscreen window,
+            // but leave the tab marked detached so input and status stay the same.
+            Present(tab,YES);
+            tab.offscreen = NO;
+            [tab.window orderOut:nil];
+        }
         [tab navigate:@"preview_open" url:url timeout:timeout done:^(Object status) {
             if (status[@"error"]) [tab dispose];
             done(status);
