@@ -80,6 +80,10 @@ use default
 
 Agents pass the array as `variants` to `scene_experiment`, then pass a chosen string as `css` to `tab_fork`. No trial changes the original document.
 
+### Inspect movement
+
+Run `motion 60 #menu` in the debugger or call `scene_motion` with a selector that matches one visible element at a time. The first sample is the current moment. Subsequent samples use exact frame offsets on a private copy. Missing frames have a null box. A reversal means an axis changed direction. A jump means a position or size changed by more than `jumpPx` in one sample (48 by default). Review these signals in the context of the intended animation.
+
 ### Read only what changed
 
 Call `scene_query` with `{"compact":true}` to get small rows keyed by `nodeKey`. Send `{"sinceSceneId":"…"}` with the returned ID next time. Apply `removed` keys, insert `added` rows and merge `changed` fields. Use the new `sceneId` for the next call. In the debugger type `changes` twice with an action in between.
@@ -244,6 +248,7 @@ Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)`
 | `scene_query` | `sceneId`, `tabId`, `frameSeq`, `clockMs`, `clockMode`, `viewport`, `rasterized`, `capability`, flat `nodes` arena |
 | `scene_diff` | `fromSceneId`, `toSceneId`, `capability`, `changed`, `added`, `removed`, `moved`, `resized` (and optional pixel diff on `scene`) |
 | `scene_audit` | `sceneId`, `tabId`, `capability`, `issues`, `truncated`, `skippedChecks` |
+| `scene_motion` | `fps`, `samples` with times and boxes, `events` with zero-based frame indices, `truncated` |
 | `scene_experiment` | `baseline`, `results` in input order, and zero-based `bestIndex` or `null` |
 | `scene_timeline` | `timelineId`, `step`, `lastStep`, `canSeek`, `entries`, `hasMore`, `unavailableReason`. Pass `offset` and `limit` for pages of up to 200 entries |
 | `scene_seek` | Restored tab status, `sceneId`, `step` and `lastStep` |

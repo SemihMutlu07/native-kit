@@ -9,7 +9,7 @@ Open trusted local HTML in Scene with a manual clock. Omit FILE for a blank page
   show           query CSS         audit         shot PNG     changes
   timeline [N]   back              forward       seek N       end
   fork NAME      use NAME          help          exit
-  compare ["CSS", "CSS"]           try NAME CSS
+  compare ["CSS", "CSS"]           try NAME CSS    motion FRAMES CSS
 
 Step 0 is the loaded page. Fork a past step to edit it without losing later steps.
 Use dormer session for JSON lines or MCP for agent tools."#
@@ -60,6 +60,11 @@ fn debug_command(tab: str, command: str, arg: str) -> str needs { kit.Native, st
             if command == "forward" && step >= last { return kit.error("Already at the end") }
             let n = if command == "back" { step - 1 } else if command == "forward" { step + 1 } else { last }
             kit.call("scene_seek", "{$start,\"step\":$n}")
+        },
+        "motion" => {
+            let pair = arg.split_once(" ") catch { std.NotFound => { return kit.error("Use motion FRAMES SELECTOR") } }
+            let count = pair.before.parse_u64() ?? 0
+            kit.call("scene_motion", "{$start,\"selector\":${std.json.encode(pair.after)},\"frameCount\":$count}")
         },
         "compare" => {
             let input = std.json.Cursor.new(arg)

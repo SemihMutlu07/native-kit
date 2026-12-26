@@ -7,6 +7,7 @@ pub fn tools() -> Vec<contract.Tool> {
         contract.Tool { name: "scene_audit", description: "Audit the current SceneFrame for layout overlap, clipping, low contrast, orphan wraps, occlusion and undersized hit targets.", required: [], optional: ["tabId", "checks", "minApca", "minWcag", "minHitPx"] },
         contract.Tool { name: "scene_timeline", description: "List a page of committed Scene operations, including changes without a render. Step zero is the loaded document. Values and expressions stay private.", required: [], optional: ["tabId", "offset", "limit"] },
         contract.Tool { name: "scene_seek", description: "Restore a manual Scene tab to a committed step. Inspect it or fork to edit. Seek to lastStep to resume. Pass timelineId to reject stale requests.", required: ["step"], optional: ["tabId", "timelineId"] },
+        contract.Tool { name: "scene_motion", description: "Track one element on a private manual Scene recording. Sample boxes and report jumps, reversals, removal, clipping and overlaps. Up to 600 frames, 60 fps by default.", required: ["selector"], optional: ["tabId","frameCount","fps","jumpPx"] },
         contract.Tool { name: "scene_experiment", description: "Compare 1 to 32 CSS variants on an isolated manual Scene layout. Returns audit counts, lost controls and a zero-based bestIndex or null. Try a candidate with tab_fork css.", required: ["variants"], optional: ["tabId", "checks"] },
         contract.Tool { name: "tab_fork", description: "Replay the current Scene state or an earlier manual step in a new independent tab.", required: ["newTabId"], optional: ["tabId", "cloneJsMode", "step", "timelineId", "css"] },
         contract.Tool { name: "clock_step", description: "Switch a scene tab between live and manual deterministic clocks, advancing timers, requestAnimationFrame and supported CSS transitions. Supply deltaMs or frames at 60 Hz.", required: ["mode"], optional: ["tabId", "deltaMs", "frames"] },
@@ -44,6 +45,11 @@ pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
     if min_apca < 0.0 || min_apca > 108.0 { return "Expected minApca in 0..108" }
     let min_wcag = a.f64_or("minWcag", 4.5)?
     if min_wcag < 1.0 || min_wcag > 21.0 { return "Expected minWcag in 1..21" }
+    let jump = a.f64_or("jumpPx", 48.0)?
+    if jump < 0.0 || jump > 4096.0 { return "Expected jumpPx in 0..4096" }
+    let samples = a.u64_or("frameCount", 60)?
+    let fps = a.u64_or("fps", 60)?
+    if samples < 1 || samples > 600 || fps < 1 || fps > 120 { return "Expected 1 to 600 frames and 1 to 120 fps" }
     let threshold = a.f64_or("threshold", 0.01)?
     if threshold < 0.0 || threshold > 1.0 { return "Expected threshold in 0..1" }
     let delta = a.f64_or("deltaMs", 0.0)?

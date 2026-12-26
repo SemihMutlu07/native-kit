@@ -1,5 +1,6 @@
 mod assets;
 mod experiment;
+mod motion;
 mod observe;
 mod timeline;
 use timeline::Timeline;
@@ -726,6 +727,7 @@ impl EngineState {
                 | "scene_timeline"
                 | "scene_seek"
                 | "scene_experiment"
+                | "scene_motion"
                 | "clock_step"
                 | "preview_navigate"
                 | "preview_back"
@@ -791,6 +793,7 @@ impl EngineState {
             "scene_audit" => self.scene_audit(args),
             "scene_timeline" => self.with_tab(args, |t| t.steps(args)),
             "scene_seek" => self.seek(id, args),
+            "scene_motion" => self.motion(id, args).unwrap_or_else(|e| e),
             "scene_experiment" => self.with_tab(args, |tab| tab.experiment(args)),
             "tab_fork" => self.tab_fork(args),
             "clock_step" => self.clock_step(args),

@@ -12,7 +12,7 @@ priv fn kind_for(tool_name: str, key: str) -> str {
     match key {
         "includeImage" | "open" | "clear" | "lockOrigin" | "save" | "preferSpeed" | "offscreen" | "marks" | "show" | "blockAssets" | "popups" | "safari" | "native" | "interactiveOnly" | "includePixels" | "deep" | "minimize" | "compact" => "boolean",
         "width" | "height" | "count" | "maxSize" | "columns" | "bitrate" | "frameCount" | "fps" | "timeoutMs" | "maxNodes" | "minHitPx" | "step" | "offset" | "limit" => "integer",
-        "x" | "y" | "deltaX" | "deltaY" | "minApca" | "minWcag" | "deltaMs" | "threshold" => "number",
+        "x" | "y" | "deltaX" | "deltaY" | "minApca" | "minWcag" | "deltaMs" | "jumpPx" | "threshold" => "number",
         "seconds" | "frames" | "variants" | "paths" | "checks" | "iosurfaceIds" => "array",
         "rect" => "object",
         "message" | "cookies" => "any",
@@ -34,7 +34,8 @@ priv fn property_for(tool_name: str, key: str) -> str {
         "clock" | "mode" => r#"{"type":"string","enum":["live","manual"]}"#,
         "cloneJsMode" => r#"{"type":"string","enum":["replay"]}"#,
         "format" => r#"{"type":"string","enum":["png","iosurface"]}"#,
-        "frameCount" => r#"{"type":"integer","minimum":1,"maximum":3600}"#,
+        "frameCount" => if tool_name == "scene_motion" { r#"{"type":"integer","minimum":1,"maximum":600}"# } else { r#"{"type":"integer","minimum":1,"maximum":3600}"# },
+        "jumpPx" => r#"{"type":"number","minimum":0,"maximum":4096}"#,
         "fps" => r#"{"type":"integer","minimum":1,"maximum":120}"#,
         "iosurfaceIds" => r#"{"type":"array","items":{"type":"integer","minimum":1,"maximum":2147483647},"minItems":1,"maxItems":24,"uniqueItems":true}"#,
         "step" => r#"{"type":"integer","minimum":0,"maximum":16384}"#,

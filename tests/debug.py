@@ -80,6 +80,7 @@ def time_travel(site, env):
         ('preview_open',args),
         ('scene_experiment',dict(variants=[f'#go{{width:{n}px}}' for n in range(100,120)])),
         ('scene_timeline',{}),
+        ('scene_motion',dict(selector='#go',frameCount=4,fps=20)),
         ('preview_close',{}),
     ], env)
     log=outputs[4]
@@ -89,7 +90,8 @@ def time_travel(site, env):
     assert outputs[11]['code']==outputs[12]['code']=='invalid_arguments'
     assert outputs[13]['closed']=='default' and outputs[14]['closed']=='branch'
     assert [r['index'] for r in outputs[16]['results']] == list(range(20)), outputs[16]
-    assert outputs[17]['lastStep']==0 and outputs[18]['closed']=='default'
+    assert outputs[17]['lastStep']==0 and outputs[19]['closed']=='default'
+    assert [s['clockMs'] for s in outputs[18]['samples']]==[0,50,100,150], outputs[18]
 
 
 if __name__ == '__main__':
