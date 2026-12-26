@@ -87,6 +87,8 @@ def main():
         public = tmp / 'web'
         public.mkdir()
         (public / 'index.html').write_text('<title>SDK</title><p>fixture</p>')
+        checked = json.loads(run(package, 'bin/dormer', 'check', public, '--json'))
+        assert checked['status'] == 'pass' and checked['pages'] == 1, checked
         catalog = json.loads((package / 'tools.json').read_text())
         assert catalog == json.loads(run(package, 'bin/dormer', 'list'))
         declarations = (package / 'lib/index.d.mts').read_text()

@@ -72,7 +72,9 @@ static void RunLane(NSString *key) {
 
 void DMREnqueue(NSString *domain, NSString *name, Object args, NSString *script) {
     NSString *key;
-    if (args[@"sceneTabId"]) {
+    if ([name isEqual:@"preview_check"]) {
+        key = @"web:check";
+    } else if (args[@"sceneTabId"]) {
         key = [@"tab:" stringByAppendingString:args[@"sceneTabId"]];
     } else if ([domain isEqual:@"web"] || ([domain isEqual:@"scene"] && ![name isEqual:@"scene_diff"])) {
         key = [@"tab:" stringByAppendingString:args[@"tabId"] ?: @"default"];

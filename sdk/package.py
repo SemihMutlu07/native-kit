@@ -95,6 +95,22 @@ def declarations(catalog):
         '  | { type: "handoff.shown" | "handoff.hidden" | "process.terminated"; data: object }))',
         '  | { v: 3; tabId: string; type: "backend.fallback"; data: {reason: string; detail: string; origin: string} };',
     ])
+    if any(tool['name'] == 'preview_check' for tool in catalog):
+        lines.extend([
+            'export type CheckStep = {selector: string} & (',
+            '  | {action: "click"} | {action: "press"; key: "Enter" | "Space" | "Escape"}',
+            '  | {action: "type"; text: string} | {action: "select"; index: number});',
+            'export interface CheckIssue {',
+            '  page: string; selector: string; check: string; detail: string; variant: "original" | "long-text";',
+            '  width: number; height: number; widths: Array<[number, number]>; startWidth?: number;',
+            '  steps: CheckStep[]; screenshot?: string; screenshotY?: number;',
+            '}',
+            'export interface CheckReport {',
+            '  version: 1; backend: "wk"; input: "synthetic"; status: "pass" | "fail" | "incomplete";',
+            '  pages: number; height: number; layouts: number; states: number; actions: number;',
+            '  limited: boolean; warnings: string[]; incomplete: string[]; issues: CheckIssue[];',
+            '}',
+        ])
     for tool in catalog:
         schema = tool['inputSchema']
         fields = []
@@ -108,10 +124,14 @@ def declarations(catalog):
                           '  | { path: string; iosurfaceIds?: never; sceneTabId?: never; frameCount?: never; fps?: never }',
                           '  | { path?: never; iosurfaceIds: number[]; sceneTabId?: never; frameCount?: never }',
                           '  | { path?: never; iosurfaceIds?: never; sceneTabId: string; frameCount: number });'])
+        elif tool['name'] == 'preview_check':
+            lines.extend([f'export type {args} = {{', *fields, '} & (',
+                          '  | { deep?: false } | { replay?: never });'])
         else:
             lines.extend([f'export interface {args} {{', *fields, '}'])
         signature = f"call(name: '{tool['name']}', args{required}: {args})"
-        result = '{events: TabEvent[]}' if tool['name'] == 'preview_events' else 'Record<string, unknown>'
+        result = {'preview_events': '{events: TabEvent[]}', 'preview_check': 'CheckReport'}.get(
+            tool['name'], 'Record<string, unknown>')
         lines.append(f'export function {signature}: {result};')
         async_calls.append(f'  {signature}: Promise<{result}>;')
     lines.extend([*async_calls, '}'])

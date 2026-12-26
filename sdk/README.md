@@ -10,6 +10,31 @@ Use the extracted `Dormer` folder on Apple Silicon, macOS 14+. The SDK includes 
 | Node or TypeScript | `lib/index.mjs` | Async `Session` per child or direct `call` on main thread |
 | C, Rust or another native host | `include/dormer.h` and `lib/libdormer.dylib` | One runtime per process, main-thread calls |
 
+## Check a site
+
+```sh
+bin/dormer check ./dist
+bin/dormer check ./dist --deep --save proof
+bin/dormer check ./dist --replay proof/report.json
+```
+
+Use a trusted HTML file or a build directory with up to 24 pages. Pass the directory to keep root-relative links working. Without a path, the CLI looks for `index.html` in `dist`, `out`, `build` and the current folder. It starts no server. WebKit runs the app in a temporary data store. A content policy restricts resource loads to local assets. Pages that need a backend may be incomplete.
+
+Dormer checks layout at every integer width from 320 to 1440 CSS pixels, at 844 px high. Deep checks add six portrait and landscape sizes. It looks for horizontal overflow, clipped or covered controls, missing control names, script failures and missing resources. These are heuristics. It tries synthetic clicks, key events, text and option changes in fresh documents. It skips links, form submission, file pickers and passwords. This cannot verify native input or remote workflows.
+
+| | Standard | `--deep` |
+| --- | --- | --- |
+| Paths per interaction width | Up to 8 | Up to 24 |
+| Actions per path | Up to 2 | Up to 3 |
+| Changed states resized per page | Up to 2 | Up to 6 |
+| Labels | Original | Original and doubled |
+
+The interaction pass starts at 390 and 1280 px and adds up to four widths where it finds other controls. Dormer finishes finite running animations before sampling. The width sweep measures synchronous layout, so delayed changes can escape detection. A pass covers the paths tested. Inspect `limited`, `warnings` and `incomplete` for gaps.
+
+`--save` needs a new folder. It writes a replayable `report.json` and up to eight PNGs, which may show private content. Replay checks the recorded widths and actions against the current build. A missing trigger makes the result incomplete. Keep a report with findings to replay, since a passing report contains no failures. Run the full check again to catch new failures.
+
+For agents, use `--json` or call `preview_check` with `{"path":"./dist","deep":true}`. Optional `directory` and `replay` map to `--save` and `--replay`. The CLI exits **0** for a pass, **1** for findings, and **2** for an incomplete run or invalid request. Width ranges include both endpoints. Use the finding’s `height`. When `startWidth` is present, run the steps at that width before resizing. MCP clients can set `timeoutMs` from 100 to 60000.
+
 ## Discover and run
 
 `bin/dormer list` prints the same input schemas as `tools.json` and MCP `tools/list`. Send only the listed keys. Use a single command for a media job or keep a process open for a sequence. This offline example uses one tab and no network access.
@@ -152,6 +177,7 @@ Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)`
 
 | Tool | Result fields |
 | --- | --- |
+| `preview_check` | `status`, `pages`, `layouts`, `states`, `actions`, `limited`, `warnings`, `incomplete` and grouped `issues` with selectors, widths and steps |
 | `preview_open`, `preview_navigate`, `preview_resize`, `preview_status` | `tabId`, `url`, `title`, `loading`, `viewport`, `visible`, `backend`, `clockMode`, Scene `reloadRequired` |
 | `preview_act`, `preview_evaluate`, `preview_send` | `value` containing the JSON result |
 | `preview_snapshot` | Status, `dom`, `accessibilityTree`, `interactiveElements`, `consoleEntries`, `networkEntries`, optional PNG. `save` without `output` writes a temporary PNG and returns `screenshotPath` |

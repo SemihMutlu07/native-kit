@@ -291,7 +291,7 @@ static void OpenWK(NSString *key, Object args, NSString *hook, double timeout, O
     tab.origin = [args[@"lockOrigin"] boolValue] ? url : nil;
     tab.local = root != nil;
     if (root) {
-        id<WKURLSchemeHandler> assets = Assets(root);
+        id<WKURLSchemeHandler> assets = Assets(root,NO);
         if (!assets) return done(Failure(@"Cannot open asset directory"));
         [config setURLSchemeHandler:assets forURLScheme:@"kit"];
     }
@@ -326,6 +326,7 @@ static void OpenWK(NSString *key, Object args, NSString *hook, double timeout, O
 }
 
 void WebCall(NSString *name, Object args, NSString *script, Reply done) {
+    if ([name isEqual:@"preview_check"]) return CheckPages(args,script,done);
     if (!tabs) tabs = [NSMutableDictionary dictionary];
     NSString *key = args[@"tabId"] ?: @"default";
     if (!key.length || key.length > 128) return done(Failure(@"Invalid tab ID"));

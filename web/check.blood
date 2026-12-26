@@ -1,0 +1,505 @@
+namespace web
+
+/// Runs in the private WebKit world of a disposable document. Only the iframe
+/// loads application code. Changing its width forces real browser layout.
+fn check_script() -> str {
+    r#"
+    const report = {
+        version: 1, backend: 'wk', input: 'synthetic', height: 844, limited: false,
+        pages: 0, layouts: 0, states: 0, actions: 0, issues: [], incomplete: [], warnings: [],
+    };
+    const groups = new Map();
+    const allWidths = Array.from({length: 1121}, (_, i) => 320 + i);
+    const primary = [390, 1280];
+    const tolerance = 0.5; // One backing pixel at 2x.
+    const controls = 'a[href], button, input, textarea, select, summary, [role=button], [role=link], [role=tab], [role=switch], [role=checkbox], [onclick], [tabindex]';
+
+    function selector(el) {
+        const path = [];
+        for (let node = el; node; node = node.parentElement) {
+            if (node.id && node.ownerDocument.getElementById(node.id) === node) {
+                path.unshift('#' + CSS.escape(node.id));
+                break;
+            }
+            const tag = CSS.escape(node.localName);
+            let index = 1;
+            for (let n = node.previousElementSibling; n; n = n.previousElementSibling)
+                if (n.localName === node.localName) index++;
+            path.unshift(tag + (node.parentElement ? ':nth-of-type(' + index + ')' : ''));
+        }
+        return path.join(' > ');
+    }
+
+    function record(state, check, target, detail) {
+        const {page, width, steps, height = report.height} = state;
+        // The stress pass adds only failures that the real label did not have.
+        if (state.variant === 'long-text') {
+            const base = groups.get(JSON.stringify([page, check, target, 'original']));
+            if (base?.height === height && !base.steps.length && base.widths.has(width)) return;
+        }
+        const key = JSON.stringify([page, check, target, state.variant]);
+        let issue = groups.get(key);
+        if (!issue) {
+            if (groups.size >= 64) return incomplete('Finding limit reached');
+            issue = {...state, height, check, selector: target, detail, widths: new Set()};
+            groups.set(key, issue);
+            report.issues.push(issue);
+        }
+        // A group describes one reproducible path, never a union of unrelated actions.
+        if (height === issue.height && state.startWidth === issue.startWidth && JSON.stringify(steps) === JSON.stringify(issue.steps))
+            issue.widths.add(width);
+    }
+
+    function ranges(widths) {
+        const spans = [];
+        for (const width of Array.from(widths).sort((a,b) => a-b)) {
+            const last = spans.at(-1);
+            if (last && last[1] + 1 === width) last[1] = width;
+            else spans.push([width, width]);
+        }
+        return spans;
+    }
+
+    let shots = 0;
+    async function capture(start, width, height = report.height) {
+        if (!options.save || shots >= 8 || start === report.issues.length) return;
+        const doc = document.querySelector('iframe').contentDocument;
+        const win = doc.defaultView, original = win.scrollY, files = new Map();
+        const scroll = top => win.scrollTo({top, behavior:'instant'});
+        try {
+            for (const issue of report.issues.slice(start)) {
+                const box = doc.querySelector(issue.selector)?.getBoundingClientRect();
+                // Keep horizontal scroll unchanged so offscreen failures stay visible.
+                if (box && (box.top < 0 || box.bottom > height) && issue.selector !== 'html')
+                    scroll(win.scrollY + box.top - height / 3);
+                const y = win.scrollY;
+                if (!files.has(y)) {
+                    if (shots >= 8) break;
+                    files.set(y, await window.webkit.messageHandlers.evidence.postMessage([width, height]));
+                    shots++;
+                }
+                issue.screenshot = files.get(y);
+                issue.screenshotY = y;
+            }
+        } finally { scroll(original); }
+    }
+
+    function incomplete(reason) {
+        if (!report.incomplete.includes(reason)) report.incomplete.push(reason);
+    }
+
+    function named(el) {
+        if (el.getAttribute('aria-label')?.trim() || el.title?.trim() || el.alt?.trim()) return true;
+        if (el.getAttribute('aria-labelledby')?.split(/\s+/).some(id => el.ownerDocument.getElementById(id)?.textContent.trim())) return true;
+        if (el.labels && Array.from(el.labels).some(label => label.innerText.trim())) return true;
+        if (el.matches('input, textarea, select'))
+            return el.placeholder?.trim() || el.matches('input:is([type=submit],[type=reset])') ||
+                (el.matches('input[type=button]') && el.value.trim());
+        return el.innerText?.trim() || el.querySelector('img[alt]:not([alt=""]), svg title');
+    }
+
+    function hasContent(doc) {
+        return doc.body?.innerText.trim() || doc.body?.querySelector('input:not([type=hidden]), button, select, textarea, svg, img, video, canvas, iframe');
+    }
+
+    function diagnostics(doc, state) {
+        for (const {kind,target,line,trigger} of doc.defaultView.dormerFailures || []) {
+            if (kind === 'resize') {
+                const warning = state.page + ' deferred a ResizeObserver notification';
+                if (!report.warnings.includes(warning)) report.warnings.push(warning);
+            } else if (kind === 'policy') incomplete(state.page + ' requested a resource blocked by the offline policy');
+            else if (kind === 'resource' && target?.localName)
+                record(state, kind, selector(target), 'Failed to load ' + target.localName);
+            else if (kind === 'script_error' || kind === 'rejection')
+                record(state, kind, trigger || 'window', kind === 'rejection' ? 'Unhandled promise rejection' :
+                    'Uncaught JavaScript exception' + (line ? ' on line ' + line : ''));
+        }
+        if (!hasContent(doc)) incomplete(state.page + ' has no visible content to check');
+        if (doc.querySelector('[aria-busy=true]')) incomplete(state.page + ' was still busy when sampled');
+    }
+
+    const modalSelector = 'dialog:modal, [aria-modal=true]:is(dialog,[role=dialog],[role=alertdialog])';
+    const points = [[.5,.5],[.2,.2],[.8,.2],[.2,.8],[.8,.8]];
+    function hitTest(el, box) {
+        const doc = el.ownerDocument;
+        let blocker;
+        for (const [fx,fy] of points) {
+            const x = box.left + box.width * fx, y = box.top + box.height * fy;
+            const hit = doc.elementFromPoint(x, y);
+            if (hit && (el.contains(hit) || hit.closest('label')?.control === el)) return {x,y};
+            blocker ||= hit;
+        }
+        return {blocker: blocker || doc.documentElement};
+    }
+
+    function inspect(doc, state, discover = false) {
+        const candidates = [];
+        const win = doc.defaultView;
+        const root = doc.documentElement;
+        const width = state.width;
+        if (!root || win.innerWidth !== width || win.innerHeight !== (state.height || report.height))
+            throw Error('Could not set check viewport');
+        report.layouts++;
+        const scroll = doc.scrollingElement || root;
+        if (scroll.scrollWidth > width)
+            record(state, 'overflow', 'html', 'Page scrolls horizontally by ' + (scroll.scrollWidth - width) + 'px');
+        const modal = Array.from(doc.querySelectorAll(modalSelector)).find(el => el.getClientRects().length);
+        const nodes = doc.querySelectorAll(controls);
+        if (nodes.length > 500) incomplete('Only the first 500 controls per page were checked');
+        for (let i = 0; i < Math.min(nodes.length, 500); i++) {
+            const el = nodes[i];
+            if (modal && !modal.contains(el)) continue;
+            if (el.matches(':disabled, [aria-disabled=true]') || el.closest('[hidden], [inert], [aria-hidden=true]')) continue;
+            const box = el.getBoundingClientRect();
+            if (box.width <= 1 || box.height <= 1 || win.getComputedStyle(el).visibility !== 'visible') continue;
+            let scroller = false, scrollY = false, fixed = false, hidden = false, clip;
+            for (let p = el; p && p !== root; p = p.parentElement) {
+                const style = win.getComputedStyle(p);
+                if (Number(style.opacity) === 0 || style.contentVisibility === 'hidden' ||
+                    (p.localName === 'details' && !p.open && !p.querySelector(':scope > summary')?.contains(el))) {
+                    hidden = true;
+                    break;
+                }
+                if (style.position === 'fixed') fixed = true;
+                if (p === el) continue;
+                if (/^(auto|scroll)$/.test(style.overflowY) && p.scrollHeight > p.clientHeight) scrollY = true;
+                if (/^(auto|scroll)$/.test(style.overflowX) && p.scrollWidth > p.clientWidth) scroller = true;
+                const x = /^(hidden|clip)$/.test(style.overflowX);
+                const y = /^(hidden|clip)$/.test(style.overflowY);
+                if (x || y) {
+                    const r = p.getBoundingClientRect();
+                    if ((x && !scroller && (box.left < r.left - tolerance || box.right > r.right + tolerance)) ||
+                        (y && (box.top < r.top - tolerance || box.bottom > r.bottom + tolerance))) clip = p;
+                }
+            }
+            if (hidden) continue;
+            if (el.matches('a[href], button, select, textarea, input, [role=button], [role=link], [role=checkbox], [role=switch]') && !named(el))
+                record(state, 'unnamed', selector(el), 'No name found for this control');
+            if (el.tabIndex < 0 && !el.hasAttribute('tabindex') &&
+                el.matches('[role=button], [role=link], [role=switch], [role=checkbox]'))
+                record(state, 'keyboard', selector(el), 'Custom control is outside the keyboard tab order');
+            if (clip) {
+                record(state, 'clipped', selector(el), 'Clipped by ' + selector(clip));
+            } else if (fixed && !scrollY && (box.bottom > win.innerHeight + tolerance || box.top < -tolerance)) {
+                record(state, 'offscreen', selector(el), 'Fixed control extends past the viewport height');
+                continue;
+            } else if (!scroller && (box.left < -tolerance || box.right > width + tolerance)) {
+                const dx = Math.ceil(Math.max(-box.left, box.right - width));
+                record(state, 'offscreen', selector(el), 'Control extends ' + dx + 'px past the viewport at ' + width + 'px');
+            } else if (!scroller && box.top >= 0 && box.bottom <= win.innerHeight &&
+                       win.getComputedStyle(el).pointerEvents !== 'none') {
+                const {blocker} = hitTest(el, box);
+                if (blocker) {
+                    if (CSS.supports('selector(:popover-open)') && blocker.closest(':popover-open')) continue;
+                    record(state, 'occluded', selector(el), 'All five hit points covered. Center hits ' + selector(blocker));
+                    continue;
+                }
+            }
+            if (clip || box.left < 0 || box.right > width) continue;
+            const style = win.getComputedStyle(el);
+            if (el.matches('button, [role=button], [role=tab], a[href]') && el.clientWidth &&
+                style.textOverflow !== 'ellipsis' && (!style.webkitLineClamp || style.webkitLineClamp === 'none') &&
+                ((/^(clip|hidden)$/.test(style.overflowX) && el.scrollWidth > el.clientWidth + 1) ||
+                 (/^(clip|hidden)$/.test(style.overflowY) && el.scrollHeight > el.clientHeight + 1)))
+                record(state, 'text_clipped', selector(el), 'Content is cut off inside the control');
+            if (discover && style.pointerEvents !== 'none') candidates.push(el);
+        }
+        return candidates;
+    }
+
+    async function open(page, width, height) {
+        // A fresh document also needs fresh Web Storage when replaying siblings.
+        document.body.replaceChildren();
+        try { localStorage.clear(); sessionStorage.clear(); } catch {}
+        const frame = document.createElement('iframe');
+        frame.sandbox = 'allow-scripts allow-same-origin';
+        frame.height = height;
+        frame.width = width;
+        frame.style.border = 'none';
+        const route = page.replace(/(^|\/)index\.html$/, '$1');
+        frame.src = 'kit://app/' + route.split('/').map(encodeURIComponent).join('/');
+        await new Promise(resolve => {
+            frame.onload = resolve;
+            document.body.append(frame);
+        });
+        const doc = frame.contentDocument;
+        if (!doc?.body) throw Error('Could not load ' + page);
+        return frame;
+    }
+
+    // Derive a safe set of actions from the current DOM, including newly
+    // revealed controls. Do not follow links, submit forms or request files.
+    function actionFor(el) {
+        if (el.closest('a[href], [download]') || el.readOnly) return;
+        const at = selector(el);
+        if (el.matches('select')) {
+            const index = Array.from(el.options).findIndex(o => !o.selected && !o.matches(':disabled'));
+            if (index >= 0) return {action: 'select', selector: at, index};
+        } else if (el.matches('textarea, input') && ['text', 'textarea', 'search', 'email', 'url', 'tel'].includes(el.type)) {
+            if (el.autocomplete && /password|cc-|one-time-code/.test(el.autocomplete)) return;
+            return {action: 'type', selector: at, text: el.type === 'email' ? 'dormer@example.com' : 'Dormer test'};
+        } else if (el.matches('button, summary, [role=button], [role=switch], [role=checkbox], [role=tab], [onclick], input:is([type=checkbox],[type=radio],[type=button])')) {
+            if (el.form && (el.type === 'submit' || el.type === 'reset')) return;
+            if (el.matches('input') && !['checkbox','radio','button'].includes(el.type)) return;
+            return {action: 'click', selector: at};
+        }
+    }
+
+    function choices(el) {
+        const action = actionFor(el);
+        if (!action) return [];
+        const result = [action];
+        if (el.tabIndex < 0 && !el.hasAttribute('tabindex')) return result;
+        const press = key => ({action: 'press', selector: action.selector, key});
+        if (el.closest('dialog[open], [role=dialog], [role=menu]')) result.unshift(press('Escape'));
+        if (el.matches('[role=button], [role=tab], [role=switch], [role=checkbox], [onkeydown], [onkeyup]'))
+            result.push(press('Enter'), press('Space'));
+        return result;
+    }
+
+    async function settle(doc, loading = false) {
+        // Let handlers commit. Wait longer for an empty app shell, but never
+        // wait for perpetual animations or advance application timers by hand.
+        const until = performance.now() + 750;
+        do {
+            await new Promise(resolve => setTimeout(resolve, 45));
+        } while (((loading && !hasContent(doc)) || doc.querySelector('[aria-busy=true]')) && performance.now() < until);
+        for (const animation of doc.getAnimations()) {
+            if (animation.playState === 'running' && animation.playbackRate > 0 &&
+                Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish();
+        }
+        await doc.fonts.ready;
+    }
+
+    function focus(el) {
+        // An inactive WKWebView may change activeElement and fire focusin
+        // without firing focus. Supply only the missing event, exactly once.
+        const doc = el.ownerDocument, previous = doc.activeElement;
+        if (previous === el) return;
+        let fired = false;
+        const remember = () => { fired = true; };
+        el.addEventListener('focus', remember, true);
+        el.focus({preventScroll:true});
+        el.removeEventListener('focus', remember, true);
+        if (!fired && el.isConnected && doc.activeElement === el)
+            el.dispatchEvent(new FocusEvent('focus', {relatedTarget:previous, composed:true}));
+    }
+
+    async function perform(doc, step) {
+        const el = doc.querySelector(step.selector);
+        if (!el || !el.getClientRects().length || el.matches(':disabled,[aria-disabled=true]') ||
+            el.closest('[inert], [aria-hidden=true]') || !choices(el).some(option =>
+                Object.keys(option).length === Object.keys(step).length &&
+                Object.keys(option).every(k => option[k] === step[k]))) return false;
+        doc.defaultView.dormerTrigger = step.selector;
+        el.scrollIntoView({block:'nearest', behavior:'instant'});
+        const live = () => el.isConnected && !el.matches(':disabled,[aria-disabled=true],[hidden]') &&
+            el.getClientRects().length && !hitTest(el, el.getBoundingClientRect()).blocker;
+        const point = hitTest(el, el.getBoundingClientRect());
+        if (point.blocker) return point;
+        if (step.action === 'click') {
+            const send = (name, buttons) => {
+                const EventType = name.startsWith('pointer') ? PointerEvent : MouseEvent;
+                return el.dispatchEvent(new EventType(name, {bubbles:true, cancelable:true, pointerType:'mouse',
+                    isPrimary:true, pointerId:1, clientX:point.x, clientY:point.y, buttons}));
+            };
+            const mouse = send('pointerdown', 1);
+            if (mouse && send('mousedown', 1)) focus(el);
+            // Focus or a pointer handler can replace, hide, or disable a control.
+            if (!live()) return false;
+            send('pointerup', 0);
+            if (mouse) send('mouseup', 0);
+            if (!live()) return false;
+            el.click();
+        } else if (step.action === 'press') {
+            focus(el);
+            if (doc.activeElement !== el || !live()) return false;
+            const key = step.key === 'Space' ? ' ' : step.key;
+            for (const name of ['keydown','keyup'])
+                el.dispatchEvent(new KeyboardEvent(name, {key, code:step.key, bubbles:true, cancelable:true}));
+        } else {
+            focus(el);
+            if (!live()) return false;
+            if (step.action === 'type') el.value = step.text;
+            else el.selectedIndex = step.index;
+            for (const name of ['input','change']) el.dispatchEvent(new Event(name, {bubbles:true}));
+        }
+        report.actions++;
+        await settle(doc);
+        return true;
+    }
+
+    async function visit(page, width, steps, height = report.height) {
+        const frame = await open(page, width, height);
+        const doc = frame.contentDocument;
+        await settle(doc, true);
+        for (const [index, step] of steps.entries()) {
+            const result = frame.contentDocument === doc && await perform(doc, step);
+            if (result === true) continue;
+            if (result.blocker) {
+                const start = report.issues.length;
+                record({page, width, height, steps:steps.slice(0, index+1), variant:'original'},
+                    'occluded', step.selector, 'Covered after scrolling by ' + selector(result.blocker));
+                await capture(start, width, height);
+            } else incomplete(page + ' could not replay ' + step.action + ' ' + step.selector);
+            frame.remove();
+            return;
+        }
+        if (frame.contentDocument !== doc) {
+            incomplete(page + ' navigated during a check');
+            frame.remove();
+            return;
+        }
+        return frame;
+    }
+
+    // Rebuild each branch from its original document. Favor newly reachable
+    // controls, then continue the queue in order of increasing path length.
+    async function explore(page, width, swept) {
+        const queue = [[]], seen = new Set(), known = new Set();
+        const limit = options.deep ? 24 : 8;
+        for (let i = 0; i < queue.length && i <= limit; i++) {
+            const steps = queue[i];
+            const frame = await visit(page, width, steps);
+            if (!frame) continue;
+            const doc = frame.contentDocument;
+            const state = {page, width, steps, variant:'original'};
+            const start = report.issues.length;
+            diagnostics(doc, state);
+            const nodes = inspect(doc, state, true);
+            await capture(start, width);
+            // Typing may change what a button does without changing any visible
+            // text. Remember the fields we filled, never their previous values.
+            const edited = new Set(steps.filter(step => step.action === 'type').map(step => step.selector));
+            const signature = JSON.stringify([doc.body.innerText.slice(0,2048), nodes.map(el => {
+                const at = selector(el);
+                return [at, edited.has(at), el.checked, el.selectedIndex, el.getAttribute('aria-expanded'),
+                    el.getAttribute('aria-pressed'), el.getAttribute('aria-selected')];
+            })]);
+            if (seen.has(signature)) continue;
+            seen.add(signature);
+            report.states++;
+            if (steps.length < (options.deep ? 3 : 2)) {
+                const revealed = [];
+                for (const step of nodes.flatMap(choices)) {
+                    if (step.action === 'type' && edited.has(step.selector)) continue;
+                    const key = JSON.stringify(step);
+                    const next = [...steps, step];
+                    if (steps.length && !known.has(key)) revealed.push(next);
+                    else queue.push(next);
+                    known.add(key);
+                }
+                queue.splice(i+1, 0, ...revealed);
+            }
+            // Resizing a state after opening it can expose entirely different
+            // bugs. Save where to start, not just where the bug was observed.
+            const key = JSON.stringify(steps);
+            if (steps.length && swept.size < (options.deep ? 6 : 2) && !swept.has(key)) {
+                swept.add(key);
+                await measure(frame, {...state, startWidth:width}, allWidths);
+            }
+        }
+        if (queue.length > limit + 1) {
+            report.limited = true;
+            const warning = page + ' reached the limit of ' + limit + ' paths per viewport';
+            if (!report.warnings.includes(warning)) report.warnings.push(warning);
+        }
+        document.body.replaceChildren();
+    }
+
+    function expandLabels(doc) {
+        const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+        for (let node; (node = walker.nextNode());) {
+            if (!node.parentElement.closest('a, button, label, summary, [role=tab], [role=button]') ||
+                node.parentElement.closest('style, script, svg, [translate=no]')) continue;
+            const label = node.data.trim();
+            if (label && label.length <= 128) node.data += ' ' + label;
+        }
+    }
+
+    async function measure(frame, state, widths, appearances) {
+        let start = report.issues.length;
+        diagnostics(frame.contentDocument, state);
+        if (state.variant === 'long-text') expandLabels(frame.contentDocument);
+        for (const width of widths) {
+            frame.width = width;
+            void frame.offsetWidth;
+            const nodes = inspect(frame.contentDocument, {...state, width}, !!appearances);
+            if (appearances) {
+                for (const node of nodes) {
+                    if (primary.includes(width)) appearances.set(node, 0);
+                    else if (!appearances.has(node)) appearances.set(node, width);
+                }
+            }
+            if (start < report.issues.length) await capture(start, width, state.height);
+            start = report.issues.length;
+        }
+    }
+
+    async function sweep({page, variant = 'original', widths, steps = [], startWidth, height = report.height}) {
+        const width = startWidth || widths[0];
+        const frame = await visit(page, width, steps, height);
+        if (!frame) return [];
+        const appearances = !options.replay && variant === 'original' && widths.length > 1 ? new Map() : null;
+        if (options.replay) report.states++;
+        const state = {page, width, height, steps, variant};
+        if (startWidth) state.startWidth = startWidth;
+        await measure(frame, state, widths, appearances);
+        const extra = new Set();
+        // A menu visible only between two breakpoints deserves its own branch.
+        if (appearances) for (const [el, at] of appearances) {
+            if (at && actionFor(el)) extra.add(at);
+        }
+        frame.remove();
+        return Array.from(extra);
+    }
+
+    if (options.replay) {
+        // Replay is data, never code. Re-discover allowable actions before
+        // applying each one and use only pages in this build.
+        const runs = new Map(), pages = new Set();
+        for (const {page, variant, steps, widths, startWidth, height} of options.replay) {
+            if ((startWidth != null && (!Number.isInteger(startWidth) || startWidth < 320 || startWidth > 1440)) ||
+                !Number.isInteger(height) || height < 320 || height > 1024 ||
+                !options.pages.includes(page) || !['original','long-text'].includes(variant) ||
+                !Array.isArray(steps) || steps.length > 3 || !Array.isArray(widths) || !widths.length ||
+                !steps.every(s => s && ['click','press','type','select'].includes(s.action) && typeof s.selector === 'string'))
+                throw Error('Invalid check replay case for this build');
+            const key = JSON.stringify([page, variant, steps, startWidth, height]);
+            if (!runs.has(key)) runs.set(key, {page, variant, steps, startWidth, height, sizes: new Set()});
+            let previous = 0;
+            for (const [start,end] of widths) {
+                if (!Number.isInteger(start) || !Number.isInteger(end) || start < 320 || start <= previous ||
+                    end < start || end > 1440) throw Error('Invalid replay widths');
+                for (let i = start; i <= end; i++) runs.get(key).sizes.add(i);
+                previous = end;
+            }
+            pages.add(page);
+        }
+        for (const run of runs.values()) {
+            const widths = Array.from(run.sizes).sort((a,b) => a-b);
+            if (run.steps.length && !run.startWidth) {
+                if (widths.length > 8) throw Error('Too many replay widths');
+                for (const width of widths) await sweep({...run, widths:[width]});
+            } else await sweep({...run, widths});
+        }
+        report.pages = pages.size;
+    } else {
+        for (const page of options.pages) {
+            const extra = await sweep({page, widths: allWidths});
+            if (options.deep) {
+                await sweep({page, variant: 'long-text', widths: allWidths});
+                for (const [width,height] of [[320,568],[568,320],[768,1024],[800,450],[1024,768],[1440,900]])
+                    await sweep({page, widths:[width], height});
+            }
+            const swept = new Set();
+            if (extra.length > 4) incomplete(page + ' has more than four extra interaction widths');
+            for (const width of primary.concat(extra.slice(0,4))) await explore(page, width, swept);
+            report.pages++;
+        }
+    }
+    for (const issue of report.issues) issue.widths = ranges(issue.widths);
+    report.status = report.incomplete.length ? 'incomplete' : report.issues.length ? 'fail' : 'pass';
+    return report;
+    "#
+}

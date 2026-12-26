@@ -36,6 +36,7 @@ fn with_boxes(body: str) -> str {
 /// explicit evaluation and local app event delivery run with page globals.
 pub fn script(name: str) -> str {
     match name {
+        "preview_check" => check_script(),
         "preview_open" => r#"
             (() => {
               const send = (level, values) => {
@@ -215,6 +216,7 @@ pub fn script(name: str) -> str {
 }
 
 pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
+    if a.bool_or("deep", false)? && a.get_field("replay")?.is_some() { return "Replay replaces deep exploration" }
     let backend = a.str_or("backend", "wk")?
     if backend != "wk" && backend != "scene" && backend != "auto" { return "Invalid backend" }
     let clock = a.str_or("clock", "live")?

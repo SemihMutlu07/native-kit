@@ -31,11 +31,13 @@ test-scene: adapters check test-worker
 	BLOOD_NO_VERDICT_CACHE=1 $(BLOOD) test --release --all-reaching
 	build/abi
 	build/scene_view
-test: test-scene
+test-check: all
+	python3 -B tests/check.py
+test: test-scene test-check
 	clang -fobjc-arc -Wall -Wextra -Werror tests/background.m -framework AppKit -framework CoreGraphics -o build/background
 	python3 tests/integration.py
 # Opt-in renderer verification. Default build stays independent of wgpu.
-.PHONY: test-metal test-react test-wpt test-leaks
+.PHONY: test-metal test-react test-wpt test-leaks test-check
 test-metal:
 	$(MAKE) GPU=1 adapters
 	$(CARGO) test --manifest-path engine/Cargo.toml --locked -p scene-gpu --features vello -j$(JOBS)

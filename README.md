@@ -4,6 +4,18 @@ Dormer lets Mac apps, scripts and AI agents open web pages, click buttons, inspe
 
 **Early alpha.** APIs may change. Dormer runs on Apple Silicon Macs with macOS 14 or later.
 
+## Check a site
+
+From a project with a trusted local build, run this with Dormer on your PATH. You can also use `build/dormer` from this repo or `bin/dormer` from the SDK.
+
+```sh
+dormer check
+```
+
+Dormer finds your built pages, checks every width from 320 to 1440 px and tries controls in fresh WebKit documents. It reports which element broke and how to reproduce it. You can also give it a file or directory, like `dormer check ./dist`.
+
+Add `--deep` for more paths and longer labels. Add `--save proof` to [save screenshots and replay failures](sdk/README.md#check-a-site) after a fix. Agents can read `--json` or call `preview_check` over MCP.
+
 ## Which engine should I use?
 
 ```mermaid
@@ -11,7 +23,7 @@ flowchart TD
     A["What are you opening?"] --> B["A website or sign-in page"]
     A --> C["Trusted local HTML"]
     B --> W["WebKit"]
-    C --> D{"Need a manual clock or replay?"}
+    C --> D{"Need a manual clock or a fork?"}
     D -->|Yes| S["Scene"]
     D -->|No| W
 ```
@@ -54,6 +66,6 @@ The [SDK guide](sdk/README.md) covers setup, examples and limitations. The [benc
 
 ## Run the tests
 
-Run `make test-scene` for offline engine and embedding tests. Run `make verify` for the full browser, media and SDK suite, including temporary local HTTP fixtures. Full verification also needs Swift 5.9+, Python 3.9+, Node.js 24 and FFmpeg.
+Run `make test-check` for the local site checker or `make test-scene` for offline engine and embedding tests. Run `make verify` for the full browser, media and SDK suite, including temporary local HTTP fixtures. Full verification also needs Swift 5.9+, Python 3.9+, Node.js 24 and FFmpeg.
 
 [Report a bug](https://github.com/danielwh2/dormer/issues) · [MIT license](LICENSE)

@@ -57,6 +57,7 @@ static BOOL Range(NSString *header, uint64_t size, uint64_t *start, uint64_t *en
 
 @interface DMRAssets : NSObject <WKURLSchemeHandler>
 @property int root;
+@property BOOL offline;
 @property(strong) NSHashTable *active;
 @end
 @implementation DMRAssets
@@ -101,16 +102,19 @@ static BOOL Range(NSString *header, uint64_t size, uint64_t *start, uint64_t *en
     NSURLRequest *request = task.request;
     NSURL *url = request.URL;
     BOOL head = [request.HTTPMethod isEqual:@"HEAD"];
-    int fd = OpenAsset(_root, url);
+    NSURL *asset = self.offline && url.hasDirectoryPath ? [url URLByAppendingPathComponent:@"index.html"] : url;
+    int fd = OpenAsset(_root, asset);
     struct stat info;
     BOOL found = fd >= 0 && fstat(fd, &info) == 0 && S_ISREG(info.st_mode);
     uint64_t size = found ? info.st_size : 0, start = 0, end = size;
     NSString *range = [request valueForHTTPHeaderField:@"Range"];
-    NSString *ext = url.pathExtension;
+    NSString *ext = asset.pathExtension;
     NSString *mime = !ext.length ? @"text/html" : [UTType typeWithFilenameExtension:ext].preferredMIMEType;
     if ([ext isEqual:@"js"] || [ext isEqual:@"mjs"]) mime = @"text/javascript";
     NSMutableDictionary *headers = [@{@"Content-Type":mime ?: @"application/octet-stream",
         @"Accept-Ranges":@"bytes", @"X-Content-Type-Options":@"nosniff", @"Cache-Control":@"no-store"} mutableCopy];
+    if (self.offline) headers[@"Content-Security-Policy"] =
+        @"default-src kit: data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src kit:; frame-src kit:; form-action 'none'; base-uri kit:";
     NSInteger status = 200;
     if (!head && ![request.HTTPMethod isEqual:@"GET"]) status = 405;
     else if (!found) status = 404;
@@ -131,6 +135,8 @@ static BOOL Range(NSString *header, uint64_t size, uint64_t *start, uint64_t *en
 }
 @end
 
-id<WKURLSchemeHandler> Assets(NSString *path) {
-    return [[DMRAssets alloc] initWithDirectory:path];
+id<WKURLSchemeHandler> Assets(NSString *path, BOOL offline) {
+    DMRAssets *assets = [[DMRAssets alloc] initWithDirectory:path];
+    assets.offline = offline;
+    return assets;
 }

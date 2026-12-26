@@ -43,8 +43,9 @@ static void Mark(NSImage *image, NSArray *nodes) {
     [image unlockFocus];
 }
 
-static void Capture(DMRTab *tab, NSString *output, NSArray *nodes, Reply done) {
+void Capture(DMRTab *tab, NSString *output, NSArray *nodes, NSRect rect, Reply done) {
     WKSnapshotConfiguration *config = [WKSnapshotConfiguration new];
+    if (!NSIsEmptyRect(rect)) config.rect = rect;
     config.afterScreenUpdates = tab.web.window != nil && !tab.offscreen;
     [tab.web takeSnapshotWithConfiguration:config completionHandler:^(NSImage *shot, NSError *error){
         if (!shot) return done(Failure(error.localizedDescription));
@@ -63,7 +64,7 @@ static void Capture(DMRTab *tab, NSString *output, NSArray *nodes, Reply done) {
 }
 
 void Perceive(DMRTab *tab, NSString *name, Object args, NSString *script, Reply done) {
-    if ([name isEqual:@"preview_capture"]) return Capture(tab,args[@"output"],nil,done);
+    if ([name isEqual:@"preview_capture"]) return Capture(tab,args[@"output"],nil,NSZeroRect,done);
     if ([name isEqual:@"preview_wait_for"]) {
         double expiry = NSProcessInfo.processInfo.systemUptime + [args[@"timeoutMs"] ?: @15000 doubleValue]/1000;
         return WaitFor(tab,args,script,expiry,done);
@@ -86,7 +87,7 @@ void Perceive(DMRTab *tab, NSString *name, Object args, NSString *script, Reply 
             [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"png"]];
         BOOL marks = [args[@"marks"] boolValue];
         if (!output && ![args[@"includeImage"] boolValue] && !marks) return done(snapshot);
-        Capture(tab,output,marks ? snapshot[@"interactiveElements"] : nil,^(Object image) {
+        Capture(tab,output,marks ? snapshot[@"interactiveElements"] : nil,NSZeroRect,^(Object image) {
             [snapshot addEntriesFromDictionary:image];
             done(snapshot);
         });

@@ -1,0 +1,422 @@
+"""Offline, black-box checks for the shipped command. No server or browser driver."""
+import json
+import os
+from pathlib import Path
+import random
+import struct
+import subprocess
+import tempfile
+
+CLI = Path(os.getenv('DORMER_CLI', 'build/dormer')).resolve()
+
+
+def run(*args, code=0, **kwargs):
+    result = subprocess.run([CLI, 'check', *args], text=True, capture_output=True,
+                            timeout=90, **kwargs)
+    assert result.returncode == code, (args, result.returncode, result.stdout[:1500], result.stderr)
+    return result.stdout
+
+def scan(page, *flags, code=1):
+    report = json.loads(run(page, *flags, '--json', code=code))
+    assert report['status'] == ('pass', 'fail', 'incomplete')[code], report
+    return report
+
+
+def command(page):
+    site = page.parent
+    page.write_text('''<!doctype html><style>
+        body{margin:0}
+        @media (max-width: 420px) { #save {position:absolute;left:430px} }
+        </style><button id="save">Save</button>''')
+    report = json.loads(run(site, '--json', code=1))
+    assert report['status'] == 'fail' and report['pages'] == 1, report
+    issue, = [x for x in report['issues'] if x['check'] == 'offscreen']
+    assert issue['page'] == 'index.html' and issue['selector'] == '#save', issue
+    assert issue['width'] <= 420 and issue['steps'] == [], issue
+    assert '#save' in run(page, code=1)
+    page.write_text('<button id="save">Save</button>')
+    assert json.loads(run(site, '--json'))['status'] == 'pass'
+
+    # The folder command checks nested routes, handles URL punctuation as
+    # filename data, and never follows a symlink out of the selected build.
+    page.write_text('<!doctype html><p>OK</p>')
+    folder = site / 'nested with spaces'
+    folder.mkdir()
+    bad = folder / '100% #1.html'
+    bad.write_text('<button id="bad" style="position:absolute;left:1800px">Save</button>')
+    (site / 'alias.html').symlink_to(bad)
+    (site / 'cycle').symlink_to(site)
+    report = json.loads(run(site, '--json', code=1))
+    assert report['pages'] == 2 and {x['page'] for x in report['issues']} == {'nested with spaces/100% #1.html'}, report
+    assert 'error' in json.loads(run(site / 'alias.html', '--json', code=2))
+    assert 'error' in json.loads(run(site / 'cycle', '--json', code=2))
+    assert 'error' in json.loads(run(site / 'missing', '--json', code=2))
+    assert 'error' in json.loads(run('https://example.com', '--json', code=2))
+    assert 'error' in json.loads(run('--bad', '--json', code=2))
+    assert 'error' in json.loads(run('--json', site, page, code=2))
+    assert 'Usage' in run('--help')
+    assert json.loads(run('--json', cwd=site))['status'] == 'pass'
+    dist = site/'dist'
+    dist.mkdir()
+    (dist/'index.html').write_text('<button style="margin-left:2000px" id="save">Save</button>')
+    assert '#save' in run(cwd=site, code=1)
+
+    # Static routers expect directory URLs, including for nested exports.
+    (dist/'index.html').write_text('<p>Home</p><script>if(location.pathname!=="/")throw Error()</script>')
+    nested = dist/'blog'
+    nested.mkdir()
+    (nested/'article.js').write_text('if(location.pathname!=="/blog/")throw Error()')
+    (nested/'index.html').write_text('<p>Blog</p><script type="module" src="./article.js"></script>')
+    assert scan(dist, code=0)['pages'] == 2
+
+
+def responsive(page):
+    # A five-pixel regression between the usual phone and desktop sizes.
+    page.write_text('''<!doctype html><style>
+        body {margin:0}
+        @media (min-width:523px) and (max-width:527px) {
+            #go {position:absolute;left:700px}
+        }
+        </style><button id="go">Pay</button>''')
+    report = scan(page)
+    issue, = [x for x in report['issues'] if x['selector'] == '#go']
+    assert issue['widths'] == [[523, 527]], issue
+    assert '523-527px' in run(page, code=1)
+
+    page.write_text('''<!doctype html><style>
+        #mask {position:absolute;inset:0;width:160px;height:50px;z-index:1}
+        #clamp {margin-top:70px;overflow:hidden;width:55px}
+        </style><button id="blocked">Go</button><div id="mask"></div>
+        <div id="clamp"><button id="inside" style="width:130px">Next</button></div>
+        <button hidden>Hidden</button><button disabled>Disabled</button>
+        <main style="overflow-x:auto;max-width:200px"><button style="margin-left:420px">Scroll</button></main>
+        <button><span>Nested label</span></button><div style="margin-top:1700px"><button>OK</button></div>''')
+    report = scan(page)
+    assert {(x['check'], x['selector']) for x in report['issues']} == {
+        ('occluded', '#blocked'), ('clipped', '#inside')}, report
+    assert any('#mask' in x['detail'] for x in report['issues'])
+
+    page.write_text('''<!doctype html><style>button{overflow:hidden;white-space:nowrap;width:70px}</style>
+    <button id="clip">Continue to payment</button>
+    <button id="intent" style="text-overflow:ellipsis">Truncated by design</button>''')
+    report = scan(page)
+    assert [(x['check'], x['selector']) for x in report['issues']] == [('text_clipped', '#clip')], report
+
+    # Property: arbitrary CSS bands round-trip without inferring a single
+    # intervening or adjacent pixel, even when several controls share a label.
+    randoms = random.Random(73)
+    styles, links, expected = [], [], {}
+    for n in range(12):
+        key = f'band{n}'
+        links.append(f'<a id="{key}" href="#{key}">Link</a>')
+        covered = expected['#'+key] = set()
+        for _ in range(4):
+            start = randoms.randint(320,1440)
+            end = min(1440, start + randoms.randint(0,90))
+            styles.append(f'@media (min-width:{start}px) and (max-width:{end}px) {{#{key}{{position:absolute;left:2000px}}}}')
+            covered.update(range(start, end+1))
+    page.write_text('<!doctype html><style>a{display:block}' + ''.join(styles) + '</style>' + ''.join(links))
+    report = scan(page)
+    actual = {}
+    for issue in report['issues']:
+        if issue['check'] != 'offscreen':
+            continue
+        spans = issue['widths']
+        assert all(a[1]+1 < b[0] for a,b in zip(spans,spans[1:])), spans
+        actual[issue['selector']] = {w for a,b in spans for w in range(a,b+1)}
+    assert actual == expected, report
+
+
+def replay(page):
+    site = page.parent
+    # Only reachable via a menu and a delayed second action. Sibling branches
+    # must start from a clean page, and a submit button must never be pressed.
+    page.write_text('''<!doctype html>
+        <button id="menu" onclick="document.querySelector('#more').hidden=false">Menu</button>
+        <button hidden id="more" onclick="setTimeout(()=>document.querySelector('#next').hidden=false,15)">More</button>
+        <button hidden id="next" style="position:absolute;left:1500px">Next</button>
+        <form><button onclick="document.querySelector('#oops').hidden=false">Buy</button></form>
+        <button disabled onclick="document.querySelector('#oops').hidden=false">Disabled</button>
+        <button id="sibling" onclick="if(!document.querySelector('#next').hidden)document.querySelector('#oops').hidden=false">Sibling</button>
+        <button hidden id="oops" style="position:absolute;left:1600px">Oops</button>''')
+    report = scan(page)
+    issue, = [x for x in report['issues'] if x['check'] == 'offscreen']
+    assert issue['selector'] == '#next' and issue['steps'] == [
+        {'action': 'click', 'selector': '#menu'}, {'action': 'click', 'selector': '#more'}], report
+    assert report['actions'] >= 2 and report['states'] >= 3, report
+    output = run(page, code=1)
+    assert 'click #menu' in output and 'click #more' in output, output
+
+    # A report is a replayable regression without extra scaffolding. After a
+    # fix, a lost or disabled trigger is inconclusive, never a passing replay.
+    saved = site / 'regression.json'
+    saved.write_text(json.dumps(report, sort_keys=True))
+    repeated = scan(page, '--replay', saved)
+    assert {i['selector'] for i in repeated['issues']} == {'html', '#next'}, repeated
+    page.write_text(page.read_text().replace('left:1500px', 'left:20px;top:80px'))
+    assert json.loads(run(page, '--replay', saved, '--json'))['status'] == 'pass'
+    page.write_text('<!doctype html><p>No menu</p>')
+    stale = json.loads(run(page, '--replay', saved, '--json', code=2))
+    assert stale['status'] == 'incomplete' and stale['incomplete'], stale
+    for invalid in ['{}', '[', '{"version":1,"issues":[]}', json.dumps(dict(report, issues=[dict(issue, page='../outside.html')]))]:
+        saved.write_text(invalid)
+        assert 'error' in json.loads(run(page, '--replay', saved, '--json', code=2))
+    assert 'error' in json.loads(run(page, '--json', '--replay', code=2))
+
+    # These actions cannot be covered by clicking at two fixed viewport sizes.
+    page.write_text('''<!doctype html><style>
+      #filters {display:none}
+      @media (min-width:523px) and (max-width:527px) { #filters {display:block} }
+      #apply {position:absolute;left:860px}
+    </style><p>Results</p>
+    <button id="filters" onclick="document.querySelector('#apply').hidden=false">Filters</button>
+    <button id="apply" hidden>Apply</button>''')
+    report = scan(page)
+    issue, = [x for x in report['issues'] if x['selector'] == '#apply']
+    assert 523 <= issue['width'] <= 527 and issue['steps'][0]['selector'] == '#filters'
+
+    page.write_text('''<!doctype html><style>
+      @media (min-width:864px) and (max-width:869px) { #copy {position:absolute;left:910px} }
+    </style><button id="share" onclick="document.querySelector('#copy').hidden=false">Share</button>
+    <button id="copy" hidden>Copy link</button>''')
+    report = scan(page)
+    issue, = [x for x in report['issues'] if x['selector'] == '#copy']
+    assert issue['widths'] == [[864,869]] and issue['startWidth'] == 390, report
+    saved.write_text(json.dumps(report))
+    replay = scan(page, '--replay', saved)
+    assert any(x['selector'] == '#copy' and x['widths'] == issue['widths'] for x in replay['issues'])
+
+    page.write_text('''<!doctype html><style>#extra {display:none}
+        @media (width:523px) { #extra {display:inline-block} }
+        </style><button id="filter" onclick="document.querySelector('#lost').hidden=false">Filter</button>
+        <button id="extra">Options</button><button hidden id="lost" style="position:absolute;left:1600px">Lost</button>''')
+    report = scan(page)
+    issue, = [x for x in report['issues'] if x['selector'] == '#lost']
+    assert issue['widths'] == [[390,390],[523,523],[1280,1280]], report
+    saved.write_text(json.dumps(report))
+    assert json.loads(run(page, '--json', '--replay', saved, code=1))['status'] == 'fail'
+
+
+def interactions(page):
+    page.write_text('''<!doctype html>
+        <input id="query" aria-label="Query" oninput="document.querySelector('button').hidden=false">
+        <button hidden id="result" style="position:absolute;left:1600px">Result</button>''')
+    report = scan(page)
+    issue, = [x for x in report['issues'] if x['check'] == 'offscreen']
+    assert issue['steps'][0]['action'] == 'type' and issue['steps'][0]['selector'] == '#query', issue
+
+    # Do not spend the entire budget on no-op siblings before testing the
+    # controls an action just revealed. Make bounded exploration explicit.
+    page.write_text('''<!doctype html><button id="reveal" aria-expanded="false"
+        onclick="document.querySelector('#more').hidden=false">Open</button>'''
+        + '<button>Unrelated</button>' * 12 + '''
+        <button id="more" hidden onclick="document.querySelector('#finish').hidden=false">More</button>
+        <button id="finish" style="position:absolute;left:1600px" hidden>Finish</button>''')
+    report = scan(page)
+    assert report['limited'] and report['warnings'], report
+    assert any(x['selector'] == '#finish' for x in report['issues']), report
+
+    # The text of an input does not change body.innerText. It can still
+    # unlock a different result when pressing the same button.
+    page.write_text('''<!doctype html>
+        <label>Search<input id="query"></label>
+        <button id="find" onclick="if(document.querySelector('#query').value) document.querySelector('#result').hidden=false">Find</button>
+        <button id="result" hidden style="position:absolute;left:1500px">Result</button>''')
+    report = scan(page)
+    issue, = [x for x in report['issues'] if x['selector'] == '#result']
+    assert [step['selector'] for step in issue['steps']] == ['#query', '#find'], issue
+
+
+def accessibility(page):
+    role = '''<!doctype html><div id="settings" role="button" tabindex="0"
+        onkeydown="if(event.key==='Enter')document.querySelector('#receipt').hidden=false">Open</div>
+        <button hidden id="receipt" style="position:absolute;left:1700px">Print</button>'''
+    dialog = '''<!doctype html><button id="open" onclick="document.getElementById('d').hidden=false">Settings</button>
+        <div role="dialog" id="d" hidden onkeydown="if(event.key==='Escape')document.querySelector('#gone').hidden=false">
+        <button id="dismiss">Dismiss</button></div>
+        <button hidden id="gone" style="position:absolute;left:1730px">Exit</button>'''
+    for html, target, key in [(role, '#receipt', 'Enter'), (dialog, '#gone', 'Escape')]:
+        page.write_text(html)
+        report = scan(page)
+        issue, = [x for x in report['issues'] if x['selector'] == target]
+        assert issue['steps'][-1]['key'] == key, report
+    page.write_text('''<!doctype html>
+        <button id="noName"><svg width="18" height="18"></svg></button>
+        <button id="name" aria-label="Name"><svg width="18" height="18"></svg></button>
+        <a href="#ok" aria-labelledby="title"><svg height="18" width="18"></svg></a>
+        <span id="title">Details</span><input type="checkbox" id="ok"><label for="ok">Accept</label>''')
+    report = scan(page)
+    assert [(x['check'], x['selector']) for x in report['issues']] == [('unnamed', '#noName')], report
+
+    page.write_text('''<!doctype html>
+      <button id="behind" onclick="if(document.querySelector('dialog').open)throw Error('behind')">Behind</button>
+      <dialog id="dlg" aria-modal="true"><button id="ok">OK</button></dialog>
+      <script>document.querySelector('dialog').showModal()</script>''')
+    assert scan(page, code=0)['status'] == 'pass'
+    page.write_text('''<!doctype html><button id="old" onfocus="this.hidden=true"
+        onclick="throw Error('hidden target')">Change</button><p>Ready</p>''')
+    stale = scan(page, code=2)
+    assert not stale['issues'] and stale['incomplete'], stale
+    page.write_text('''<!doctype html><button id="sync" onfocus="this.dataset.n=(+this.dataset.n||0)+1"
+        onclick="if(this.dataset.n!=='1') throw Error('unexpected focus count')">Count</button>''')
+    scan(page, code=0)
+    page.write_text('''<!doctype html>
+        <button id="open" onpointerdown="document.querySelector('#item').hidden=false">Menu</button>
+        <button id="item" style="position:absolute;left:1600px" hidden>Open</button>''')
+    report = scan(page)
+    assert any(i['selector'] == '#item' and i['steps'][0]['selector'] == '#open' for i in report['issues']), report
+    page.write_text('<!doctype html><div role="button" id="custom">Details</div>')
+    report = scan(page)
+    assert [(x['check'], x['selector']) for x in report['issues']] == [('keyboard', '#custom')], report
+
+
+def diagnostics(page):
+    # A blank shell and failed dependencies are not a green run. Do not copy
+    # application errors or typed passwords into the report.
+    page.write_text('<!doctype html><div id="root"></div>')
+    assert scan(page, code=2)['status'] == 'incomplete'
+    page.write_text('''<!doctype html><input type="password" aria-label="Password" value="secret_value">
+        <button id="try" onclick="throw new Error('secret_value')">Try</button>
+        <img id="bad" alt="Logo" src="missing.png">
+        <script src="missing.js"></script>''')
+    raw = run(page, '--json', code=1)
+    assert 'secret_value' not in raw
+    report = json.loads(raw)
+    assert any(i['check'] == 'script_error' and i['steps'] == [
+        {'action': 'click', 'selector': '#try'}] for i in report['issues']), report
+    assert any(i['check'] == 'resource' and i['selector'] == '#bad' for i in report['issues']), report
+    assert any(i['check'] == 'resource' and 'script' in i['selector'] for i in report['issues']), report
+
+    page.write_text('''<!doctype html>
+        <script>throw Error('startup')</script>
+        <button id="add" onclick="throw Error('A')">Add</button>
+        <button id="remove" onclick="throw Error('B')">Remove</button>''')
+    errors = [i for i in scan(page)['issues'] if i['check'] == 'script_error']
+    assert {i['selector'] for i in errors} == {'window', '#add', '#remove'}, errors
+    assert all(not i['steps'] or i['steps'][-1]['selector'] == i['selector'] for i in errors), errors
+
+    # WebKit can return descendant boxes even when <details> is closed.
+    page.write_text('''<!doctype html><style>details p a {display:inline-block}</style>
+        <details><summary>Options</summary><p><a id="method" href="#menu">Read</a></p></details>
+        <div style="content-visibility:hidden"><button style="margin-left:1999px">Hidden</button></div>''')
+    assert scan(page, code=0)['status'] == 'pass'
+    page.write_text('''<!doctype html><p>Ready</p><script>
+        dispatchEvent(new ErrorEvent('error', {message:'ResizeObserver loop completed with undelivered notifications.'}))
+        </script>''')
+    report = scan(page, code=0)
+    assert report['warnings'] and report['status'] == 'pass', report
+
+    page.write_text('''<!doctype html><style>
+        @keyframes show { from {opacity:0} to {opacity:1} }
+        #soon {animation:show 1s 2s backwards;position:absolute;left:1600px}
+        </style><div id="root"></div>
+        <script>setTimeout(()=>document.querySelector('#root').innerHTML='<button id="soon">Loaded</button>', 180)</script>''')
+    report = scan(page)
+    assert any(i['selector'] == '#soon' for i in report['issues']), report
+
+    page.write_text('''<!doctype html><p>Offline test</p>
+        <script>fetch('https://example.invalid/never').catch(()=>{})</script>''')
+    report = scan(page, code=2)
+    assert any('offline' in reason for reason in report['incomplete']), report
+
+
+def protocol(page):
+    site = page.parent
+    # Tool discovery and a complete check in one closed stdio exchange.
+    page.write_text('<!doctype html><p>Working</p>')
+    delayed = site / 'delayed.html'
+    delayed.write_text('<!doctype html><main aria-busy="true"></main>')
+    requests = [
+        ('tools/list', {}),
+        ('tools/call', {'name':'preview_check', 'arguments':{'path':str(page)}}),
+        ('tools/call', {'name':'preview_check', 'arguments':{'path':str(page), 'deep':'false'}}),
+        ('tools/call', {'name':'preview_check', 'arguments':{'path':str(page), 'unknown':True}}),
+        ('tools/call', {'name':'preview_check', 'arguments':{'path':str(delayed), 'timeoutMs':100}}),
+        ('tools/call', {'name':'preview_check', 'arguments':{'path':str(page)}}),
+    ]
+    lines = [json.dumps(dict(jsonrpc='2.0', id=i, method=method, params=params))
+             for i, (method, params) in enumerate(requests)]
+    output = subprocess.check_output([CLI, 'mcp'], input='\n'.join(lines)+'\n', text=True, timeout=30)
+    answers = {r['id']:r['result'] for r in map(json.loads, output.splitlines())}
+    schema, = [t['inputSchema'] for t in answers[0]['tools'] if t['name'] == 'preview_check']
+    assert schema['required'] == ['path'] and schema['properties']['deep'] == {'type':'boolean'}
+    assert answers[1]['structuredContent']['status'] == 'pass', answers[1]
+    assert answers[2]['isError'] and answers[3]['isError']
+    assert answers[4]['isError'] and answers[4]['structuredContent']['code'] == 'timeout', answers[4]
+    assert answers[5]['structuredContent']['status'] == 'pass', answers[5]
+
+    # Checking a separate, ephemeral site must not occupy the default tab.
+    commands = [
+        {'v':2, 'id':1, 'name':'preview_check', 'arguments':{'path':str(delayed), 'timeoutMs':500}},
+        {'v':2, 'id':2, 'name':'preview_open', 'arguments':{'url':'about:blank', 'backend':'scene'}},
+        {'v':2, 'id':3, 'name':'preview_close'},
+    ]
+    out = subprocess.check_output([CLI,'session'], input=''.join(json.dumps(c)+'\n' for c in commands),
+                                  text=True, timeout=10)
+    replies = list(map(json.loads, out.splitlines()))
+    assert [r['id'] for r in replies] == [2,3,1], replies
+    assert replies[1]['result']['closed'] == 'default' and replies[2]['result']['code'] == 'timeout', replies
+
+
+def evidence(page):
+    site = page.parent
+    # Opt-in evidence is local, cropped to the failing viewport and cannot
+    # overwrite a previous pass. No screenshot data travels over MCP.
+    page.write_text('''<!doctype html><style>html{background:rgb(20,49,80)}</style>
+        <button id="go" style="margin-left:620px">Save</button>''')
+    evidence = site / 'proof'
+    raw = run(page, '--save', evidence, '--json', code=1)
+    report = json.loads(raw)
+    assert 'base64' not in raw and json.loads((evidence/'report.json').read_text()) == report
+    image = evidence / report['issues'][0]['screenshot']
+    data = image.read_bytes()
+    assert data[:8] == b'\x89PNG\r\n\x1a\n'
+    w, h = struct.unpack('>II', data[16:24])
+    assert w >= 320 and w * 844 == h * 320, (w,h)
+    assert 'error' in json.loads(run(page, '--save', evidence, '--json', code=2))
+    assert image.read_bytes() == data
+
+    page.write_text('''<!doctype html><p>Top</p>
+        <main style="margin-top:1800px;height:1100px;background:#0a915e">
+        <button style="width:35px;height:30px" id="go"></button></main>''')
+    report = scan(page, '--save', site/'below')
+    issue, = report['issues']
+    assert issue['selector'] == '#go' and issue['screenshotY'] > 1000 and (site/'below'/issue['screenshot']).is_file()
+
+    # Keep stress-only failures separate from the original text.
+    page.write_text('''<!doctype html>
+        <style>body{margin:0}button{white-space:nowrap;font:16px monospace}
+        @media (min-width:967px) and (max-width:969px) {#wide{position:absolute;left:1300px}}
+        </style><button id="go">Sign in to your account</button><br><button id="wide">Go</button>''')
+    baseline = scan(page)
+    assert not any(i['selector'] == '#go' for i in baseline['issues']), baseline
+    assert any(i['selector'] == '#wide' for i in baseline['issues']), baseline
+    report = json.loads(run('--deep', page, '--json', code=1))
+    assert any(i['selector'] == '#go' and i['variant'] == 'long-text' for i in report['issues']), report
+    wide, = [i for i in report['issues'] if i['selector'] == '#wide']
+    assert wide['widths'] == [[967,969]] and wide['variant'] == 'original', report
+    assert report['layouts'] >= 2242
+
+    page.write_text('''<!doctype html><p>Accounts</p>
+        <div style="position:fixed;top:calc(100vh + 20px)"><button id="lost">Lost</button></div>
+        <div style="margin-top:1100px"><button id="ok">OK</button></div>''')
+    report = scan(page)
+    assert [(x['check'], x['selector']) for x in report['issues']] == [('offscreen', '#lost')], report
+
+    page.write_text('''<!doctype html><style>
+        @media (height:320px) and (width:568px) { #action {position:fixed;top:350px} }
+        </style><p>Landscape</p><button id="action">Submit</button>''')
+    report = json.loads(run(page, '--json', '--deep', '--save', site/'short', code=1))
+    issue, = report['issues']
+    assert (issue['width'], issue['height']) == (568,320), issue
+    data = (site/'short'/issue['screenshot']).read_bytes()
+    w,h = struct.unpack('>II', data[16:24])
+    assert w*320 == h*568
+    assert '568' in run(page, '--replay', site/'short/report.json', code=1)
+
+
+if __name__ == '__main__':
+    for check in (command, responsive, replay, interactions, accessibility, diagnostics, protocol, evidence):
+        with tempfile.TemporaryDirectory(prefix='dormer check ') as directory:
+            check(Path(directory)/'index.html')
+        print(f'check {check.__name__} passed', flush=True)
