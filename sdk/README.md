@@ -74,7 +74,9 @@ bin/dormer check ./dist --replay small/repro.json
 
 For up to eight findings, Dormer tries shorter subsequences of the original actions at one failing width. It keeps the shortest path that still triggers the same check on the same selector. The original report stays intact.
 
-When possible, Dormer also removes unrelated elements and CSS rules from a static copy. It saves HTML only after reloading it and reproducing the finding. The HTML contains no app scripts or form values. Review visible text and styles before sharing. Use `repro.json` against the app for interactive failures.
+When possible, Dormer also builds a static copy from an allow list, then removes unrelated elements and CSS rules. The copy keeps visible text, ids, class names, inline styles, numeric size attributes, control types, open `details`, five control roles and CSS rules without URLs. It drops scripts, event handlers, comments, the title, form values, checked and selected state, ARIA and data attributes, names, link targets, hidden nodes, SVG, images' sources and frames. A content security policy keeps the file inert.
+
+Dormer saves HTML only after reloading the serialised file and reproducing the finding. When the finding depends on something the copy drops, it saves no HTML, adds a warning and keeps the path in `repro.json`. Review visible text, ids, class names and styles before sharing. Use `repro.json` against the app for interactive failures.
 
 ## Time travel
 
