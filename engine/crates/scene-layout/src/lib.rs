@@ -5,16 +5,19 @@ mod transition;
 mod values;
 pub use transition::TransitionState;
 
+#[cfg(test)]
+use css::resolve_style;
 use css::{
-    resolve_style, ComputedStyle, DisplayMode, GridTrack, LengthVal, PositionMode, Stylesheet,
-    TrackVal, WhiteSpace,
+    ComputedStyle, DisplayMode, GridTrack, LengthVal, PositionMode, Stylesheet, TrackVal,
+    WhiteSpace,
 };
 use dom::{DomArena, NodeId, NodeKind};
 use scene_ir::{
     compute_occlusion, contrast_over_samples, ClockMode, DisplayItem, DisplayList, Rect, Rgba,
     SceneFrame, SceneNode, TextMetrics, Viewport,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use taffy::prelude::*;
 use taffy::style::Overflow;
 
@@ -49,14 +52,36 @@ pub fn build_scene_with_transitions(
     input: LayoutInput<'_>,
     transitions: &mut TransitionState,
 ) -> SceneFrame {
-    let sheets = [css::document_stylesheet(input.dom, input.extra_css)];
+    build_scene_with_overrides(input, transitions, &[]).0
+}
+
+/// Append trial rules without inserting DOM children or changing structural selectors.
+pub fn build_scene_with_overrides(
+    input: LayoutInput<'_>,
+    transitions: &mut TransitionState,
+    overrides: &[Arc<str>],
+) -> (SceneFrame, BTreeSet<String>) {
+    let sheets = [css::document_stylesheet(
+        input.dom,
+        input.extra_css,
+        overrides,
+    )];
+    let mut ignored = BTreeSet::new();
 
     let vw = input.viewport.width;
     let vh = input.viewport.height;
     let root_id = input.dom.find_first_tag("html").unwrap_or(input.dom.doc_id);
     let mut styles: BTreeMap<NodeId, ComputedStyle> = BTreeMap::new();
     let base = ComputedStyle::default();
-    compute_styles_rec(input.dom, root_id, &sheets, &base, vw, vh, &mut styles);
+    compute_styles_rec(
+        input.dom,
+        root_id,
+        &sheets,
+        &base,
+        input.viewport,
+        &mut styles,
+        &mut ignored,
+    );
     transitions.sample(&mut styles, input.clock_ms);
     let mut text = text::TextMeasurer::new(&input.dom.fonts);
     for style in styles.values_mut() {
@@ -258,7 +283,7 @@ pub fn build_scene_with_transitions(
     };
     let content_hash = SceneFrame::compute_hash(&nodes, &display_list);
 
-    SceneFrame {
+    let frame = SceneFrame {
         scene_id: input.scene_id.to_string(),
         tab_id: input.tab_id.to_string(),
         frame_seq: input.frame_seq,
@@ -270,7 +295,8 @@ pub fn build_scene_with_transitions(
         capability: "scene".to_string(),
         nodes: nodes.into(),
         display_list: display_list.into(),
-    }
+    };
+    (frame, ignored)
 }
 
 fn compute_styles_rec(
@@ -278,16 +304,23 @@ fn compute_styles_rec(
     id: NodeId,
     sheets: &[Stylesheet],
     parent: &ComputedStyle,
-    vw: f32,
-    vh: f32,
+    viewport: Viewport,
     out: &mut BTreeMap<NodeId, ComputedStyle>,
+    ignored: &mut BTreeSet<String>,
 ) {
-    let style = resolve_style(dom, id, sheets, parent, vw, vh);
-    let children = dom.nodes[id].children.clone();
+    let style = css::resolve_tracked(
+        dom,
+        id,
+        sheets,
+        parent,
+        viewport.width,
+        viewport.height,
+        ignored,
+    );
     out.insert(id, style.clone());
-    for c in children {
+    for &c in &dom.nodes[id].children {
         if dom.tag_name(c).is_some() {
-            compute_styles_rec(dom, c, sheets, &style, vw, vh, out);
+            compute_styles_rec(dom, c, sheets, &style, viewport, out, ignored);
         }
     }
 }
@@ -571,30 +604,35 @@ fn build_taffy_node(
 
     let mut child_nodes = Vec::new();
     if !is_input && has_element_children(dom, id) {
-        // Wrap simple inline runs as units. Mixed block flows retain their own layout.
-        let inline = ts.display == Display::Block
-            && dom.nodes[id]
-                .children
-                .iter()
-                .filter_map(|child| styles.get(child))
-                .all(|s| {
-                    matches!(
-                        s.display,
-                        DisplayMode::Inline | DisplayMode::InlineBlock | DisplayMode::None
-                    )
-                });
-        if inline {
-            ts.display = Display::Flex;
-            ts.flex_wrap = FlexWrap::Wrap;
-            ts.align_items = AlignItems::FLEX_START;
-            match style.text_align.as_str() {
-                "center" => ts.justify_content = JustifyContent::CENTER,
-                "right" | "end" => ts.justify_content = JustifyContent::FLEX_END,
-                _ => {}
-            }
-        }
+        // An anonymous row keeps adjacent inline boxes together between
+        // blocks. It exists only in Taffy and never acquires a DOM identity.
+        let flow = ts.display == Display::Block;
+        let mut run = Vec::new();
+        let mut space = false;
+        let row_style = |s: &mut Style| {
+            s.display = Display::Flex;
+            s.flex_wrap = if style.white_space.wraps() {
+                FlexWrap::Wrap
+            } else {
+                FlexWrap::NoWrap
+            };
+            s.align_items = AlignItems::FLEX_START;
+            s.justify_content = match style.text_align.as_str() {
+                "center" => JustifyContent::CENTER,
+                "right" | "end" => JustifyContent::FLEX_END,
+                _ => JustifyContent::FLEX_START,
+            };
+        };
+        let row = |tree: &mut TaffyTree<MeasureCtx>, children: &[taffy::NodeId]| {
+            let mut s = Style {
+                position: Position::Static,
+                ..Style::default()
+            };
+            row_style(&mut s);
+            tree.new_with_children(s, children).expect("inline row")
+        };
         for &c in &dom.nodes[id].children {
-            match &dom.nodes[c].kind {
+            let (child, inline) = match &dom.nodes[c].kind {
                 NodeKind::Element { tag: ctag, .. } if ctag != "br" => {
                     let cs = styles.get(&c).cloned().unwrap_or_default();
                     if cs.display == DisplayMode::None {
@@ -603,6 +641,8 @@ fn build_taffy_node(
                     let child = build_taffy_node(dom, c, styles, taffy, dom_to_taffy, vw, vh);
                     // The wrapping flex row is internal. CSS flex shrinking only
                     // applies when the author actually requested a flex container.
+                    let inline = flow
+                        && matches!(cs.display, DisplayMode::Inline | DisplayMode::InlineBlock);
                     if inline
                         && cs.display == DisplayMode::InlineBlock
                         && cs.width != LengthVal::Auto
@@ -613,36 +653,14 @@ fn build_taffy_node(
                             .set_style(child, fixed)
                             .expect("preserve inline width");
                     }
-                    // Among block siblings an inline box is still placed by `text-align`.
-                    let side = match style.text_align.as_str() {
-                        "center" => Some(true),
-                        "right" | "end" => Some(false),
-                        _ => None,
-                    };
-                    if let (Some(both), false, Display::Block, true) = (
-                        side,
-                        inline,
-                        ts.display,
-                        matches!(cs.display, DisplayMode::Inline | DisplayMode::InlineBlock),
-                    ) {
-                        let mut placed = taffy.style(child).expect("inline child").clone();
-                        let none = LengthPercentageAuto::length(0.0);
-                        if placed.margin.left == none {
-                            placed.margin.left = LengthPercentageAuto::auto();
-                        }
-                        if both && placed.margin.right == none {
-                            placed.margin.right = LengthPercentageAuto::auto();
-                        }
-                        taffy.set_style(child, placed).expect("place inline child");
-                    }
-                    child_nodes.push(child);
+                    (child, inline)
                 }
                 NodeKind::Text(t) if !t.trim().is_empty() => {
                     let mut ls = Style {
                         display: Display::Block,
                         ..Style::default()
                     };
-                    if inline {
+                    if flow {
                         let space = LengthPercentageAuto::length(style.font_size * 0.25);
                         if t.starts_with(char::is_whitespace) {
                             ls.margin.left = space;
@@ -666,9 +684,41 @@ fn build_taffy_node(
                         )
                         .expect("taffy text leaf");
                     dom_to_taffy.insert(c, lid);
-                    child_nodes.push(lid);
+                    (lid, flow)
                 }
-                _ => {}
+                NodeKind::Text(_) => {
+                    space = !run.is_empty();
+                    continue;
+                }
+                _ => continue,
+            };
+            if inline {
+                if space {
+                    let gap = Style {
+                        size: Size {
+                            width: Dimension::length(style.font_size * 0.25),
+                            height: Dimension::length(0.),
+                        },
+                        ..Style::default()
+                    };
+                    run.push(taffy.new_leaf(gap).expect("word space"));
+                }
+                run.push(child);
+            } else {
+                if !run.is_empty() {
+                    child_nodes.push(row(taffy, &run));
+                    run.clear();
+                }
+                child_nodes.push(child);
+            }
+            space = false;
+        }
+        if !run.is_empty() {
+            if child_nodes.is_empty() {
+                row_style(&mut ts);
+                child_nodes = run;
+            } else {
+                child_nodes.push(row(taffy, &run));
             }
         }
     }
@@ -1098,12 +1148,18 @@ fn collect_scene_nodes(
         fixed: basis.fixed,
     };
     for c in children {
+        let leaf = dom_to_taffy[&c];
+        let mut child_basis = child_basis;
+        if let Some(line) = taffy.parent(leaf).filter(|&p| p != tid) {
+            let offset = taffy.layout(line).expect("measured inline row").location;
+            child_basis.flow.x += offset.x;
+            child_basis.flow.y += offset.y;
+        }
         if let NodeKind::Text(run) = &dom.nodes[c].kind {
-            let leaf = dom_to_taffy[&c];
             let layout = taffy.layout(leaf).expect("measured text leaf");
             let bounds = Rect {
-                x: rect.x + layout.location.x,
-                y: rect.y + layout.location.y,
+                x: child_basis.flow.x + layout.location.x,
+                y: child_basis.flow.y + layout.location.y,
                 // Wrap at the width layout measured, not the pixel-rounded box.
                 w: taffy.unrounded_layout(leaf).size.width.max(1.0),
                 h: layout.size.height,
@@ -2557,6 +2613,38 @@ article{border-radius:8px;padding:12px;background:linear-gradient(125deg,#4573ac
             (top - (lines + 1.0) * 27.2).abs() <= 0.5,
             "{top} after {lines} lines"
         );
+    }
+
+    #[test]
+    fn mixed_blocks_wrap_inline_siblings_as_a_single_aligned_run() {
+        let html="<main><header></header><button id=a>A</button><button hidden>B</button><button id=b>C</button><footer id=f></footer><span id=d></span><span id=e></span></main>";
+        for width in [239., 240., 241., 400.] {
+            for (align, fraction) in [("left", 0.), ("center", 0.5), ("right", 1.)] {
+                let css=format!("body{{margin:0}} main{{padding:12px;text-align:{align}}} header{{height:30px;margin-bottom:10px}} button{{width:100px;height:32px;margin:4px;padding:0;border:0}} footer{{height:12px}} span{{display:inline-block;width:56px;height:18px}}");
+                let frame = styled_frame(html, &css, width);
+                let wrapped = width < 240.;
+                let start = 16. + (width - 24. - if wrapped { 108. } else { 216. }) * fraction;
+                let bottom = if wrapped { 132. } else { 92. };
+                let end = 12. + (width - 24. - 112.) * fraction;
+                for (key, x, y) in [
+                    ("#a", start, 56.),
+                    (
+                        "#b",
+                        if wrapped { start } else { start + 108. },
+                        bottom - 36.,
+                    ),
+                    ("#f", 12., bottom),
+                    ("#d", end, bottom + 12.),
+                    ("#e", end + 56., bottom + 12.),
+                ] {
+                    let [left, top, _, _] = rect(&frame, key);
+                    assert!(
+                        (left - x).abs() <= 0.5 && top == y,
+                        "{key} at {width}, {align}: got {left},{top} expected {x},{y}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -97,7 +97,8 @@ impl SceneTab {
         let previous = timeline.points.last();
         let mut bytes = previous.map_or(0, |p| p.bytes);
         bytes += match &operation {
-            Some(ReplayEntry::Eval(code) | ReplayEntry::Style(code)) => code.len(),
+            Some(ReplayEntry::Eval(code)) => code.len(),
+            Some(ReplayEntry::Style(css)) => css.len(),
             Some(ReplayEntry::Event(key, _, detail)) => key.len() + detail.to_string().len(),
             _ => 0,
         };

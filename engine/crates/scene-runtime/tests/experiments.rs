@@ -71,3 +71,39 @@ fn rejects_invalid_batches_and_never_promotes_a_tie() {
     assert_eq!(result["results"].as_array().unwrap().len(), 20);
     assert_eq!(e.call("scene_query", &json!({})), before);
 }
+
+#[test]
+fn trials_preserve_structural_selectors_and_do_not_promote_partial_results() {
+    let mut e = setup();
+    e.call("preview_evaluate",&json!({"expression":"document.body.innerHTML='<style>body{margin:0}button:last-child{width:400px;height:30px}</style><button id=go>Pay</button>'"}));
+    let good = "#go{width:300px}";
+    let args = json!({"variants":["#absent{color:red}","#go{width:280px;transform:scale(0)}",good],"checks":["clip"]});
+    let out = e.call("scene_experiment", &args);
+    assert_eq!(out["results"][0]["changed"], false, "{out}");
+    assert_eq!(out["results"][1]["ignoredProperties"], json!(["transform"]));
+    assert_eq!(out["bestIndex"], 2);
+    let skipped = e.call(
+        "scene_experiment",
+        &json!({"variants":[good],"checks":["clip","custom"]}),
+    );
+    assert!(skipped["bestIndex"].is_null());
+    let fork = e.call("tab_fork", &json!({"newTabId":"fix","css":good}));
+    assert_eq!(fork["step"], 3);
+    let before = e.call("scene_query", &json!({"tabId":"fix"}));
+    assert_eq!(before["contentHash"], out["results"][2]["contentHash"]);
+    let dom = e.call(
+        "preview_evaluate",
+        &json!({"tabId":"fix","expression":"document.body.lastElementChild.id"}),
+    );
+    assert_eq!(dom["value"], "go", "{dom}");
+    e.call("preview_evaluate",&json!({"tabId":"fix","expression":"document.body.innerHTML='<button id=go>Rebuilt</button>'"}));
+    for step in [5, 2, 3, 5] {
+        let status = e.call("scene_seek", &json!({"tabId":"fix","step":step}));
+        assert_eq!(status["step"], step, "{status}");
+        let q = e.call("scene_query", &json!({"tabId":"fix","selector":"#go"}));
+        assert_eq!(
+            q["nodes"][0]["box"]["w"].as_f64(),
+            Some(if step == 2 { 400.0 } else { 300.0 })
+        );
+    }
+}

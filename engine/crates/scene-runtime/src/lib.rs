@@ -16,7 +16,9 @@ use scene_ir::{audit_frame, diff_frames, ClockMode, Rect, SceneFrame, Viewport};
 use scene_js::{make_engine, JsEngine, JsEvalOutput};
 use scene_layout::css::{matches_selector, parse_selector_list};
 use scene_layout::dom::{DomArena, NodeId, NodeKind};
-use scene_layout::{build_scene_with_transitions, LayoutInput, TransitionState};
+use scene_layout::{
+    build_scene_with_overrides, build_scene_with_transitions, LayoutInput, TransitionState,
+};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::File;
@@ -49,7 +51,7 @@ struct DocumentStart {
 #[derive(Clone)]
 enum ReplayEntry {
     Eval(String),
-    Style(String),
+    Style(Arc<str>),
     Event(String, &'static str, Value),
     Tick(ClockMode, f64),
     Resize(Viewport),
@@ -66,6 +68,7 @@ struct SceneTab {
     history_idx: usize,
     start: DocumentStart,
     sheets: Arc<[(String, String)]>,
+    overrides: Vec<Arc<str>>,
     dom: Arc<DomArena>,
     by_key: HashMap<String, NodeId>,
     transitions: TransitionState,
@@ -204,6 +207,7 @@ impl SceneTab {
             history_idx: 0,
             dom: Arc::clone(&start.dom),
             sheets: Arc::clone(&start.sheets),
+            overrides: Vec::new(),
             by_key: HashMap::new(),
             transitions: start.transitions.clone(),
             viewport: frame.viewport,
@@ -375,7 +379,7 @@ impl SceneTab {
 
     fn relayout(&mut self, scene_id: &str) -> Result<(), String> {
         self.frame_seq += 1;
-        let frame = Arc::new(build_scene_with_transitions(
+        let (frame, _) = build_scene_with_overrides(
             LayoutInput {
                 dom: &self.dom,
                 extra_css: &self.sheets,
@@ -389,8 +393,9 @@ impl SceneTab {
                 scroll_y: self.scroll_y,
             },
             &mut self.transitions,
-        ));
-        self.prev_frame = Some(std::mem::replace(&mut self.latest_frame, frame));
+            &self.overrides,
+        );
+        self.prev_frame = Some(std::mem::replace(&mut self.latest_frame, Arc::new(frame)));
         self.seed_js()
     }
 
@@ -497,8 +502,7 @@ impl SceneTab {
         let previous_clock = self.latest_frame.clock_ms;
         let out = match entry {
             ReplayEntry::Style(css) => {
-                experiment::add_style(Arc::make_mut(&mut self.dom), css)?;
-                self.index_dom();
+                self.overrides.push(css.clone());
                 self.relayout(sid)?;
                 return Ok((Value::Null, 0));
             }
@@ -1560,10 +1564,10 @@ impl EngineState {
             Err(e) => return e,
         };
         if let Some(css) = args.get("css") {
-            let Some(css) = css.as_str() else {
-                return err("invalid_arguments", "Expected CSS text");
+            let Some(css) = css.as_str().filter(|s| experiment::valid_style(s)) else {
+                return err("invalid_arguments", "Expected CSS rules up to 16 KiB");
             };
-            if let Err(e) = fork.record(ReplayEntry::Style(css.to_owned()), &sid) {
+            if let Err(e) = fork.record(ReplayEntry::Style(css.into()), &sid) {
                 return e;
             }
         }

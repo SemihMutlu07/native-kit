@@ -81,7 +81,11 @@ pub fn parse_stylesheet(sheet: &str, css: &str, order_offset: usize) -> Styleshe
     builder.sheet
 }
 
-pub(crate) fn document_stylesheet(dom: &DomArena, extra_css: &[(String, String)]) -> Stylesheet {
+pub(crate) fn document_stylesheet(
+    dom: &DomArena,
+    extra_css: &[(String, String)],
+    overrides: &[Arc<str>],
+) -> Stylesheet {
     // Match downloaded sheets back to their link elements, including repeated hrefs.
     let links: BTreeMap<_, _> = extra_css
         .iter()
@@ -127,6 +131,9 @@ pub(crate) fn document_stylesheet(dom: &DomArena, extra_css: &[(String, String)]
         if !seen[links[name.as_str()]] {
             builder.append(name, css, None);
         }
+    }
+    for css in overrides {
+        builder.append("dormer:override", css, None);
     }
     builder.sheet
 }
@@ -1071,6 +1078,18 @@ pub fn resolve_style(
     vw: f32,
     vh: f32,
 ) -> ComputedStyle {
+    resolve_tracked(dom, id, sheets, parent, vw, vh, &mut Default::default())
+}
+
+pub(crate) fn resolve_tracked(
+    dom: &DomArena,
+    id: NodeId,
+    sheets: &[Stylesheet],
+    parent: &ComputedStyle,
+    vw: f32,
+    vh: f32,
+    ignored: &mut std::collections::BTreeSet<String>,
+) -> ComputedStyle {
     let mut style = ComputedStyle {
         color: parent.color,
         font_family: parent.font_family.clone(),
@@ -1169,6 +1188,9 @@ pub fn resolve_style(
             continue;
         }
         let Some(val) = resolve_vars(&decl.value, &style.custom_vars) else {
+            if sheet == "dormer:override" {
+                ignored.insert(decl.property.clone());
+            }
             continue;
         };
         let prop = decl.property.as_str();
@@ -1187,9 +1209,16 @@ pub fn resolve_style(
         ) && !matches!(val.as_ref(), "auto" | "none")
             && parse_length(&val, style.font_size, vw, vh) == LengthVal::Auto
         {
+            if sheet == "dormer:override" {
+                ignored.insert(decl.property.clone());
+            }
             continue;
         }
-        apply_declaration(&mut style, prop, &val, vw, vh, parent);
+        if !apply_declaration(&mut style, prop, &val, vw, vh, parent) && sheet == "dormer:override"
+        {
+            ignored.insert(decl.property.clone());
+            continue;
+        }
         let direct = [prop];
         let keys: &[&str] = match prop {
             "margin" => &["margin-top", "margin-right", "margin-bottom", "margin-left"],
@@ -1319,7 +1348,7 @@ fn apply_declaration(
     vw: f32,
     vh: f32,
     parent: &ComputedStyle,
-) {
+) -> bool {
     let v = val.trim();
     let lower = v.to_ascii_lowercase();
     if lower == "inherit" {
@@ -1342,9 +1371,9 @@ fn apply_declaration(
             "text-align" => s.text_align.clone_from(&parent.text_align),
             "white-space" => s.white_space = parent.white_space,
             "text-transform" => s.text_transform = parent.text_transform,
-            _ => {}
+            _ => return false,
         }
-        return;
+        return true;
     }
     match prop {
         "transition" => {
@@ -1477,7 +1506,7 @@ fn apply_declaration(
         | "inset-block" => {
             let pair = split_top_level_space(v);
             if !(1..=2).contains(&pair.len()) {
-                return;
+                return false;
             }
             let (a, b) = if prop.ends_with("inline") {
                 ("left", "right")
@@ -1604,7 +1633,7 @@ fn apply_declaration(
                 "space-between" => AlignContent::SPACE_BETWEEN,
                 "space-around" => AlignContent::SPACE_AROUND,
                 "space-evenly" => AlignContent::SPACE_EVENLY,
-                _ => return,
+                _ => return false,
             };
             if prop == "align-content" {
                 s.align_content = alignment;
@@ -1626,7 +1655,7 @@ fn apply_declaration(
                 "baseline" => AlignItems::BASELINE,
                 "normal" => AlignItems::NORMAL,
                 "stretch" => AlignItems::STRETCH,
-                _ => return,
+                _ => return false,
             };
             match prop {
                 "align-self" => s.align_self = Some(alignment),
@@ -1672,10 +1701,10 @@ fn apply_declaration(
                 match number(word).filter(|n| *n >= 0.0) {
                     Some(n) if factors.len() < 2 && basis.is_none() => factors.push(n),
                     _ if basis.is_none() => basis = flex_basis(word, s.font_size, vw, vh),
-                    _ => return,
+                    _ => return false,
                 }
                 if factors.is_empty() && basis.is_none() {
-                    return;
+                    return false;
                 }
             }
             s.flex_grow = factors.first().copied().unwrap_or(1.0);
@@ -1707,8 +1736,9 @@ fn apply_declaration(
         }
         "grid-template-columns" => s.grid_cols = parse_grid_tracks(v, s.font_size, vw, vh),
         "grid-template-rows" => s.grid_rows = parse_grid_tracks(v, s.font_size, vw, vh),
-        _ => {}
+        _ => return false,
     }
+    true
 }
 
 fn apply_line_height(s: &mut ComputedStyle, value: &str, vw: f32, vh: f32) {
