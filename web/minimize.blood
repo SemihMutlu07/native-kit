@@ -35,6 +35,9 @@ fn minimize_script() -> str {
                             if (!examples.has(source))
                                 examples.set(source, await window.webkit.messageHandlers.evidence.postMessage(source));
                             example.html = examples.get(source);
+                        } else {
+                            const warning = 'Skipped HTML where a safe static copy could not reproduce the finding';
+                            if (!report.warnings.includes(warning)) report.warnings.push(warning);
                         }
                     }
                     reduced.push(example);
@@ -51,33 +54,62 @@ fn minimize_script() -> str {
     }
 
     function reduceLayout(source, example) {
-        // Build an inert copy, then check the serialized file again. Sandboxing
-        // also applies during reduction, before any example is saved.
-        const root = document.implementation.createHTMLDocument().importNode(source.documentElement,true);
-        const head = root.querySelector('head');
-        if (!head) return;
-        head.replaceChildren();
-        const policy = document.createElement('meta');
-        policy.httpEquiv = 'Content-Security-Policy';
-        policy.content = "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'";
-        head.append(policy);
-        root.querySelectorAll('script,link,style,base,object,embed,iframe,template,noscript,meta:not(head meta),svg,math').forEach(n=>n.remove());
-        const retained = new Set('class id style role dir lang type disabled hidden inert width height open checked selected for colspan rowspan tabindex'.split(' '));
-        for (const el of [root,...root.querySelectorAll('body,body *')]) {
-            if (el.localName === 'textarea' || el.hasAttribute('contenteditable')) el.textContent = '';
-            for (const key of el.getAttributeNames()) {
-                if (!retained.has(key) && !key.startsWith('aria-')) el.removeAttribute(key);
+        // Copy layout into a new document. Never import application nodes, form
+        // state, comments or raw HTML, including attributes on the original head.
+        const clean = document.implementation.createHTMLDocument();
+        const root = clean.documentElement;
+        const head = clean.head;
+        head.innerHTML = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">`;
+        const tags = new Set(('a abbr address article aside b bdi bdo blockquote br button caption cite code col colgroup ' +
+            'dd del details div dl dt em fieldset figure figcaption footer form h1 h2 h3 h4 h5 h6 header hr i img input ' +
+            'label legend li main mark menu nav ol output p pre section select small span strong sub summary sup ' +
+            'table tbody td textarea tfoot th thead time tr u ul wbr').split(' '));
+        const safeCSS = text => !/(?:url|image-set|src)\s*\(|@import|<\/style/i.test(text);
+        function attributes(from, to) {
+            for (const key of ['class','id']) if (from.hasAttribute(key)) to.setAttribute(key,from.getAttribute(key));
+            for (const key of ['width','height','colspan','rowspan','tabindex']) {
+                const value = from.getAttribute(key);
+                if (/^-?\d{1,6}%?$/.test(value)) to.setAttribute(key,value);
             }
-            if (el.localName === 'a') el.setAttribute('href','#');
+            const css = from.style.cssText;
+            if (css && safeCSS(css)) to.style.cssText = css;
+            if (from.dir) to.dir = from.dir;
+            if (from.matches('input[type],button[type]')) to.type = from.type;
+            if (from.matches('a[href]')) to.href = '#';
+            if (from.matches('details[open]')) to.open = true;
+            if (from.matches('[role=button],[role=link],[role=tab],[role=switch],[role=checkbox]'))
+                to.setAttribute('role',from.getAttribute('role'));
+        }
+        attributes(source.documentElement,root);
+        const pending = [[source.body,clean.body]];
+        let remaining = 20000;
+        while (pending.length) {
+            const [from,to] = pending.pop();
+            attributes(from,to);
+            if (from.isContentEditable || from.matches('textarea,select,output,[contenteditable],[role=textbox]')) continue;
+            for (const child of from.childNodes) {
+                if (!remaining--) return;
+                if (child.nodeType === Node.TEXT_NODE) {
+                    to.append(child.data);
+                    continue;
+                }
+                if (child.namespaceURI !== root.namespaceURI || !tags.has(child.localName) ||
+                    child.matches('[hidden],[inert],[aria-hidden=true],input[type=hidden]')) continue;
+                const css = source.defaultView.getComputedStyle(child);
+                if (css.display==='none' || css.visibility!=='visible' || css.opacity==='0' || css.contentVisibility==='hidden') continue;
+                const el = clean.createElement(child.localName);
+                to.append(el);
+                pending.push([child,el]);
+            }
         }
         let rules = [];
         for (const sheet of source.styleSheets) {
             try {
                 for (const rule of sheet.cssRules)
-                    if (!/url\s*\(|@import|<\/style/i.test(rule.cssText)) rules.push(rule.cssText);
+                    if (safeCSS(rule.cssText)) rules.push(rule.cssText);
             } catch { return; }
         }
-        const style = document.createElement('style');
+        const style = clean.createElement('style');
         style.textContent = rules.join('\n');
         head.append(style);
         const frame = document.createElement('iframe');
@@ -128,7 +160,8 @@ fn minimize_script() -> str {
             return () => {output.textContent = previous;};
         });
         const html = '<!doctype html>'+doc.documentElement.outerHTML;
-        if (new TextEncoder().encode(html).length <= 131072 && load(html)) return html;
+        if (new TextEncoder().encode(html).length <= 131072 && load(html) &&
+            html === '<!doctype html>'+doc.documentElement.outerHTML) return html;
     }
     "#
 }

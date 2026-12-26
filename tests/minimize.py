@@ -1,4 +1,5 @@
 """An action and a stylesheet are both redundant. Verify the emitted artifact independently."""
+from html.parser import HTMLParser
 from pathlib import Path
 import json
 import os
@@ -12,6 +13,44 @@ def check(*args, code=1):
     out = subprocess.run([cli,'check',*args,'--json'], text=True, capture_output=True, timeout=60)
     assert out.returncode == code, (out.stdout[:800], out.stderr[:800])
     return json.loads(out.stdout)
+
+
+class Evidence(HTMLParser):
+    def handle_starttag(self, tag, attrs):
+        assert tag not in ('script','template','iframe','svg','object','embed','link','base','noscript')
+        for name, value in attrs:
+            assert not name.startswith(('on','aria-','data-')), (tag,name)
+            assert name not in ('checked','selected','value','src','srcdoc','action','name','placeholder','autofocus')
+            if name=='href': assert value=='#'
+
+
+def private_layout(root, page):
+    # The target and its ancestors survive shrinking, including the document head.
+    page.write_text('''<!doctype html><html onfocus="window.key='private-root'">
+        <head onload="window.key='private-head'"><title>private-title</title>
+        <style>#choice {position:absolute;left:1800px;width:140px}</style></head>
+        <body onpointerdown="window.key='private-body'"><!-- private-comment -->
+        <form action="/private-path" name="private-name">
+          <input id="choice" type="checkbox" checked value="private-value" onclick="window.key='private-click'"
+            aria-checked="true" aria-valuetext="private-state" aria-label="private-label" data-x="private-data">
+        </form></body></html>''')
+    folder = root/'private'
+    report = check(page,'--save',folder,'--minimize')
+    issue = next(i for i in report['minimized'] if i['selector']=='#choice')
+    artifact = folder/issue['html']
+    saved = artifact.read_text()
+    assert 'private-' not in saved and "default-src 'none'" in saved
+    Evidence().feed(saved)
+    assert any(i['selector']=='#choice' and i['check']=='offscreen' for i in check(artifact)['issues'])
+
+    # An inert copy cannot depend on the user's selection. Keep the path only.
+    page.write_text('''<!doctype html><style>#opt:checked {position:absolute;left:1800px}</style>
+        <input type="checkbox" id="opt" checked aria-label="private-selection">''')
+    folder = root/'dependent'
+    report = check(page,'--save',folder,'--minimize')
+    opt = next(i for i in report['minimized'] if i['selector']=='#opt' and i['check']=='offscreen')
+    assert 'html' not in opt and report['warnings'] and not list(folder.glob('*.html'))
+    assert any(i['selector']=='#opt' for i in check(page,'--replay',folder/'repro.json')['issues'])
 
 
 with tempfile.TemporaryDirectory() as directory:
@@ -55,4 +94,5 @@ with tempfile.TemporaryDirectory() as directory:
     assert failure['check']=='script_error' and failure['selector']=='#bad'
     assert failure['steps']==[{'action':'click','selector':'#bad'}]
     assert not list((root/'scripts').glob('*.html')) and 'private' not in json.dumps(failed)
+    private_layout(root,page)
 print('Minimized HTML, CSS, shortest path, redaction and replay passed')
