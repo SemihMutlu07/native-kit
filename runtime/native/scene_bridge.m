@@ -156,9 +156,9 @@ static NSString *const WKSceneScript = @
     "  const parent = el.parentElement && ids.has(el.parentElement) ? ids.get(el.parentElement) : -1;"
     "  if (!keys.map.has(el)) keys.map.set(el, 'wk:' + keys.prefix + ':' + keys.next++);"
     "  nodes.push({id, nodeKey:keys.map.get(el), parent, tag, role:elRole, name, box, clip:{x:0,y:0,w:vw,h:vh},"
-    "    paintOrder:paintOrder++, occludedBy:null, interactive, focusable:el.tabIndex>=0});"
+    "    paintOrder:paintOrder++, occludedBy:null, interactive, disabled:el.matches(':disabled'), focusable:el.tabIndex>=0});"
     "}"
-    "return {viewport:{width:vw,height:vh,dpr:devicePixelRatio||1}, nodes, truncated:!!walker.nextNode()};";
+    "return {documentId:keys.prefix,viewport:{width:vw,height:vh,dpr:devicePixelRatio||1}, nodes, truncated:!!walker.nextNode()};";
 
 static BOOL Intersects(Object a, Object b) {
     double ax = [a[@"x"] doubleValue], ay = [a[@"y"] doubleValue], aw = [a[@"w"] doubleValue], ah = [a[@"h"] doubleValue];
@@ -242,8 +242,63 @@ static Object AuditFrame(Object frame, Object args, BOOL walkTruncated) {
              @"capability":@"wk_approx", @"issues":issues, @"skippedChecks":skipped};
 }
 
+static NSArray *CompactRows(Object frame) {
+    NSMutableSet *parents = [NSMutableSet set];
+    for (Object node in frame[@"nodes"]) [parents addObject:node[@"parent"]];
+    NSMutableArray *rows = [NSMutableArray array];
+    for (Object node in frame[@"nodes"]) {
+        Object b = node[@"box"];
+        BOOL aggregate = [parents containsObject:node[@"id"]] && ![node[@"interactive"] boolValue];
+        [rows addObject:@{@"nodeKey":node[@"nodeKey"], @"tag":node[@"tag"], @"role":node[@"role"],
+            @"name":aggregate ? @"" : node[@"name"], @"interactive":node[@"interactive"], @"disabled":node[@"disabled"],
+            @"box":@[b[@"x"],b[@"y"],b[@"w"],b[@"h"]]}];
+    }
+    return rows;
+}
+
+static Object ObserveWK(Object frame, Object before, NSUInteger limit) {
+    NSArray *rows = CompactRows(frame);
+    NSMutableDictionary *out = [@{@"tabId":frame[@"tabId"], @"sceneId":frame[@"sceneId"],
+        @"capability":@"wk_approx", @"viewport":frame[@"viewport"]} mutableCopy];
+    if (!before) {
+        out[@"nodes"] = [rows subarrayWithRange:NSMakeRange(0,MIN(limit,rows.count))];
+        out[@"truncated"] = @((BOOL)(rows.count > limit || !frame[@"documentId"]));
+        return out;
+    }
+    if (![before[@"tabId"] isEqual:frame[@"tabId"]] || ![before[@"documentId"] isEqual:frame[@"documentId"]])
+        return Problem(@"unknown_scene",@"Expected a complete observation from this document");
+    NSArray *oldRows = CompactRows(before);
+    NSMutableDictionary *byKey = [NSMutableDictionary dictionary];
+    for (Object old in oldRows) byKey[old[@"nodeKey"]] = old;
+    NSMutableArray *added = [NSMutableArray array], *removed = [NSMutableArray array], *changed = [NSMutableArray array];
+    NSUInteger total = 0;
+    for (Object row in rows) {
+        NSString *key = row[@"nodeKey"];
+        Object old = byKey[key];
+        [byKey removeObjectForKey:key];
+        if ([row isEqual:old] || ++total > limit) continue;
+        if (!old) { [added addObject:row]; continue; }
+        NSMutableDictionary *patch = [@{@"nodeKey":key} mutableCopy];
+        for (NSString *field in row) if (![row[field] isEqual:old[field]]) patch[field] = row[field];
+        [changed addObject:patch];
+    }
+    for (Object old in oldRows) {
+        NSString *key = old[@"nodeKey"];
+        if (byKey[key] && ++total <= limit) [removed addObject:key];
+    }
+    [out addEntriesFromDictionary:@{@"fromSceneId":before[@"sceneId"], @"added":added,
+        @"removed":removed, @"changed":changed, @"truncated":@(total>limit)}];
+    return out;
+}
+
 static void QueryWK(DMRTab *tab, Object args, BOOL audit, Reply done) {
-    PageScript(tab, WKSceneScript, args, YES, ^(Object res) {
+    BOOL compact = [args[@"compact"] boolValue] || args[@"sinceSceneId"];
+    Object before = args[@"sinceSceneId"] ? wkScenes[args[@"sinceSceneId"]] : nil;
+    if (args[@"sinceSceneId"] && !before) return done(Problem(@"unknown_scene",@"Previous WebKit frame expired"));
+    NSUInteger limit = [args[@"maxNodes"] ?: @500 unsignedIntegerValue];
+    NSMutableDictionary *query = [args mutableCopy];
+    if (compact) query[@"maxNodes"] = @(MAX(limit,500));
+    PageScript(tab, WKSceneScript, query, YES, ^(Object res) {
         if (res[@"error"]) return done(res);
         if (DMRTabForKey(tab.key) != tab) return done(Problem(@"unknown_tab", @"Closed WebKit tab"));
         Object value = res[@"value"];
@@ -260,8 +315,16 @@ static void QueryWK(DMRTab *tab, Object args, BOOL audit, Reply done) {
             @"capability": @"wk_approx",
             @"nodes": value[@"nodes"],
         };
-        RememberScene(frame);
-        done(audit ? AuditFrame(frame, args, [value[@"truncated"] boolValue]) : frame);
+        // Keep the document identity private. A filtered or partial walk
+        // cannot prove that an element was removed from a later frame.
+        NSMutableDictionary *saved = [frame mutableCopy];
+        if (![value[@"truncated"] boolValue] && !args[@"role"] && !args[@"selector"] &&
+            !args[@"text"] && !args[@"rect"] && ![args[@"interactiveOnly"] boolValue])
+            saved[@"documentId"] = value[@"documentId"];
+        Object result = compact ? ObserveWK(saved,before,limit) : frame;
+        if (result[@"error"]) return done(result);
+        RememberScene(saved);
+        done(audit ? AuditFrame(frame, args, [value[@"truncated"] boolValue]) : result);
     });
 }
 

@@ -2,7 +2,7 @@ namespace scene
 
 pub fn tools() -> Vec<contract.Tool> {
     [
-        contract.Tool { name: "scene_query", description: "Query the tab's typed SceneFrame arena without rasterizing. Returns capability='scene' on the Rust engine or 'wk_approx' on WebKit fallback.", required: [], optional: ["tabId", "role", "selector", "text", "rect", "interactiveOnly", "maxNodes"] },
+        contract.Tool { name: "scene_query", description: "Query the tab's typed SceneFrame arena without rasterizing. Returns capability='scene' on the Rust engine or 'wk_approx' on WebKit fallback. Use compact for small snapshots, then sinceSceneId for field changes.", required: [], optional: ["tabId", "role", "selector", "text", "rect", "interactiveOnly", "maxNodes", "compact", "sinceSceneId"] },
         contract.Tool { name: "scene_diff", description: "Compute structural diffs (added, removed, moved, resized, contrast, occlusion) between two SceneFrame snapshots.", required: ["fromSceneId", "toSceneId"], optional: ["includePixels", "threshold"] },
         contract.Tool { name: "scene_audit", description: "Audit the current SceneFrame for layout overlap, clipping, low contrast, orphan wraps, occlusion and undersized hit targets.", required: [], optional: ["tabId", "checks", "minApca", "minWcag", "minHitPx"] },
         contract.Tool { name: "scene_timeline", description: "List a page of committed Scene operations, including changes without a render. Step zero is the loaded document. Values and expressions stay private.", required: [], optional: ["tabId", "offset", "limit"] },
@@ -30,6 +30,12 @@ pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
     if a.get_field("sceneId")?.is_some() && !valid_id(a.str_or("sceneId", "")?) { return "Invalid sceneId" }
     if a.get_field("deltaMs")?.is_some() && a.get_field("frames")?.is_some() { return "Choose deltaMs or frames" }
     if a.str_or("format", "png")? == "iosurface" && a.get_field("output")?.is_some() { return "Only PNG accepts output" }
+    if a.get_field("sinceSceneId")?.is_some() && !valid_id(a.str_or("sinceSceneId", "")?) { return "Invalid sinceSceneId" }
+    if a.bool_or("compact", false)? || a.get_field("sinceSceneId")?.is_some() {
+        for key in ["role", "selector", "text", "rect", "interactiveOnly"] {
+            if a.get_field(key)?.is_some() { return "Compact observations require an unfiltered query" }
+        }
+    }
     let max_nodes = a.u64_or("maxNodes", 500)?
     if max_nodes < 1 || max_nodes > 5000 { return "Expected maxNodes in 1..5000" }
     let min_hit = a.u64_or("minHitPx", 24)?

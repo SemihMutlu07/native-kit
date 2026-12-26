@@ -6,7 +6,7 @@ fn debug_help() -> str {
 Open trusted local HTML in Scene with a manual clock. Omit FILE for a blank page.
 
   click CSS      type CSS TEXT     eval JS       step MS      frames N
-  show           query CSS         audit         shot PNG
+  show           query CSS         audit         shot PNG     changes
   timeline [N]   back              forward       seek N       end
   fork NAME      use NAME          help          exit
   compare ["CSS", "CSS"]           try NAME CSS
@@ -73,6 +73,10 @@ fn debug_command(tab: str, command: str, arg: str) -> str needs { kit.Native, st
         "fork" => kit.call("tab_fork", "{$start,\"newTabId\":$text}"),
         "use" => kit.call("preview_status", "{\"tabId\":$text}"),
         "show" => kit.call("preview_snapshot", "{$start}"),
+        "changes" => {
+            let since = if arg.is_empty() { "" } else { ",\"sinceSceneId\":$text" }
+            kit.call("scene_query", "{$start,\"compact\":true$since}")
+        },
         "query" => kit.call("scene_query", "{$start,\"selector\":$text}"),
         "shot" => kit.call("scene_render", "{$start,\"output\":${std.json.encode(absolute(arg))}}"),
         "audit" => kit.call("scene_audit", "{$start}"),
@@ -121,6 +125,7 @@ fn debug_page(args: Vec<str>) -> u8 needs { kit.Native, std.sys.Fs, std.sys.Stdi
     }
     let lines = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 1048576 })
     let tab = "default"
+    let previous = ""
     let interactive = std.sys.Stdio.is_tty(0)
     if !print_line(debug_text("open", ready) ?? first) { return 1 }
     if interactive && !print_line("Type help for commands or exit to quit.") { return 1 }
@@ -137,14 +142,21 @@ fn debug_page(args: Vec<str>) -> u8 needs { kit.Native, std.sys.Fs, std.sys.Stdi
         if input == "exit" || input == "quit" { break }
         if input == "help" { if !print_line(debug_help()) { return 1 }; continue }
         let pair = input.split_once(" ") ?? std.text.Pair { before: input.clone(), after: "" }
-        let result = debug_command(tab, pair.before, pair.after)
+        let result = debug_command(tab, pair.before, if pair.before == "changes" { previous.clone() } else { pair.after.clone() })
         let data = std.json.Cursor.new(result)
         if (data.get_field("error") ?? .None).is_some() {
             std.sys.Stdio.eprintln(data.str_or("error", "Command failed") ?? "Command failed")
+            if pair.before == "changes" { previous = "" }
             if !interactive { return 1 }
             continue
         }
-        if pair.before == "fork" || pair.before == "try" || pair.before == "use" { tab = data.str_or("tabId", tab) ?? tab.clone() }
+        if pair.before == "fork" || pair.before == "try" || pair.before == "use" {
+            tab = data.str_or("tabId", tab) ?? tab.clone()
+            previous = ""
+        }
+        if pair.before == "changes" {
+            previous = if data.bool_or("truncated", true) ?? true { "" } else { data.str_or("sceneId", "") ?? "" }
+        }
         let show_status = match pair.before {
             "click" | "type" | "hover" | "frames" | "step" => true,
             _ => false,

@@ -80,6 +80,12 @@ use default
 
 Agents pass the array as `variants` to `scene_experiment`, then pass a chosen string as `css` to `tab_fork`. No trial changes the original document.
 
+### Read only what changed
+
+Call `scene_query` with `{"compact":true}` to get small rows keyed by `nodeKey`. Send `{"sinceSceneId":"…"}` with the returned ID next time. Apply `removed` keys, insert `added` rows and merge `changed` fields. Use the new `sceneId` for the next call. In the debugger type `changes` twice with an action in between.
+
+Boxes are `[x,y,width,height]`. The projection covers roles, labels, interaction, disabled state and geometry. Scene also sets `contentChanged` for other render changes. Use a full query for style provenance. Keep these queries unfiltered. On `truncated` or an expired ID, take a new compact snapshot and increase `maxNodes` if needed.
+
 ## Discover and run
 
 `bin/dormer list` prints the same input schemas as `tools.json` and MCP `tools/list`. Send only the listed keys. Use a single command for a media job or keep a process open for a sequence. This offline example uses one tab and no network access.

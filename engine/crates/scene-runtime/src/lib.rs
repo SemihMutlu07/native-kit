@@ -1,5 +1,6 @@
 mod assets;
 mod experiment;
+mod observe;
 mod timeline;
 use timeline::Timeline;
 #[cfg(test)]
@@ -1334,6 +1335,20 @@ impl EngineState {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let max_nodes = args.get("maxNodes").and_then(|v| v.as_u64()).unwrap_or(500) as usize;
+        if args["compact"] == true || args.get("sinceSceneId").is_some() {
+            if ["role", "selector", "text", "rect", "interactiveOnly"]
+                .iter()
+                .any(|key| args.get(key).is_some())
+                || args.get("sinceSceneId").is_some_and(|v| !v.is_string())
+                || !(1..=5000).contains(&max_nodes)
+            {
+                return err(
+                    "invalid_arguments",
+                    "Compact observations require an unfiltered query",
+                );
+            }
+            return self.observation(&frame, args, max_nodes);
+        }
         let rect_f = args.get("rect").and_then(|r| {
             Some(Rect {
                 x: r.get("x")?.as_f64()? as f32,
