@@ -117,6 +117,10 @@ def declarations(catalog):
             '  width: number; height: number; widths: Array<[number, number]>; startWidth?: number;',
             '  steps: CheckStep[]; screenshot?: string; screenshotY?: number;',
             '}',
+            'export interface ComparisonIssue extends CheckIssue {',
+            '  properties?: string[]; values?: Record<string, [string, string]>; before?: number[]; after?: number[];',
+            '}',
+            'export type ComparisonReport = Omit<CheckReport, "issues"> & {comparison: true; issues: ComparisonIssue[]};',
             'export type MinimalCase = Omit<CheckIssue, "detail" | "screenshot" | "screenshotY"> & {html?: string};',
             'export interface CheckReport {',
             '  minimized?: MinimalCase[];',
@@ -144,7 +148,7 @@ def declarations(catalog):
         else:
             lines.extend([f'export interface {args} {{', *fields, '}'])
         signature = f"call(name: '{tool['name']}', args{required}: {args})"
-        result = {'preview_events': '{events: TabEvent[]}', 'preview_check': 'CheckReport',
+        result = {'preview_events': '{events: TabEvent[]}', 'preview_check': 'CheckReport', 'preview_compare': 'ComparisonReport',
                   'scene_timeline': 'SceneTimeline'}.get(
             tool['name'], 'Record<string, unknown>')
         lines.append(f'export function {signature}: {result};')

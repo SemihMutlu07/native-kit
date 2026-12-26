@@ -495,6 +495,8 @@ def main():
         with site(root) as url, Server() as server:
             print(run('build/abi',json.dumps(dict(path=str(clip))),json.dumps(dict(url=url))).strip())
             assert 'closed' in run('build/embed',url)
+            comparison = server.call('preview_compare', baseline=str(root), path=str(root))
+            assert comparison['status'] == 'pass', comparison
             report = server.call('preview_check', path=str(root))
             assert report['pages'] == 1 and report['status'] == 'pass', report
             browser(server.call,root,url)
@@ -509,7 +511,7 @@ def main():
             scene_assets(server.call, root)
             continuous_video(server.call,tmp)
             movie_concurrency(tmp)
-            assert len(server.tools) == 36 and server.used == server.tools, server.tools-server.used
+            assert len(server.tools) == 37 and server.used == server.tools, server.tools-server.used
             print(f'All {len(server.tools)} MCP tools passed')
 
 

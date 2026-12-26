@@ -16,7 +16,7 @@ priv fn kind_for(tool_name: str, key: str) -> str {
         "seconds" | "frames" | "variants" | "paths" | "checks" | "iosurfaceIds" => "array",
         "rect" => "object",
         "message" | "cookies" => "any",
-        "tabId" | "sceneTabId" | "newTabId" | "timelineId" | "sceneId" | "sinceSceneId" | "fromSceneId" | "toSceneId" | "url" | "root" | "profile" | "downloadDirectory" | "uploadRoot" | "expression" | "action" | "locator" | "text" | "key" | "modifiers" | "path" | "replay" | "css" | "value" | "output" | "condition" | "codec" | "directory" | "backend" | "clock" | "mode" | "cloneJsMode" | "format" | "role" | "selector" => "string",
+        "tabId" | "sceneTabId" | "newTabId" | "timelineId" | "sceneId" | "sinceSceneId" | "fromSceneId" | "toSceneId" | "url" | "root" | "profile" | "downloadDirectory" | "uploadRoot" | "expression" | "action" | "locator" | "text" | "key" | "modifiers" | "path" | "replay" | "baseline" | "css" | "value" | "output" | "condition" | "codec" | "directory" | "backend" | "clock" | "mode" | "cloneJsMode" | "format" | "role" | "selector" => "string",
         _ => "unknown",
     }
 }

@@ -35,6 +35,16 @@ The interaction pass starts at 390 and 1280 px and adds up to four widths where 
 
 For agents, use `--json` or call `preview_check` with `{"path":"./dist","deep":true}`. Optional `directory` and `replay` map to `--save` and `--replay`. The CLI exits **0** for a pass, **1** for findings, and **2** for an incomplete run or invalid request. Width ranges include both endpoints. Use the finding’s `height`. When `startWidth` is present, run the steps at that width before resizing. MCP clients can set `timeoutMs` from 100 to 60000.
 
+### Compare two builds
+
+```sh
+bin/dormer compare ./before ./after --save differences
+```
+
+Use two HTML files or two folders. WebKit compares matching elements at 390, 768 and 1280 px. `--deep` samples eight widths. The report covers geometry, typography, spacing, borders, colours, new and removed nodes and pages. A half-pixel tolerance applies to boxes. Each finding gives representative before and after values at its first width. Stable element IDs keep structural edits from looking like unrelated moves.
+
+Use `--json` for scripts or call `preview_compare` with `baseline` and `path`. A difference exits 1 and may be intentional. Run the same comparison again after editing. A partial baseline cannot establish a match.
+
 ### Reduce a failure
 
 ```sh
@@ -238,6 +248,7 @@ Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)`
 
 | Tool | Result fields |
 | --- | --- |
+| `preview_compare` | Check report with `comparison: true`, changed `properties`, style `values` or `before` and `after` boxes |
 | `preview_check` | `status`, `pages`, `layouts`, `states`, `actions`, `limited`, `warnings`, `incomplete` and grouped `issues` with selectors, widths and steps |
 | `preview_open`, `preview_navigate`, `preview_resize`, `preview_status` | `tabId`, `url`, `title`, `loading`, `viewport`, `visible`, `backend`, `clockMode`, Scene `reloadRequired` |
 | `preview_act`, `preview_evaluate`, `preview_send` | `value` containing the JSON result |

@@ -339,7 +339,7 @@ static void OpenWK(NSString *key, Object args, NSString *hook, double timeout, O
 }
 
 void WebCall(NSString *name, Object args, NSString *script, Reply done) {
-    if ([name isEqual:@"preview_check"]) return CheckPages(args,script,done);
+    if ([name isEqual:@"preview_check"] || [name isEqual:@"preview_compare"]) return CheckPages(args,script,done);
     if (!tabs) tabs = [NSMutableDictionary dictionary];
     NSString *key = args[@"tabId"] ?: @"default";
     if (!key.length || key.length > 128) return done(Failure(@"Invalid tab ID"));

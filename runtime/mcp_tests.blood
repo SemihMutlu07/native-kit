@@ -24,7 +24,7 @@ test "MCP removes only the inline payload and preserves equal strings and sessio
 
 test "every registered tool uses explicit typed argument schemas" {
     let items = registry.entries()
-    assert items.len() == 36
+    assert items.len() == 37
     for item in items {
         assert item.tool.has_registered_keys()
         assert item.version == if item.domain == "scene" { 3 } else { 2 }

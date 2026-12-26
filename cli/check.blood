@@ -1,6 +1,8 @@
 namespace cli
 
 fn check(args: Vec<str>) -> u8 needs { kit.Native, std.sys.Stdio } {
+    let comparing = args[0] == "compare"
+    let baseline = ""
     let path = ""
     let json = args.contains("--json")
     let deep = args.contains("--deep")
@@ -23,6 +25,9 @@ fn check(args: Vec<str>) -> u8 needs { kit.Native, std.sys.Stdio } {
         }
         if arg == "--json" || arg == "--deep" || arg == "--minimize" { continue }
         if arg == "--help" || arg == "-h" {
+            if comparing {
+                return if print_line("Usage: dormer compare BEFORE AFTER [--deep] [--save DIR] [--json]\nCompare the layout and computed styles of two local files or built folders.") { 0 } else { 1 }
+            }
             let help = r#"Usage: dormer check [PATH] [--deep | --replay REPORT.json] [--save DIR] [--json]
 
 Check a trusted local HTML file or build folder at widths from 320 to 1440px.
@@ -37,6 +42,10 @@ With no path, look for index.html in dist, out, build or the current folder.
 Exit codes: 0 passed, 1 found issues, 2 incomplete or invalid request"#
             return if print_line(help) { 0 } else { 1 }
         }
+        if comparing && baseline.is_empty() && !arg.is_empty() && !arg.starts_with("-") {
+            baseline = arg.clone()
+            continue
+        }
         if !path.is_empty() || arg.is_empty() || arg.starts_with("-") {
             return show_check(kit.error("Expected one path. Try dormer check --help"), json)
         }
@@ -44,6 +53,10 @@ Exit codes: 0 passed, 1 found issues, 2 incomplete or invalid request"#
     }
     let extra = if replay.is_empty() { "" } else { ",\"replay\":${std.json.encode(replay)}" }
     let files = if directory.is_empty() { "" } else { ",\"directory\":${std.json.encode(directory)}" }
+    if comparing {
+        if path.is_empty() || !replay.is_empty() || minimize { return show_check(kit.error("Use dormer compare BEFORE AFTER [--deep] [--save DIR] [--json]"), json) }
+        return show_check(kit.call("preview_compare", "{\"baseline\":${std.json.encode(baseline)},\"path\":${std.json.encode(path)},\"deep\":$deep$files}"), json)
+    }
     show_check(kit.call("preview_check", "{\"path\":${std.json.encode(path)},\"deep\":$deep,\"minimize\":$minimize$extra$files}"), json)
 }
 

@@ -40,7 +40,7 @@ static BOOL IsPage(NSString *path) {
     return [ext isEqual:@"html"] || [ext isEqual:@"htm"];
 }
 
-void CheckPages(Object args, NSString *script, Reply done) {
+static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
     NSFileManager *fs = NSFileManager.defaultManager;
     NSString *path = args[@"path"];
     if (!path.length) {
@@ -76,6 +76,8 @@ void CheckPages(Object args, NSString *script, Reply done) {
     }
     if (!pages.count) return done(Problem(@"invalid_arguments", @"Expected a local HTML file or folder containing HTML pages"));
     NSMutableDictionary *options = [@{@"pages":pages, @"deep":args[@"deep"] ?: @NO} mutableCopy];
+    [options addEntriesFromDictionary:mode];
+    options[@"single"] = @(!directory);
     options[@"minimize"] = args[@"minimize"] ?: @NO;
     if (args[@"replay"]) {
         NSDictionary *attr = [fs attributesOfItemAtPath:args[@"replay"] error:nil];
@@ -86,6 +88,7 @@ void CheckPages(Object args, NSString *script, Reply done) {
         if (![saved isKindOfClass:NSDictionary.class] || ![saved[@"version"] isEqual:@1] ||
             ![saved[@"issues"] isKindOfClass:NSArray.class] || ![saved[@"issues"] count] || [saved[@"issues"] count] > 64)
             return done(Problem(@"invalid_arguments", @"Expected a Dormer check report containing failures"));
+        if ([saved[@"comparison"] isEqual:@YES]) return done(Problem(@"invalid_arguments",@"Run dormer compare with both builds to repeat a comparison"));
         options[@"replay"] = saved[@"issues"];
     }
     id<WKURLSchemeHandler> assets = Assets(root, YES);
@@ -162,4 +165,17 @@ void CheckPages(Object args, NSString *script, Reply done) {
         });
     };
     tab.pending = [tab.web loadHTMLString:@"<!doctype html><body style='margin:0'>" baseURL:[NSURL URLWithString:@"kit://app/"]];
+}
+
+void CheckPages(Object args, NSString *script, Reply done) {
+    if (!args[@"baseline"]) return RunCheck(args,script,@{},done);
+    if (![args[@"baseline"] length] || ![args[@"path"] length])
+        return done(Problem(@"invalid_arguments", @"Choose both builds to compare"));
+    NSMutableDictionary *old = [args mutableCopy];
+    old[@"path"] = args[@"baseline"];
+    [old removeObjectForKey:@"directory"];
+    RunCheck(old,script,@{@"collect":@YES},^(Object reference){
+        if (reference[@"error"]) return done(reference);
+        RunCheck(args,script,@{@"reference":reference},done);
+    });
 }

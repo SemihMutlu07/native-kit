@@ -16,6 +16,8 @@ Dormer finds your built pages, checks every width from 320 to 1440 px and tries 
 
 Add `--deep` for more paths and longer labels. Add `--save proof` to [save screenshots and replay failures](sdk/README.md#check-a-site) after a fix. Agents can read `--json` or call `preview_check` over MCP.
 
+Compare two built versions with `dormer compare ./before ./after`. Use `--save differences` to capture the changed layouts.
+
 ## Debug an interaction
 
 Run `dormer debug ./index.html` on a local Scene page. Click a control with `click #menu`, advance 250 ms with `step 250`, then type `back` to see the page before the timer fired. Use `fork test` to try a different path. [See the debugger commands](sdk/README.md#time-travel).
