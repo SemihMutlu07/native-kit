@@ -13,6 +13,26 @@ fn settle_replay() -> str needs { kit.Native } fails { std.json.Bad } {
     }
 }
 
+fn nearest(start: f64, size: f64, extent: f64) -> f64 {
+    if start < 0.0 || size > extent { return start }
+    if start + size > extent { return start + size - extent }
+    0.0
+}
+
+// The checker scrolls a control into view before using it. Record the same
+// scroll as its own step, then let Scene judge clipping and cover as usual.
+fn reveal(locator: str) -> str needs { kit.Native } fails { std.json.Bad } {
+    let found = std.json.Cursor.new(kit.call("scene_query", "{\"selector\":$locator}"))
+    let .Some(nodes) = found.get_field("nodes")? else { return "{}" }
+    let .Some(node) = nodes.next_elem()? else { return "{}" }
+    let area = node.field("box")?
+    let view = found.field("viewport")?
+    let dx = nearest(area.field("x")?.as_f64()?, area.field("w")?.as_f64()?, view.field("width")?.as_f64()?)
+    let dy = nearest(area.field("y")?.as_f64()?, area.field("h")?.as_f64()?, view.field("height")?.as_f64()?)
+    if dx == 0.0 && dy == 0.0 { return "{}" }
+    kit.call("preview_act", "{\"action\":\"scroll\",\"deltaX\":$dx,\"deltaY\":$dy}")
+}
+
 // Treat reports as data. Validate the complete path before opening any page.
 // Only the caller's local build supplies the root and executable scripts.
 fn debug_replay(path: str, network: str, source: str, index: u64) -> str needs { kit.Native, std.sys.Fs } fails { std.json.Bad } {
@@ -39,11 +59,13 @@ fn debug_replay(path: str, network: str, source: str, index: u64) -> str needs {
     }
     if issue.field("variant")?.as_str()? != "original" { return kit.error("Use check --replay for label stress tests") }
     let actions: Vec<str> = []
+    let targets: Vec<str> = []
     let steps = issue.field("steps")?
     while steps.next_elem()? is .Some(step) {
         let selector = step.field("selector")?.as_str()?
         if actions.len() >= 3 || selector.is_empty() { return kit.error("Expected up to three recorded actions") }
         let locator = std.json.encode(selector)
+        targets.push(locator.clone())
         match step.field("action")?.as_str()? {
             "click" => actions.push("{\"action\":\"click\",\"locator\":$locator}"),
             "type" => {
@@ -56,10 +78,18 @@ fn debug_replay(path: str, network: str, source: str, index: u64) -> str needs {
     let state = debug_open(path, "$network,\"width\":$start,\"height\":$height", page)
     if std.json.Cursor.new(state).get_field("error")?.is_some() { return state }
     state = settle_replay()?
+    let i: u64 = 0
     for action in actions {
         if std.json.Cursor.new(state).get_field("error")?.is_some() { return state }
+        let moved = reveal(targets[i])?
+        if std.json.Cursor.new(moved).get_field("error")?.is_some() { return moved }
+        i += 1
         let response = kit.call("preview_act", action)
-        if std.json.Cursor.new(response).get_field("error")?.is_some() { return response }
+        let failed = std.json.Cursor.new(response)
+        if failed.str_or("error", "")? == "Clipped target" {
+            return kit.error("Scene could not scroll a recorded control into view. Use check --replay, which also scrolls nested containers")
+        }
+        if failed.get_field("error")?.is_some() { return response }
         state = settle_replay()?
     }
     if start == width || std.json.Cursor.new(state).get_field("error")?.is_some() { return state }

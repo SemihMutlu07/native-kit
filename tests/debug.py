@@ -89,6 +89,28 @@ def reproduce(site):
         saved.write_text(json.dumps(dict(version=1,issues=[{**issue,**changes}])))
         failure = subprocess.run(cmd,input='eval 12345\n',text=True,capture_output=True,timeout=5)
         assert failure.returncode==2 and failure.stderr and not failure.stdout, failure
+    # The checker scrolls before acting. Scene records that scroll and still rejects what it cannot reach.
+    saved.write_text(json.dumps(dict(version=1,issues=[dict(issue,page='index.html',width=390,
+        steps=[dict(action='click',selector='#go')])])))
+    def below(markup, commands='timeline\nquery #go\nback\nback\nforward\nforward\nquery #go\n'):
+        (site/'index.html').write_text('<!doctype html>'+markup)
+        return subprocess.run(cmd,input=commands,text=True,capture_output=True,timeout=8)
+    spacer = '<div style="height:1200px"></div>'
+    button = '<button id="go" onclick="this.textContent=`Done`">Go</button>'
+    result = below(spacer+button+spacer)
+    lines = result.stdout.splitlines()
+    assert result.returncode==0 and [l.split()[-1] for l in lines[1:6]]==['load','clock','scroll','#go','clock'], result
+    first, second = [json.loads(line) for line in lines if line.startswith('{')]
+    assert all(first[k]==second[k] for k in ('contentHash','nodes','clockMs')) and first['nodes'][0]['name']=='Done' and first['nodes'][0]['box']['y']==826, first
+    for markup, reason in [
+            (spacer+button+'<div style="position:fixed;inset:0;background:#fff"></div>','occluded'),
+            ('<button id="go" style="position:fixed;top:2000px">Go</button>','could not scroll'),
+            ('<button id="go" style="position:absolute;left:-500px">Go</button>','could not scroll'),
+            ('<div style="height:100px;overflow:hidden">'+spacer+button+'</div>','could not scroll'),
+            ('<div style="height:200px;overflow:auto">'+spacer+button+'</div>','nested')]:
+        failure = below(markup,'eval 12345\n')
+        assert failure.returncode==2 and reason in failure.stderr and not failure.stdout, (markup,failure)
+    (site/'index.html').write_text(HTML)
     for invalid in ['{}', '[]', '{', json.dumps(dict(version=1,issues=[issue])) + ' trailing']:
         saved.write_text(invalid)
         failure=subprocess.run(cmd,input='exit\n',text=True,capture_output=True,timeout=5)
