@@ -64,6 +64,7 @@ pub struct CompoundSelector {
 
 #[derive(Debug, Clone)]
 enum FunctionalPseudo {
+    NthOfType(i64, i64),
     Any(Vec<ComplexSelector>),
     Not(Vec<ComplexSelector>),
     Has {
@@ -81,7 +82,11 @@ pub fn parse_stylesheet(sheet: &str, css: &str, order_offset: usize) -> Styleshe
     builder.sheet
 }
 
-pub(crate) fn document_stylesheet(dom: &DomArena, extra_css: &[(String, String)]) -> Stylesheet {
+pub(crate) fn document_stylesheet(
+    dom: &DomArena,
+    extra_css: &[(String, String)],
+    overrides: &[Arc<str>],
+) -> Stylesheet {
     // Match downloaded sheets back to their link elements, including repeated hrefs.
     let links: BTreeMap<_, _> = extra_css
         .iter()
@@ -127,6 +132,9 @@ pub(crate) fn document_stylesheet(dom: &DomArena, extra_css: &[(String, String)]
         if !seen[links[name.as_str()]] {
             builder.append(name, css, None);
         }
+    }
+    for css in overrides {
+        builder.append("dormer:override", css, None);
     }
     builder.sheet
 }
@@ -551,6 +559,21 @@ fn parse_complex_selector(parser: &mut Parser, within_has: bool) -> Option<Compl
                         }
                         spec.1 = spec.1.saturating_add(1);
                     }
+                    Token::Function(name) if name.eq_ignore_ascii_case("nth-of-type") => {
+                        let start = parser.position();
+                        let (a, b) = parser
+                            .parse_nested_block(|p| {
+                                Ok::<_, cssparser::ParseError<()>>(cssparser::parse_nth(p)?)
+                            })
+                            .ok()?;
+                        if !parser.slice_from(start).ends_with(')') {
+                            return None;
+                        }
+                        compound
+                            .pseudos
+                            .push(FunctionalPseudo::NthOfType(a.into(), b.into()));
+                        spec.1 = spec.1.saturating_add(1);
+                    }
                     Token::Function(name) => {
                         let name = name.to_ascii_lowercase();
                         let has = name == "has";
@@ -681,6 +704,10 @@ fn matches_compound(dom: &DomArena, id: NodeId, c: &CompoundSelector) -> bool {
             selectors.iter().any(|s| matches_selector(dom, node, s))
         };
         let matched = match pseudo {
+            FunctionalPseudo::NthOfType(a, b) => {
+                let offset = i64::from(dom.type_position(id)) - b;
+                offset == 0 || (*a != 0 && offset % a == 0 && offset / a >= 0)
+            }
             FunctionalPseudo::Any(list) => matches(id, list),
             FunctionalPseudo::Not(list) => !matches(id, list),
             FunctionalPseudo::Has {
@@ -845,6 +872,7 @@ pub(crate) enum LineHeight {
 pub struct ComputedStyle {
     pub(crate) transitions: Vec<crate::transition::Transition>,
     pub display: DisplayMode,
+    pub(crate) inline_origin: bool,
     pub position: PositionMode,
     pub visibility_visible: bool,
     pub pointer_events: bool,
@@ -907,6 +935,7 @@ impl Default for ComputedStyle {
     fn default() -> Self {
         Self {
             display: DisplayMode::Block,
+            inline_origin: false,
             transitions: Vec::new(),
             position: PositionMode::Static,
             visibility_visible: true,
@@ -1071,6 +1100,18 @@ pub fn resolve_style(
     vw: f32,
     vh: f32,
 ) -> ComputedStyle {
+    resolve_tracked(dom, id, sheets, parent, vw, vh, &mut Default::default())
+}
+
+pub(crate) fn resolve_tracked(
+    dom: &DomArena,
+    id: NodeId,
+    sheets: &[Stylesheet],
+    parent: &ComputedStyle,
+    vw: f32,
+    vh: f32,
+    ignored: &mut std::collections::BTreeSet<String>,
+) -> ComputedStyle {
     let mut style = ComputedStyle {
         color: parent.color,
         font_family: parent.font_family.clone(),
@@ -1169,6 +1210,9 @@ pub fn resolve_style(
             continue;
         }
         let Some(val) = resolve_vars(&decl.value, &style.custom_vars) else {
+            if sheet == "dormer:override" {
+                ignored.insert(decl.property.clone());
+            }
             continue;
         };
         let prop = decl.property.as_str();
@@ -1187,9 +1231,16 @@ pub fn resolve_style(
         ) && !matches!(val.as_ref(), "auto" | "none")
             && parse_length(&val, style.font_size, vw, vh) == LengthVal::Auto
         {
+            if sheet == "dormer:override" {
+                ignored.insert(decl.property.clone());
+            }
             continue;
         }
-        apply_declaration(&mut style, prop, &val, vw, vh, parent);
+        if !apply_declaration(&mut style, prop, &val, vw, vh, parent) && sheet == "dormer:override"
+        {
+            ignored.insert(decl.property.clone());
+            continue;
+        }
         let direct = [prop];
         let keys: &[&str] = match prop {
             "margin" => &["margin-top", "margin-right", "margin-bottom", "margin-left"],
@@ -1287,11 +1338,14 @@ pub fn resolve_style(
             sources.insert(key.into(), src.clone());
         }
     }
-    if matches!(
+    // An out-of-flow inline element keeps its static position in the row.
+    style.inline_origin = matches!(
         style.display,
         DisplayMode::Inline | DisplayMode::InlineBlock
-    ) && (matches!(parent.display, DisplayMode::Flex | DisplayMode::Grid)
-        || matches!(style.position, PositionMode::Fixed | PositionMode::Absolute))
+    );
+    if style.inline_origin
+        && (matches!(parent.display, DisplayMode::Flex | DisplayMode::Grid)
+            || matches!(style.position, PositionMode::Fixed | PositionMode::Absolute))
     {
         style.display = DisplayMode::Block;
     }
@@ -1319,7 +1373,7 @@ fn apply_declaration(
     vw: f32,
     vh: f32,
     parent: &ComputedStyle,
-) {
+) -> bool {
     let v = val.trim();
     let lower = v.to_ascii_lowercase();
     if lower == "inherit" {
@@ -1342,9 +1396,9 @@ fn apply_declaration(
             "text-align" => s.text_align.clone_from(&parent.text_align),
             "white-space" => s.white_space = parent.white_space,
             "text-transform" => s.text_transform = parent.text_transform,
-            _ => {}
+            _ => return false,
         }
-        return;
+        return true;
     }
     match prop {
         "transition" => {
@@ -1477,7 +1531,7 @@ fn apply_declaration(
         | "inset-block" => {
             let pair = split_top_level_space(v);
             if !(1..=2).contains(&pair.len()) {
-                return;
+                return false;
             }
             let (a, b) = if prop.ends_with("inline") {
                 ("left", "right")
@@ -1604,7 +1658,7 @@ fn apply_declaration(
                 "space-between" => AlignContent::SPACE_BETWEEN,
                 "space-around" => AlignContent::SPACE_AROUND,
                 "space-evenly" => AlignContent::SPACE_EVENLY,
-                _ => return,
+                _ => return false,
             };
             if prop == "align-content" {
                 s.align_content = alignment;
@@ -1626,7 +1680,7 @@ fn apply_declaration(
                 "baseline" => AlignItems::BASELINE,
                 "normal" => AlignItems::NORMAL,
                 "stretch" => AlignItems::STRETCH,
-                _ => return,
+                _ => return false,
             };
             match prop {
                 "align-self" => s.align_self = Some(alignment),
@@ -1672,10 +1726,10 @@ fn apply_declaration(
                 match number(word).filter(|n| *n >= 0.0) {
                     Some(n) if factors.len() < 2 && basis.is_none() => factors.push(n),
                     _ if basis.is_none() => basis = flex_basis(word, s.font_size, vw, vh),
-                    _ => return,
+                    _ => return false,
                 }
                 if factors.is_empty() && basis.is_none() {
-                    return;
+                    return false;
                 }
             }
             s.flex_grow = factors.first().copied().unwrap_or(1.0);
@@ -1707,8 +1761,9 @@ fn apply_declaration(
         }
         "grid-template-columns" => s.grid_cols = parse_grid_tracks(v, s.font_size, vw, vh),
         "grid-template-rows" => s.grid_rows = parse_grid_tracks(v, s.font_size, vw, vh),
-        _ => {}
+        _ => return false,
     }
+    true
 }
 
 fn apply_line_height(s: &mut ComputedStyle, value: &str, vw: f32, vh: f32) {

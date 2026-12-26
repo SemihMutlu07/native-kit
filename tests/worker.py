@@ -116,7 +116,13 @@ if __name__ == '__main__':
                 env = dict(os.environ, DORMER_SCENE_WORKER=str(worker),
                            DORMER_SCENE_ROOT=os.path.realpath(root),
                            DORMER_SCENE_JS='quickjs' if engine == 'missing' else engine)
-                hashes = json.loads(subprocess.check_output([sys.executable, __file__, engine], env=env, timeout=40))
+                task = subprocess.run([sys.executable, __file__, engine], env=env, timeout=40, capture_output=True)
+                assert task.returncode == 0, task.stderr.decode()
+                if engine == 'invalid':
+                    assert b'Unknown Scene JavaScript engine' in task.stderr, task.stderr
+                elif task.stderr:
+                    sys.stderr.buffer.write(task.stderr)
+                hashes = json.loads(task.stdout)
                 if engine == 'quickjs':
                     reference = hashes
                 if engine == 'jsc':

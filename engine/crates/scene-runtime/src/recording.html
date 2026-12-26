@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dormer recording</title>
+<style>
+:root{color-scheme:light dark;--paper:#fff;--stage:#f4f4f2;--line:#dddeda;--ink:#191a18;--quiet:#626461;--active:#bb263a;--mark:#fceff1;--fill:#e7e8e6;--shape:#b6b8b5}
+@media(prefers-color-scheme:dark){:root{--paper:#181919;--stage:#101111;--line:#343635;--ink:#f2f3f1;--quiet:#a6a8a5;--active:#ff8593;--mark:#351e22;--fill:#2b2d2c;--shape:#606360}}
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:gray transparent}
+body{margin:0;background:var(--paper);color:var(--ink);font:13px/1.4 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+body,main,section,aside{display:grid;min-width:0;min-height:0}
+body{height:100dvh;grid-template-rows:auto 1fr}
+header,footer,.status,h2{display:flex;align-items:center;gap:10px}
+header{border-bottom:1px solid var(--line);padding:0 20px;height:52px}
+h1,h2{font-size:14px;margin:0;font-weight:600;text-wrap:balance}
+header strong{font-size:17px;letter-spacing:-.6px}
+header i{width:7px;height:7px;background:var(--active);border-radius:50%}
+header span,h2 span,.status,time{font-size:12px;color:var(--quiet)}
+header span,h2 span,.status span{margin-left:auto}
+main{grid-template-columns:minmax(0,1fr) 250px}
+section{grid-template-rows:auto 1fr auto}
+aside{border-left:1px solid var(--line);grid-template-rows:auto minmax(0,1fr)}
+h2{padding:14px 16px;font-size:13px;border-bottom:1px solid var(--line)}
+h2 span{font-weight:400}
+.status,figure{background:var(--stage)}
+.status{padding:14px 20px}
+figure{margin:0;padding:8px 24px 24px;min-height:0;display:grid;place-items:center}
+svg{display:block;width:100%;height:100%;min-height:0;overflow:visible}
+rect{stroke-width:1px;vector-effect:non-scaling-stroke;fill:none;stroke:var(--line)}
+.page{fill:var(--paper)}
+.control{stroke:var(--shape);fill:var(--fill)}
+.changed{stroke:var(--active);fill:var(--mark)}
+text{fill:var(--quiet);font-family:system-ui}
+footer{padding:14px 18px;border-top:1px solid var(--line)}
+button{font:inherit;color:inherit;cursor:pointer;border:1px solid var(--line);background:var(--paper);height:32px;border-radius:6px;padding:0 10px}
+button:disabled,input:disabled{opacity:.42;cursor:default}
+button:focus-visible,input:focus-visible{outline:2px solid var(--active);outline-offset:-2px}
+@media(hover:hover) and (pointer:fine){button:enabled:hover{background:var(--stage)}}
+#play{min-width:66px}
+input{flex:1;min-width:40px;margin:0 6px;accent-color:var(--active);cursor:ew-resize}
+output{font:12px ui-monospace,monospace;min-width:78px;text-align:end}
+ol{overflow-y:auto;margin:0;list-style:none;padding:5px}
+li button{width:100%;display:grid;grid-template-columns:34px 1fr auto;align-items:center;text-align:left;border:0;height:34px}
+li span{font:12px ui-monospace,monospace;color:var(--quiet)}
+li button.alert span,#step.alert{color:var(--active);font-weight:600}
+li button[aria-current=step]{background:var(--mark);color:var(--active);font-weight:600}
+@media(max-width:680px){
+  main{grid-template-columns:100%;grid-template-rows: minmax(230px, 1fr) minmax(110px,32%)}
+  aside{border:0;border-top:1px solid var(--line)}
+  header,.status,footer,h2{padding:10px 12px}
+  footer{gap:6px;flex-wrap:wrap}
+  input{order:-1;flex:1 0 100%;margin:0;height:28px}
+  output{margin-left:auto}
+  figure{padding:4px 12px 12px}
+}
+@media(pointer:coarse){button,li button,input{min-height:44px}}
+</style>
+</head>
+<body>
+<header><strong>Dormer</strong><i></i><h1>Recording</h1><span>Geometry only</span></header>
+<main>
+<section aria-label="Playback">
+<div class="status"><b id="step"></b><span id="viewport"></span></div>
+<figure><svg role="img" aria-label="Recorded page layout"></svg></figure>
+<footer>
+<button id="prev">Back</button><button id="play">Play</button><button id="next">Next</button>
+<input type="range" aria-label="Step" min="0" value="0">
+<output></output>
+</footer>
+</section>
+<aside><h2>Timeline <span id="total"></span></h2><ol aria-label="Steps"></ol></aside>
+</main>
+<script id="session" type="application/json">__DORMER_RECORDING__</script>
+<script>
+const get = id => document.getElementById(id);
+const frames = JSON.parse(get('session').textContent), last = frames.length - 1;
+const slider = document.querySelector('input'), list = document.querySelector('ol');
+const svg = document.querySelector('svg'), state = new Map();
+let index = -1, timer;
+const ms = n => Number(n.toFixed(2)) + ' ms';
+const title = s => s.kind==='css' ? 'Apply CSS' : s.kind[0].toUpperCase() + s.kind.slice(1).replace('_',' ');
+const buttons = frames.map((s,i)=>{
+  const item = document.createElement('li'), button = document.createElement('button');
+  const number = document.createElement('span'), time = document.createElement('time');
+  number.textContent = String(i).padStart(2,'0');
+  time.textContent = ms(s.time);
+  button.append(number, title(s), time);
+  if(s.offscreen) {
+    button.classList.add('alert');
+    button.title=s.offscreen+(s.offscreen===1?' control':' controls')+' outside the viewport width';
+    button.setAttribute('aria-label','Step '+i+', '+title(s)+', '+button.title+', '+ms(s.time));
+    number.textContent+=' !';
+  }
+  button.tabIndex = -1;
+  button.onclick = ()=>go(i);
+  item.append(button);
+  list.append(item);
+  return button;
+});
+function draw(tag,attrs,label) {
+  const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for(const [key,value] of Object.entries(attrs)) el.setAttribute(key,value);
+  if(label) el.textContent=label;
+  svg.append(el);
+}
+function show(i) {
+  i=Math.max(0,Math.min(last,i));
+  if(index>=0) {
+    buttons[index].removeAttribute('aria-current');
+    buttons[index].tabIndex=-1;
+  }
+  if(i<index){state.clear();index=-1;}
+  while(index<i){
+    const update=frames[++index];
+    for(const id of update.gone) state.delete(id);
+    for(const row of update.set) state.set(row[0],row);
+  }
+  const step=frames[index], changed=new Set(step.set.map(row=>row[0]));
+  const [w,h]=step.size;
+  svg.replaceChildren();
+  svg.setAttribute('viewBox','0 0 '+w+' '+h);
+  svg.setAttribute('aria-label',title(step)+', '+state.size+' elements, '+changed.size+' updated');
+  draw('rect',{x:0,y:0,width:w,height:h,class:'page'});
+  const scale=Math.min(svg.clientWidth/w,svg.clientHeight/h) || 1;
+  const fontSize=12/scale;
+  if (!state.size) draw('text',{x:w/2,y:h/2,'text-anchor':'middle','font-size':fontSize},'No visible elements');
+  for(const [id,x,y,width,height,role,active] of state.values()){
+    const highlight=id===step.target || (i>0 && changed.has(id));
+    draw('rect',{x,y,width,height,rx:Math.min(4,height/4),class:highlight?'changed':active?'control':''});
+    if(role && width*scale>role.length*7+18 && height*scale>=17)
+      draw('text',{x:x+7/scale,y:y+height/2+4/scale,'font-size':fontSize},role);
+  }
+  get('step').classList.toggle('alert',!!step.offscreen);
+  get('step').textContent='Step '+i+' / '+last+' · '+(step.offscreen?step.offscreen+' offscreen':title(step));
+  get('viewport').textContent=w+' × '+h;
+  document.querySelector('output').textContent=ms(step.time);
+  slider.value=i;
+  slider.setAttribute('aria-valuetext',buttons[i].getAttribute('aria-label')||'Step '+i+', '+title(step)+', '+ms(step.time));
+  buttons[i].setAttribute('aria-current','step');
+  buttons[i].scrollIntoView({block:'nearest'});
+  buttons[i].tabIndex=0;
+  get('prev').disabled=!i;
+  get('next').disabled=i===last;
+}
+function go(i) {
+  clearTimeout(timer);
+  timer=undefined;
+  get('play').textContent='Play';
+  show(i);
+}
+function play(){
+  if(index===last) return go(last);
+  get('play').textContent='Pause';
+  const elapsed=frames[index+1].time-frames[index].time;
+  timer=setTimeout(()=>{show(index+1);play()},Math.min(1500,Math.max(16,elapsed || 320)));
+}
+get('prev').onclick=()=>go(index-1);
+get('next').onclick=()=>go(index+1);
+get('play').onclick=()=>{if(timer) return go(index);if(index===last)show(0);play()};
+get('total').textContent=frames.length+(last?' events':' event');
+get('play').disabled=slider.disabled=!last;
+slider.max=last;
+slider.oninput=()=>go(Number(slider.value));
+addEventListener('keydown',e=>{
+  if(e.target===slider||e.altKey||e.ctrlKey||e.metaKey)return;
+  const inside=list.contains(e.target);
+  const target={ArrowLeft:index-1,ArrowRight:index+1,ArrowUp:inside?index-1:null,ArrowDown:inside?index+1:null,Home:0,End:last}[e.key];
+  if(typeof target==='number'){
+    e.preventDefault();
+    go(target);
+    if(inside) buttons[index].focus({preventScroll:true});
+  }
+});
+show(0);
+new ResizeObserver(()=>show(index)).observe(svg);
+</script>
+</body>
+</html>

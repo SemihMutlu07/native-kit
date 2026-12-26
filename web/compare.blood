@@ -1,0 +1,91 @@
+namespace web
+
+/// Measure both builds in separate, temporary data stores at the same widths.
+/// The first pass returns geometry and computed styles only to the host.
+fn compare_script() -> str {
+    r#"
+    async function compareBuilds() {
+        const fields = ['display','color','backgroundColor','opacity','fontFamily','fontWeight',
+            'fontSize','lineHeight','letterSpacing','textAlign','padding','margin','gap',
+            'borderWidth','borderColor','borderRadius','alignItems','justifyContent'];
+        const styles = [], interned = new Map();
+        const snapshots = [];
+        const widths = options.deep ? [320,390,568,768,800,1024,1280,1440] : [390,768,1280];
+        const base = options.reference;
+        function snapshot(doc) {
+            const nodes = [];
+            for (const el of doc.querySelectorAll('body,body *')) {
+                const box = el.getBoundingClientRect(), style = doc.defaultView.getComputedStyle(el);
+                if (!box.width || !box.height || style.visibility!=='visible' ||
+                    (el.checkVisibility && !el.checkVisibility({opacityProperty:true}))) continue;
+                if (nodes.length === 500) {
+                    incomplete('Comparison limited to 500 elements per page and width');
+                    break;
+                }
+                const values = fields.map(key=>style[key]);
+                const fingerprint = JSON.stringify(values);
+                if (!interned.has(fingerprint)) interned.set(fingerprint, styles.push(values)-1);
+                nodes.push([selector(el), [[box.x,box.y,box.width,box.height], interned.get(fingerprint)]]);
+            }
+            return nodes;
+        }
+        function compare(state, oldRows, nextRows) {
+            const before = new Map(oldRows);
+            for (const [key, [box,style]] of nextRows) {
+                const prior = before.get(key);
+                if (!prior) {
+                    record(state,'element_added',key,'Element appeared');
+                    continue;
+                }
+                before.delete(key);
+                const [previous,index] = prior;
+                const moved = ['x','y','width','height'].filter((_,i)=>Math.abs(previous[i]-box[i])>tolerance);
+                if (moved.length)
+                    record({...state,before:previous,after:box,properties:moved},'geometry',key,'Changed '+moved.join(', '));
+                const changes = fields.flatMap((key,i)=>base.styles[index][i]===styles[style][i] ? [] :
+                    [[key,[base.styles[index][i],styles[style][i]]]]);
+                if (changes.length) {
+                    const properties = changes.map(pair=>pair[0]);
+                    record({...state,properties,values:Object.fromEntries(changes)},'style',key,'Changed '+properties.join(', '));
+                }
+            }
+            for (const key of before.keys()) record(state,'element_removed',key,'Element disappeared');
+        }
+        const initial = (page,width)=>({page,width,steps:[],variant:'original'});
+        if (base && !(base.single && options.single))
+            for (const page of base.pages) if (!options.pages.includes(page))
+                record(initial(page,widths[0]),'page_removed','html','Page removed');
+        for (const page of options.pages) {
+            const source = base?.single && options.single ? base.pages[0] : page;
+            if (base && !base.pages.includes(source)) {
+                record(initial(page,widths[0]),'page_added','html','Page added');
+                report.pages++;
+                continue;
+            }
+            for (const width of widths) {
+                const frame = await visit(page, width, []);
+                if (!frame) continue;
+                const state=initial(page,width), start=report.issues.length;
+                diagnostics(frame.contentDocument,state);
+                const nodes=snapshot(frame.contentDocument);
+                if (!base) snapshots.push({page,width,nodes});
+                else {
+                    const old=base.snapshots.find(item=>item.page===source && item.width===width);
+                    if (old) compare(state,old.nodes,nodes);
+                    else incomplete('Missing baseline at '+width+'px for '+source);
+                    await capture(start,width);
+                }
+                frame.remove();
+                report.layouts++;
+            }
+            report.pages++;
+        }
+        if (!base) {
+            if (report.incomplete.length || report.issues.length) throw Error('Baseline failed to load cleanly. Run dormer check on it first.');
+            return {pages:options.pages,single:options.single,styles,snapshots};
+        }
+        report.comparison=true;
+        return finish();
+    }
+    "#
+}

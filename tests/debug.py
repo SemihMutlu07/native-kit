@@ -1,0 +1,144 @@
+"""Exercise the public debugger and Scene timeline on a fresh local document."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+CLI = Path(os.getenv('DORMER_CLI', 'build/dormer')).resolve()
+HTML = """<!doctype html><button id="go">Wait</button><input id="password" type="password">
+<script>document.getElementById('go').onclick = () =>
+    setTimeout(() => document.getElementById('go').textContent = 'Ready', 50)</script>"""
+
+
+def session(commands, env=None):
+    data = ''.join(json.dumps(dict(name=n, arguments=a)) + '\n' for n, a in commands)
+    replies = subprocess.check_output([CLI, 'session'], input=data, text=True, env=env, timeout=30)
+    values = list(map(json.loads, replies.splitlines()))
+    assert len(values) == len(commands), values
+    return values
+
+
+def debug(site):
+    script = """click #go
+step 50
+timeline
+show
+back
+show
+fork earlier
+step 49
+show
+use default
+forward
+show
+exit
+"""
+    result = subprocess.run([CLI, 'debug', './index.html'], input=script, text=True,
+                            cwd=site, capture_output=True, timeout=10)
+    assert result.returncode == 0, result
+    lines = result.stdout.splitlines()
+    assert [line for line in lines if line in ('Wait', 'Ready')] == ['Ready','Wait','Wait','Ready'], lines
+    assert any('click' in line and '#go' in line for line in lines), lines
+    assert any('earlier' in line for line in lines), lines
+    repeated = 'resize 390 844\n' + 'fork probe\nclose probe\n' * 35 + 'timeline\nexit\n'
+    reopened = subprocess.run([CLI,'debug'], input=repeated, text=True, capture_output=True, timeout=15)
+    assert reopened.returncode == 0 and 'resize' in reopened.stdout and reopened.stdout.count('"closed":"probe"')==35, reopened
+    random = subprocess.run([CLI, 'debug'], input="eval crypto.getRandomValues(new Uint8Array(1)).length\ntimeline\nback\n",
+                            text=True, capture_output=True, timeout=5)
+    assert random.returncode == 1 and 'randomness' in random.stderr and '> 0' not in random.stdout, random
+    for error in ['use missing', 'fork default', 'seek 999', 'back', 'step -2', 'frames 3.5', 'type #field',
+                  'close default', 'resize 0 90', 'scroll x', 'scroll -9223372036854775809']:
+        failed = subprocess.run([CLI, 'debug'], input=error+'\neval 12345\n', text=True,
+                                capture_output=True, timeout=5)
+        assert failed.returncode == 1 and failed.stderr and '12345' not in failed.stdout, failed
+
+
+def experiments(site):
+    (site/'trial.html').write_text('<style>button{width:1800px;height:36px}</style><button id="go">Go</button>')
+    commands = ['compare ["#go{display:none}","#go{width:100px}"]',
+                'try narrow #go{width:100px}', 'query #go', 'use default', 'query #go']
+    result = subprocess.run([CLI,'debug',site/'trial.html'],input='\n'.join(commands)+'\n',
+                            text=True,capture_output=True,timeout=15)
+    assert result.returncode == 0, result
+    data = [json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
+    assert data[0]['results'][0]['lostControls'] == 1 and data[0]['bestIndex'] == 1, data
+    assert [v['nodes'][0]['box']['w'] for v in data[1:]] == [100,1800], data
+
+
+def reproduce(site):
+    folder = site/'catalog'
+    folder.mkdir()
+    (folder/'index.html').write_text("""<button hidden>First</button><input id=q value=old>
+        <button onclick="this.textContent=document.getElementById('q').value">Find</button>""")
+    selector = 'html > body:nth-of-type(1) > button:nth-of-type(2)'
+    steps = [dict(action='type',selector='#q',text='Dormer test'), dict(action='click',selector=selector)]
+    issue = dict(page='catalog/index.html',variant='original',width=864,startWidth=390,height=844,steps=steps)
+    saved = site/'report.json'
+    saved.write_text(json.dumps(dict(version=1,issues=[dict(issue,steps=[]), issue])))
+    cmd = [CLI,'debug',site,'--replay',saved]
+    result = subprocess.run([*cmd,'--issue','2'],input=f"timeline\nquery {selector}\nback\nquery {selector}\n",
+                            text=True,capture_output=True,timeout=8)
+    assert result.returncode==0 and 'click' in result.stdout, result
+    states = [json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
+    assert [s['viewport']['width'] for s in states]==[864,390]
+    assert all(s['nodes'][0]['name']=='Dormer test' for s in states)
+    for changes in [dict(steps=[dict(action='eval',selector='1')]),dict(steps=steps*2),
+                    dict(width=0),dict(variant='long-text'),dict(page='../index.html'),dict(page='/index.html'),
+                    dict(steps=[dict(action='press',key='Enter',selector='#q')])]:
+        saved.write_text(json.dumps(dict(version=1,issues=[{**issue,**changes}])))
+        failure = subprocess.run(cmd,input='eval 12345\n',text=True,capture_output=True,timeout=5)
+        assert failure.returncode==2 and failure.stderr and not failure.stdout, failure
+    for invalid in ['{}', '[]', '{', json.dumps(dict(version=1,issues=[issue])) + ' trailing']:
+        saved.write_text(invalid)
+        failure=subprocess.run(cmd,input='exit\n',text=True,capture_output=True,timeout=5)
+        assert failure.returncode==2 and failure.stderr and not failure.stdout, failure
+
+
+def time_travel(site, env):
+    args = dict(url='kit://app/index.html', root=str(site), clock='manual', backend='scene')
+    outputs = session([
+        ('preview_open',args),
+        ('preview_act',dict(locator='#password',action='type',text='never-in-timeline')),
+        ('preview_act',dict(locator='#go',action='click')),
+        ('clock_step',dict(mode='manual',deltaMs=50)),
+        ('scene_timeline',{}),
+        ('scene_seek',dict(step=2)),
+        ('scene_query',dict(selector='#go')),
+        ('tab_fork',dict(newTabId='branch', step=0)),
+        ('preview_evaluate',dict(tabId='branch',expression="document.getElementById('password').value")),
+        ('scene_seek',dict(step=3)),
+        ('scene_query',dict(selector='#go')),
+        ('scene_seek',dict(step=4)),
+        ('scene_timeline',dict(limit=0)),
+        ('preview_close',{}),
+        ('preview_close',dict(tabId='branch')),
+        ('preview_open',args),
+        ('scene_experiment',dict(variants=[f'#go{{width:{n}px}}' for n in range(100,120)])),
+        ('scene_timeline',{}),
+        ('scene_motion',dict(selector='#go',frameCount=4,fps=20)),
+        ('preview_close',{}),
+    ], env)
+    log=outputs[4]
+    assert log['step']==log['lastStep']==3 and 'never-in-timeline' not in json.dumps(log)
+    assert outputs[6]['nodes'][0]['name']=='Wait' and outputs[8]['value']==''
+    assert outputs[10]['nodes'][0]['name']=='Ready'
+    assert outputs[11]['code']==outputs[12]['code']=='invalid_arguments'
+    assert outputs[13]['closed']=='default' and outputs[14]['closed']=='branch'
+    assert [r['index'] for r in outputs[16]['results']] == list(range(20)), outputs[16]
+    assert outputs[17]['lastStep']==0 and outputs[19]['closed']=='default'
+    assert [s['clockMs'] for s in outputs[18]['samples']]==[0,50,100,150], outputs[18]
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory(prefix='dormer debug ') as folder:
+        site=Path(folder).resolve()
+        (site/'index.html').write_text(HTML)
+        debug(site)
+        experiments(site)
+        reproduce(site)
+        time_travel(site, os.environ)
+        for engine in ['quickjs','jsc']:
+            time_travel(site, dict(os.environ,DORMER_SCENE_WORKER=str(CLI.with_name('dormer-worker')),
+                                    DORMER_SCENE_ROOT=str(site),DORMER_SCENE_JS=engine))
+    print('Command, timeline and isolated worker replay passed')

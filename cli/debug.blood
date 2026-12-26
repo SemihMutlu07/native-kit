@@ -1,0 +1,243 @@
+namespace cli
+
+fn debug_help() -> str {
+    r#"Usage: dormer debug [FILE | FOLDER] [--network ROUTES.json] [--replay REPORT.json] [--issue N]
+
+Open trusted local HTML in Scene with a manual clock. Omit FILE for a blank page.
+Replay the first finding from a check, or choose a finding starting at 1.
+
+  click CSS      hover CSS         type CSS TEXT
+  eval JS        step MS           frames N
+  show           query CSS         audit         shot PNG     changes
+  timeline [N]   back              forward       seek N       end
+  fork NAME      use NAME          close NAME    save FILE.html
+  resize W H     scroll PX         trace         motion FRAMES CSS
+  compare ["CSS", "CSS"]           try NAME CSS
+  help           exit
+
+Step 0 is the loaded page. Fork a past step to edit it without losing later steps.
+Use dormer session for JSON lines or MCP for agent tools."#
+}
+
+fn absolute(path: str) -> str needs { std.sys.Fs } {
+    if path.starts_with("/") { return std.path.normalize(path) }
+    let cwd = std.path.resolve(".") ?? ""
+    if cwd.is_empty() { return "" }
+    std.path.normalize(std.path.join(cwd, path))
+}
+
+fn local_text(path: str, limit: u64) -> str needs { std.sys.Fs } {
+    let meta = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => { return "" } }
+    if !(meta.kind is .File) || meta.len > limit { return "" }
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+fn network_file(path: str) -> str needs { std.sys.Fs } {
+    let source = local_text(path, 262144)
+    let data = std.json.Cursor.new(source)
+    if !((data.kind() ?? .Null) is .Array) || !(try data.skip_value()).is_ok() || !data.at_end() { return "" }
+    ",\"network\":$source"
+}
+
+fn debug_open(path: str, network: str, page: str) -> str needs { kit.Native, std.sys.Fs } {
+    if path.is_empty() { return kit.call("preview_open", "{\"url\":\"about:blank\",\"backend\":\"scene\",\"clock\":\"manual\"$network}") }
+    let full = absolute(path)
+    let stat = std.sys.Fs.stat(full) catch { std.sys.IoError { .. } => { return kit.error("Cannot open the local page") } }
+    let root = if stat.kind is .Dir { full.clone() } else { std.path.parent(full) ?? "" }
+    let name = if stat.kind is .Dir {
+        if page.is_empty() { "index.html" } else { page.clone() }
+    } else { std.path.file_name(full) ?? "" }
+    if !page.is_empty() && name != page { return kit.error("The report names a different page") }
+    if name.contains("?") || name.contains("#") || name.is_empty() { return kit.error("Invalid Scene filename") }
+    let url = "kit://app/$name"
+    kit.call("preview_open", "{\"url\":${std.json.encode(url)},\"root\":${std.json.encode(root)},\"backend\":\"scene\",\"clock\":\"manual\"$network}")
+}
+
+fn debug_command(tab: str, command: str, arg: str) -> str needs { kit.Native, std.sys.Fs } {
+    let start = "\"tabId\":${std.json.encode(tab)}"
+    let text = std.json.encode(arg)
+    match command {
+        "click" | "hover" => kit.call("preview_act", "{$start,\"action\":\"$command\",\"locator\":$text}"),
+        "type" => {
+            let pair = arg.split_once(" ") catch { std.NotFound => { return kit.error("Use type SELECTOR TEXT") } }
+            kit.call("preview_act", "{$start,\"action\":\"type\",\"locator\":${std.json.encode(pair.before)},\"text\":${std.json.encode(pair.after)}}")
+        },
+        "resize" => {
+            let pair = arg.split_once(" ") catch { std.NotFound => { return kit.error("Use resize WIDTH HEIGHT") } }
+            let width = pair.before.parse_u64() ?? 0
+            let height = pair.after.trim().parse_u64() ?? 0
+            kit.call("preview_resize", "{$start,\"width\":$width,\"height\":$height}")
+        },
+        "scroll" => {
+            let pixels = arg.parse_i64() catch { std.Malformed => { return kit.error("Use scroll PIXELS") }, std.Overflow => { return kit.error("Number too large") } }
+            kit.call("preview_act", "{$start,\"action\":\"scroll\",\"deltaY\":$pixels}")
+        },
+        "close" => {
+            if arg.is_empty() || arg == "default" { return kit.error("Close a named fork or use exit") }
+            kit.call("preview_close", "{\"tabId\":$text}")
+        },
+        "trace" => kit.call("preview_trace", "{$start}"),
+        "eval" => kit.call("preview_evaluate", "{$start,\"expression\":$text}"),
+        "step" | "frames" | "seek" | "timeline" => {
+            let n = if command == "timeline" && arg.is_empty() { 0u64 } else {
+                arg.parse_u64() catch { std.Malformed => { return kit.error("Expected a nonnegative integer") }, std.Overflow => { return kit.error("Number too large") } }
+            }
+            if command == "timeline" { return kit.call("scene_timeline", "{$start,\"offset\":$n}") }
+            if command == "seek" { return kit.call("scene_seek", "{$start,\"step\":$n}") }
+            let key = if command == "frames" { "frames" } else { "deltaMs" }
+            kit.call("clock_step", "{$start,\"mode\":\"manual\",\"$key\":$n}")
+        },
+        "back" | "forward" | "end" => {
+            let status = std.json.Cursor.new(kit.call("preview_status", "{$start}"))
+            if (status.opt_str("unavailableReason") ?? .None) is .Some(reason) { return kit.error(reason) }
+            let step = status.u64_or("step", 0) ?? 0
+            let last = status.u64_or("lastStep", 0) ?? 0
+            if command == "back" && step == 0 { return kit.error("Already at the beginning") }
+            if command == "forward" && step >= last { return kit.error("Already at the end") }
+            let n = if command == "back" { step - 1 } else if command == "forward" { step + 1 } else { last }
+            kit.call("scene_seek", "{$start,\"step\":$n}")
+        },
+        "motion" => {
+            let pair = arg.split_once(" ") catch { std.NotFound => { return kit.error("Use motion FRAMES SELECTOR") } }
+            let count = pair.before.parse_u64() ?? 0
+            kit.call("scene_motion", "{$start,\"selector\":${std.json.encode(pair.after)},\"frameCount\":$count}")
+        },
+        "compare" => {
+            let input = std.json.Cursor.new(arg)
+            if !(try input.skip_value()).is_ok() || !input.at_end() { return kit.error("Expected a JSON array of CSS rules") }
+            kit.call("scene_experiment", "{$start,\"variants\":$arg}")
+        },
+        "try" => {
+            let pair = arg.split_once(" ") catch { std.NotFound => { return kit.error("Use try NAME CSS") } }
+            kit.call("tab_fork", "{$start,\"newTabId\":${std.json.encode(pair.before)},\"css\":${std.json.encode(pair.after)}}")
+        },
+        "fork" => kit.call("tab_fork", "{$start,\"newTabId\":$text}"),
+        "use" => kit.call("preview_status", "{\"tabId\":$text}"),
+        "show" => kit.call("preview_snapshot", "{$start}"),
+        "changes" => {
+            let since = if arg.is_empty() { "" } else { ",\"sinceSceneId\":$text" }
+            kit.call("scene_query", "{$start,\"compact\":true$since}")
+        },
+        "query" => kit.call("scene_query", "{$start,\"selector\":$text}"),
+        "save" => kit.call("scene_export", "{$start,\"output\":${std.json.encode(absolute(arg))}}"),
+        "shot" => kit.call("scene_render", "{$start,\"output\":${std.json.encode(absolute(arg))}}"),
+        "audit" => kit.call("scene_audit", "{$start}"),
+        _ => kit.error("Unknown command. Type help for commands."),
+    }
+}
+
+fn debug_text(command: str, data: std.json.Cursor) -> str fails { std.json.Bad } {
+    if command == "show" { return data.field("visibleText")?.as_str()?.trim() }
+    if command == "timeline" {
+        let lines: Vec<str> = []
+        let entries = data.field("entries")?
+        let cursor = data.u64_or("step", 0) ?? 0
+        let unavailable = data.opt_str("unavailableReason")?
+        while entries.next_elem()? is .Some(entry) {
+            let n = entry.field("step")?.as_u64()?
+            let kind = entry.field("kind")?.as_str()?
+            let target = entry.str_or("target", "")?
+            let time = entry.field("clockMs")?.as_f64()?
+            let mark = if unavailable.is_none() && n == cursor { ">" } else { " " }
+            lines.push("$mark $n  ${time}ms  $kind $target")
+        }
+        if data.bool_or("hasMore", false)? { lines.push("Use timeline N to see later steps.") }
+        if unavailable is .Some(reason) { lines.push(reason.clone()) }
+        return std.text.join(lines, "\n")
+    }
+    if data.get_field("lastStep")?.is_some() {
+        let tab = data.field("tabId")?.as_str()?
+        if data.opt_str("unavailableReason")? is .Some(reason) { return "$tab  $reason" }
+        let n = data.field("step")?.as_u64()?
+        let last = data.field("lastStep")?.as_u64()?
+        let time = data.field("clockMs")?.as_f64()?
+        return "$tab  step $n/$last  ${time}ms"
+    }
+    std.text.from_utf8_slice(data.raw()?) ?? ""
+}
+
+fn debug_page(args: Vec<str>) -> u8 needs { kit.Native, std.sys.Fs, std.sys.Stdio } {
+    if args.contains("--help") || args.contains("-h") { return if print_line(debug_help()) { 0 } else { 1 } }
+    let network = ""
+    let path = ""
+    let report = ""
+    let issue: u64 = 0
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--network" && network.is_empty() && i < args.len() {
+            network = network_file(args[i])
+            if network.is_empty() { std.sys.Stdio.eprintln("Expected a fixture array up to 256 KiB"); return 2 }
+            i += 1
+        } else if arg == "--replay" && report.is_empty() && i < args.len() && !args[i].is_empty() {
+            report = args[i].clone()
+            i += 1
+        } else if arg == "--issue" && issue == 0 && i < args.len() {
+            issue = args[i].parse_u64() ?? 0
+            if issue < 1 || issue > 64 { std.sys.Stdio.eprintln("Choose an issue from 1 to 64"); return 2 }
+            i += 1
+        } else if !arg.is_empty() && !arg.starts_with("-") && path.is_empty() {
+            path = arg.clone()
+        } else {
+            std.sys.Stdio.eprintln(debug_help())
+            return 2
+        }
+    }
+    let first = if !report.is_empty() {
+        let index = if issue == 0 { 0 } else { issue-1 }
+        debug_replay(path, network, local_text(report, 1048576), index) ?? kit.error("Expected a check report containing this issue")
+    } else if issue > 0 { kit.error("Use --issue with --replay") }
+    else { debug_open(path, network, "") }
+    let ready = std.json.Cursor.new(first)
+    if (ready.get_field("error") ?? .None).is_some() {
+        std.sys.Stdio.eprintln(ready.str_or("error", "Failed to open") ?? "Failed to open")
+        return 2
+    }
+    let lines = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: 1048576 })
+    let tab = "default"
+    let previous = ""
+    let interactive = std.sys.Stdio.is_tty(0)
+    if !print_line(debug_text("open", ready) ?? first) { return 1 }
+    if interactive && !print_line("Type help for commands or exit to quit.") { return 1 }
+    loop {
+        if interactive { std.sys.Stdio.write_out("$tab > ") catch { std.sys.IoError { .. } => { return 1 } } }
+        let next = lines.next_line() catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Could not read input"); return 2 },
+            std.Malformed => { std.sys.Stdio.eprintln("Expected a UTF-8 command"); return 2 },
+            std.io.TooLong { .. } => { std.sys.Stdio.eprintln("Command exceeds 1 MiB"); return 2 },
+        }
+        let .Some(line) = next else { break }
+        let input = line.trim()
+        if input.is_empty() { continue }
+        if input == "exit" || input == "quit" { break }
+        if input == "help" { if !print_line(debug_help()) { return 1 }; continue }
+        let pair = input.split_once(" ") ?? std.text.Pair { before: input.clone(), after: "" }
+        let result = debug_command(tab, pair.before, if pair.before == "changes" { previous.clone() } else { pair.after.clone() })
+        let data = std.json.Cursor.new(result)
+        if (data.get_field("error") ?? .None).is_some() {
+            std.sys.Stdio.eprintln(data.str_or("error", "Command failed") ?? "Command failed")
+            if pair.before == "changes" { previous = "" }
+            if !interactive { return 1 }
+            continue
+        }
+        if pair.before == "fork" || pair.before == "try" || pair.before == "use" {
+            tab = data.str_or("tabId", tab) ?? tab.clone()
+            previous = ""
+        }
+        if pair.before == "close" && pair.after == tab {
+            tab = "default"
+            previous = ""
+        }
+        if pair.before == "changes" {
+            previous = if data.bool_or("truncated", true) ?? true { "" } else { data.str_or("sceneId", "") ?? "" }
+        }
+        let show_status = match pair.before {
+            "click" | "type" | "hover" | "frames" | "step" | "scroll" => true,
+            _ => false,
+        }
+        let output = if show_status { debug_command(tab, "use", tab) } else { result }
+        if !print_line(debug_text(pair.before, std.json.Cursor.new(output)) ?? output) { return 1 }
+    }
+    0
+}

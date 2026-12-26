@@ -74,7 +74,7 @@ fn main() -> io::Result<()> {
         };
         if matches!(
             name.as_str(),
-            "preview_open" | "preview_status" | "tab_fork"
+            "preview_open" | "preview_status" | "tab_fork" | "scene_seek"
         ) && result["backend"] == "scene"
         {
             result["jsEngine"] = json!(js);

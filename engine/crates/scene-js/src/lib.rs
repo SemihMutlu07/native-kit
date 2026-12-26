@@ -111,7 +111,7 @@ pub struct QuickJsEngine {
 struct Budget {
     interrupt: Cell<Instant>,
     hard_stop: Cell<Instant>,
-    boot_cpu_stop: Cell<Option<Duration>>,
+    cpu_stop: Cell<Option<Duration>>,
 }
 
 #[cfg(feature = "quickjs")]
@@ -132,7 +132,7 @@ impl Budget {
     }
 
     // Consult the CPU clock only when the wall deadline expires. A background
-    // thread can be descheduled during startup, but the graph still has a hard stop.
+    // thread can be descheduled mid-turn, but the wall limit still applies.
     fn expired(&self) -> bool {
         let now = Instant::now();
         if now < self.interrupt.get() {
@@ -140,7 +140,7 @@ impl Budget {
         }
         if now < self.hard_stop.get() {
             if let Some(left) = self
-                .boot_cpu_stop
+                .cpu_stop
                 .get()
                 .and_then(|stop| stop.checked_sub(Self::thread_cpu()?))
             {
@@ -151,16 +151,26 @@ impl Budget {
         true
     }
 
-    fn start(&self, module: bool) {
-        self.boot_cpu_stop.set(None);
-        let stop = Instant::now()
-            + if module {
-                Duration::from_secs(2)
-            } else {
-                JS_BUDGET
-            };
-        self.hard_stop.set(stop);
-        self.interrupt.set(stop);
+    fn start(&self, duration: Duration) {
+        self.hard_stop.set(Instant::now() + Duration::from_secs(2));
+        self.interrupt
+            .set((Instant::now() + duration).min(self.hard_stop.get()));
+        self.cpu_stop
+            .set(Self::thread_cpu().map(|now| now + duration));
+    }
+
+    // A synchronous native callback can return after the last interrupt check.
+    fn check(&self, execution: Duration) -> Result<(), String> {
+        if Instant::now() >= self.hard_stop.get() {
+            return Err("QuickJS turn exceeded 2 seconds".into());
+        }
+        if self.expired() {
+            return Err(format!(
+                "QuickJS execution exceeded {} ms",
+                execution.as_millis()
+            ));
+        }
+        Ok(())
     }
 
     // Static and dynamic imports may load nested dependencies. Pause only the
@@ -169,10 +179,10 @@ impl Budget {
         let start = Instant::now();
         let stop = self.hard_stop.get();
         let deadline = self.interrupt.replace(stop);
-        let cpu = self.boot_cpu_stop.take();
+        let cpu = self.cpu_stop.take();
         let before = cpu.and_then(|_| Self::thread_cpu());
         let result = load();
-        self.boot_cpu_stop.set(cpu.map(|limit| {
+        self.cpu_stop.set(cpu.map(|limit| {
             let spent = before
                 .zip(Self::thread_cpu())
                 .map_or(Duration::ZERO, |(a, b)| b.saturating_sub(a));
@@ -189,16 +199,20 @@ const DOM_BOOTSTRAP: &str = concat!(include_str!("url.js"), "\n", include_str!("
 // URL parsing is a pure operation. Resource access goes through the host's
 // independent descriptor-based loader, including after resolving a URL here.
 #[cfg(feature = "quickjs")]
+pub fn resolve_url(input: &str, base: Option<&str>) -> Option<url::Url> {
+    use url::Url;
+    if input.len() > 8192 || base.is_some_and(|s| s.len() > 8192) {
+        return None;
+    }
+    let base = base.map(Url::parse).transpose().ok()?;
+    let url = Url::options().base_url(base.as_ref()).parse(input).ok()?;
+    (url.as_str().len() <= 8192).then_some(url)
+}
+
+#[cfg(feature = "quickjs")]
 fn parse_url(input: String, base: Option<String>) -> Option<String> {
-    use url::{Position, Url};
-    if input.len() > 8192 || base.as_ref().is_some_and(|s| s.len() > 8192) {
-        return None;
-    }
-    let base = base.as_deref().map(Url::parse).transpose().ok()?;
-    let url = Url::options().base_url(base.as_ref()).parse(&input).ok()?;
-    if url.as_str().len() > 8192 {
-        return None;
-    }
+    use url::Position;
+    let url = resolve_url(&input, base.as_deref())?;
     Some(
         json!({
             "href":url.as_str(), "origin":url.origin().ascii_serialization(),
@@ -428,7 +442,7 @@ impl QuickJsEngine {
         let budget = Rc::new(Budget {
             interrupt: Cell::new(Instant::now()),
             hard_stop: Cell::new(Instant::now()),
-            boot_cpu_stop: Cell::new(None),
+            cpu_stop: Cell::new(None),
         });
         let timer = budget.clone();
         rt.set_interrupt_handler(Some(Box::new(move || timer.expired())));
@@ -454,7 +468,7 @@ impl QuickJsEngine {
             && !self.started_modules
             && module.is_some_and(|url| url.starts_with("kit://app/"));
         let execution = if boot { MODULE_INIT_BUDGET } else { JS_BUDGET };
-        self.budget.start(module.is_some());
+        self.budget.start(execution);
         let result = self.ctx.with(|c| {
             let js_error = |error| describe_error(&c, error);
             c.eval::<(), _>("globalThis.__dormerBegin()")
@@ -463,20 +477,13 @@ impl QuickJsEngine {
             c.globals()
                 .set("__dormerClockMs", clock_ms)
                 .map_err(js_error)?;
+            self.budget.check(execution)?;
             let value: rquickjs::Value = if let Some(url) = module {
-                let entry = modules::declare(&c, url, script).map_err(js_error)?;
-                if Instant::now() >= self.budget.hard_stop.get() {
-                    return Err("Module compilation timed out".into());
-                }
-                // Compiling the trusted local dependency graph has its own budget.
-                self.budget
-                    .interrupt
-                    .set((Instant::now() + execution).min(self.budget.hard_stop.get()));
-                if boot {
-                    self.budget
-                        .boot_cpu_stop
-                        .set(Budget::thread_cpu().map(|time| time + execution));
-                }
+                let entry = self
+                    .budget
+                    .loading(|| modules::declare(&c, url, script))
+                    .map_err(js_error)?;
+                self.budget.check(execution)?;
                 entry.eval().map_err(js_error)?.1.into_value()
             } else {
                 // Classic scripts are not strict unless they say so. Modules always are.
@@ -506,9 +513,7 @@ impl QuickJsEngine {
             .map_err(js_error)?;
             parse_output(&json_str)
         });
-        if module.is_some() && Instant::now() >= self.budget.hard_stop.get() {
-            return Err("Module graph exceeded 2 seconds".into());
-        }
+        self.budget.check(execution)?;
         result.map_err(|error: String| {
             let heap = self.rt.memory_usage();
             if error.contains("out of memory")
@@ -517,11 +522,6 @@ impl QuickJsEngine {
                 format!(
                     "QuickJS out of memory ({} MiB heap limit)",
                     heap.malloc_limit / (1024 * 1024)
-                )
-            } else if self.budget.expired() {
-                format!(
-                    "QuickJS execution exceeded {} ms ({error})",
-                    execution.as_millis()
                 )
             } else if heap.malloc_size >= heap.malloc_limit * 9 / 10 {
                 format!(
@@ -604,7 +604,7 @@ impl JsEngine for QuickJsEngine {
         clock_ms: f64,
     ) -> Result<(), String> {
         let bytes = serde_json::to_vec(nodes).map_err(|e| e.to_string())?;
-        self.budget.start(false);
+        self.budget.start(JS_BUDGET);
         let result = self.ctx.with(|c| {
             let js_error = |error| describe_error(&c, error);
             let nodes = c
@@ -614,6 +614,7 @@ impl JsEngine for QuickJsEngine {
             let seed: rquickjs::Function = c.globals().get("__dormerSeed").map_err(js_error)?;
             seed.call((url, title, nodes, clock_ms)).map_err(js_error)
         });
+        self.budget.check(JS_BUDGET)?;
         result.map_err(|error| {
             let heap = self.rt.memory_usage();
             format!(
@@ -850,6 +851,85 @@ mod tests {
             0.0,
         )
         .unwrap();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn ordinary_turns_do_not_spend_script_cpu_on_blocked_time() {
+        let mut js = make_engine().unwrap();
+        js.bind_text(Box::new(|_| {
+            std::thread::sleep(JS_BUDGET + Duration::from_millis(25));
+            Some("ready".into())
+        }))
+        .unwrap();
+        let code = "__dormerText(0); for(let i=0; i<50000; i++) {}";
+        js.script(code, 0.0).unwrap();
+        js.module("kit://app/later.js", code, 0.0).unwrap();
+    }
+
+    #[test]
+    fn a_final_host_call_cannot_return_success_past_either_deadline() {
+        for expected in ["2 seconds", "100 ms"] {
+            let mut js = QuickJsEngine::new().unwrap();
+            let budget = Rc::clone(&js.budget);
+            js.bind_text(Box::new(move |_| {
+                // Force the boundary in the final callback, without a busy wait.
+                if expected == "2 seconds" {
+                    budget.hard_stop.set(Instant::now());
+                } else {
+                    budget.interrupt.set(Instant::now());
+                    budget.cpu_stop.set(Some(Duration::ZERO));
+                }
+                Some("late".into())
+            }))
+            .unwrap();
+            for result in [
+                js.script("__dormerText(0)", 0.0),
+                js.eval("__dormerText(0)", 0.0),
+                js.module("kit://app/test.js", "__dormerText(0)", 0.0),
+            ] {
+                let error = result.unwrap_err();
+                assert!(error.contains(expected), "{error}");
+            }
+            js.script("globalThis.__dormerSeed = () => { __dormerText(0) }", 0.0)
+                .unwrap();
+            let seed = js
+                .seed_document("about:blank", "", &json!([]), 0.0)
+                .unwrap_err();
+            assert!(seed.contains(expected), "{seed}");
+            assert_eq!(js.eval("6 * 7", 0.0).unwrap().value, 42);
+        }
+    }
+
+    #[test]
+    fn expired_setup_cannot_start_the_module_body() {
+        let mut js = QuickJsEngine::new().unwrap();
+        let budget = Rc::clone(&js.budget);
+        js.bind_text(Box::new(move |_| {
+            budget.interrupt.set(Instant::now());
+            budget.cpu_stop.set(Some(Duration::ZERO));
+            None
+        }))
+        .unwrap();
+        js.script(
+            "const start = __dormerBegin; globalThis.__dormerBegin = () => {
+            globalThis.__dormerBegin = start; __dormerText(0);
+        }",
+            0.0,
+        )
+        .unwrap();
+        let result = js.module("kit://app/test.js", "globalThis.ran = true", 0.0);
+        assert_eq!(js.eval("!!globalThis.ran", 0.0).unwrap().value, false);
+        assert!(result.unwrap_err().contains("100 ms"));
+    }
+
+    #[test]
+    fn turn_charges_module_setup_to_the_execution_budget() {
+        let mut js = make_engine().unwrap();
+        js.script("globalThis.__dormerBegin = () => { for (;;) {} }", 0.0)
+            .unwrap();
+        let error = js.module("kit://app/later.js", "", 0.0).unwrap_err();
+        assert!(error.contains("100 ms"), "{error}");
     }
 
     #[test]

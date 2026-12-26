@@ -1,0 +1,155 @@
+namespace cli
+
+fn check(args: Vec<str>) -> u8 needs { kit.Native, std.sys.Stdio, std.sys.Fs } {
+    let comparing = args[0] == "compare"
+    let baseline = ""
+    let path = ""
+    let json = args.contains("--json")
+    let deep = args.contains("--deep")
+    let minimize = args.contains("--minimize")
+    let replay = ""
+    let network = ""
+    let directory = ""
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--network" {
+            if comparing || !network.is_empty() || i >= args.len() { return show_check(kit.error("Use dormer check --network ROUTES.json"), json) }
+            network = network_file(args[i])
+            if network.is_empty() { return show_check(kit.error("Expected a fixture array up to 256 KiB"), json) }
+            i += 1
+            continue
+        }
+        if arg == "--replay" || arg == "--save" {
+            let save = arg == "--save"
+            if i >= args.len() || args[i].is_empty() || args[i].starts_with("-") ||
+               (save && !directory.is_empty()) || (!save && (!replay.is_empty() || deep)) {
+                return show_check(kit.error("Use --save NEW_FOLDER or --replay REPORT.json. Replay replaces --deep."), json)
+            }
+            if save { directory = args[i].clone() } else { replay = args[i].clone() }
+            i += 1
+            continue
+        }
+        if arg == "--json" || arg == "--deep" || arg == "--minimize" { continue }
+        if arg == "--help" || arg == "-h" {
+            if comparing {
+                return if print_line("Usage: dormer compare BEFORE AFTER [--deep] [--save DIR] [--json]\nCompare the layout and computed styles of two local files or built folders.") { 0 } else { 1 }
+            }
+            let help = r#"Usage: dormer check [PATH] [--deep | --replay REPORT.json] [--save DIR] [--json]
+
+Check a trusted local HTML file or build folder at widths from 320 to 1440px.
+With no path, look for index.html in dist, out, build or the current folder.
+
+  --network FILE   Use offline fetch responses from a JSON array
+  --deep           Try longer labels, more interactions and other screen heights
+  --minimize       Shorten failing paths and save verified static repros with --save
+  --save DIR       Write report.json and up to eight screenshots to a new folder
+  --replay FILE    Repeat failing cases from a saved JSON report
+  --json           Print one JSON object for an agent or script
+
+Exit codes: 0 passed, 1 found issues, 2 incomplete or invalid request"#
+            return if print_line(help) { 0 } else { 1 }
+        }
+        if comparing && baseline.is_empty() && !arg.is_empty() && !arg.starts_with("-") {
+            baseline = arg.clone()
+            continue
+        }
+        if !path.is_empty() || arg.is_empty() || arg.starts_with("-") {
+            return show_check(kit.error("Expected one path. Try dormer check --help"), json)
+        }
+        path = arg.clone()
+    }
+    let extra = if replay.is_empty() { "" } else { ",\"replay\":${std.json.encode(replay)}" }
+    let files = if directory.is_empty() { "" } else { ",\"directory\":${std.json.encode(directory)}" }
+    if comparing {
+        if path.is_empty() || !replay.is_empty() || minimize { return show_check(kit.error("Use dormer compare BEFORE AFTER [--deep] [--save DIR] [--json]"), json) }
+        return show_check(kit.call("preview_compare", "{\"baseline\":${std.json.encode(baseline)},\"path\":${std.json.encode(path)},\"deep\":$deep$files}"), json)
+    }
+    show_check(kit.call("preview_check", "{\"path\":${std.json.encode(path)},\"deep\":$deep,\"minimize\":$minimize$extra$files$network}"), json)
+}
+
+fn show_check(result: str, json: bool) -> u8 needs { std.sys.Stdio } {
+    let report = std.json.Cursor.new(result)
+    let status = report.str_or("status", "") ?? ""
+    if json {
+        if !print_line(result) { return 2 }
+    } else if status.is_empty() {
+        std.sys.Stdio.eprintln(report.str_or("error", "Check failed") ?? "Check failed")
+    } else {
+        if !print_line(check_summary(report) ?? "Could not read the check report") { return 2 }
+    }
+    match status {
+        "pass" => 0,
+        "fail" => 1,
+        _ => 2,
+    }
+}
+
+fn quantity(n: u64, noun: str) -> str {
+    if n == 1 { "1 $noun" } else { "$n ${noun}s" }
+}
+
+fn check_summary(report: std.json.Cursor) -> str fails { std.json.Bad } {
+    let lines: Vec<str> = []
+    let count: u64 = 0
+    let issues = report.field("issues")?
+    while issues.next_elem()? is .Some(issue) {
+        count += 1
+        let page = issue.field("page")?.as_str()?
+        let widths = issue.field("widths")?
+        let spans: Vec<str> = []
+        while widths.next_elem()? is .Some(span) {
+            let first = span.index(0)?.as_u64()?
+            let last = span.index(1)?.as_u64()?
+            spans.push(if first == last { "${first}px" } else { "$first-${last}px" })
+        }
+        let height = issue.field("height")?.as_u64()?
+        let widths_label = std.text.join(spans, ", ")
+        let ranges = "$widths_label x ${height}px"
+        let target = issue.field("selector")?.as_str()?
+        let detail = issue.field("detail")?.as_str()?
+        let stress = if issue.str_or("variant", "")? == "long-text" { " [long labels]" } else { "" }
+        let shot = issue.str_or("screenshot", "")?
+        let evidence = if shot.is_empty() { "" } else { "  [$shot]" }
+        lines.push("$page$stress  $ranges  $target  $detail$evidence")
+        let start = issue.u64_or("startWidth", 0)?
+        if start > 0 { lines.push("  start at ${start}px") }
+        let steps = issue.field("steps")?
+        while steps.next_elem()? is .Some(step) {
+            let action = step.field("action")?.as_str()?
+            let selector = step.field("selector")?.as_str()?
+            let key = step.str_or("key", "")?
+            let text = step.str_or("text", key)?
+            let index = step.u64_or("index", 0)?
+            let value = if action == "select" { "option $index" } else { text }
+            let suffix = if value.is_empty() { "" } else { " ($value)" }
+            lines.push("  $action $selector$suffix")
+        }
+        if start > 0 { lines.push("  resize to $ranges") }
+    }
+    let pages = report.field("pages")?.as_u64()?
+    let layouts = report.field("layouts")?.as_u64()?
+    let actions = report.field("actions")?.as_u64()?
+    let states = report.field("states")?.as_u64()?
+    if report.get_field("minimized")? is .Some(examples) {
+        let cases = examples
+        while cases.next_elem()? is .Some(example) {
+            let path = example.str_or("html", "actions only")?
+            let target = example.field("selector")?.as_str()?
+            lines.push("Reduced $target  $path")
+        }
+    }
+    let warnings = report.field("warnings")?
+    while warnings.next_elem()? is .Some(warning) {
+        lines.push("Warning: ${warning.as_str()?}")
+    }
+    let reasons = report.field("incomplete")?
+    while reasons.next_elem()? is .Some(reason) {
+        lines.push("Incomplete: ${reason.as_str()?}")
+    }
+    let status = report.field("status")?.as_str()?
+    let totals = std.text.join([quantity(layouts, "layout"), quantity(states, "state"), quantity(actions, "action")], ", ")
+    lines.push("$status  ${quantity(count, "issue")} in ${quantity(pages, "page")}  $totals")
+    std.text.join(lines, "\n")
+}

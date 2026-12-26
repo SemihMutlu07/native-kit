@@ -40,11 +40,12 @@ public final class BrowserTab {
         container.addSubview(view)
     }
 
-    /// Bind the tab ID automatically when using the full preview tool catalog.
+    /// Bind the tab ID for WebKit operations and observations.
     @discardableResult
     public func call(_ tool: String, _ arguments: [String: Any] = [:]) throws -> [String: Any] {
         guard view != nil else { throw DormerError(tool: tool, message: "Tab is closed") }
-        guard tool.hasPrefix("preview_"), tool != "preview_open", tool != "preview_close" else {
+        let preview = tool.hasPrefix("preview_") && !["preview_open", "preview_close", "preview_check", "preview_compare"].contains(tool)
+        guard preview || ["scene_query", "scene_audit", "scene_render"].contains(tool) else {
             throw DormerError(tool: tool, message: "Expected an operation on an existing tab")
         }
         var args = arguments

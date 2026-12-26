@@ -1,0 +1,67 @@
+namespace cli
+
+// Follow the checker's settling cadence without letting a page stall a manual tab.
+fn settle_replay() -> str needs { kit.Native } fails { std.json.Bad } {
+    let elapsed: u64 = 0
+    loop {
+        let clock = kit.call("clock_step", r#"{"mode":"manual","deltaMs":45}"#)
+        if std.json.Cursor.new(clock).get_field("error")?.is_some() { return clock }
+        let state = kit.call("preview_status", "{}")
+        if std.json.Cursor.new(state).u64_or("pendingRequests", 0)? == 0 { return state }
+        elapsed += 45
+        if elapsed >= 750 { return kit.error("A simulated request is still pending. Inspect it with debug --network") }
+    }
+}
+
+// Treat reports as data. Validate the complete path before opening any page.
+// Only the caller's local build supplies the root and executable scripts.
+fn debug_replay(path: str, network: str, source: str, index: u64) -> str needs { kit.Native, std.sys.Fs } fails { std.json.Bad } {
+    let report = std.json.Cursor.new(source)
+    let end = report
+    end.skip_value()?
+    if path.is_empty() || !end.at_end() || report.field("version")?.as_u64()? != 1 || report.bool_or("comparison", false)? {
+        return kit.error("Use debug FILE_OR_FOLDER --replay CHECK_REPORT.json")
+    }
+    if report.bool_or("networkMocked", false)? && network.is_empty() {
+        return kit.error("Replay needs the original --network file")
+    }
+    let issue = report.field("issues")?.index(index)?
+    let page = issue.field("page")?.as_str()?
+    if page.starts_with("/") || std.path.normalize(page) != page || page.starts_with("../") ||
+       (!page.ends_with(".html") && !page.ends_with(".htm")) {
+        return kit.error("Expected a relative HTML page in this build")
+    }
+    let width = issue.field("width")?.as_u64()?
+    let start = issue.u64_or("startWidth", width)?
+    let height = issue.field("height")?.as_u64()?
+    if start < 320 || start > 1440 || width < 320 || width > 1440 || height < 320 || height > 1024 {
+        return kit.error("Invalid check dimensions")
+    }
+    if issue.field("variant")?.as_str()? != "original" { return kit.error("Use check --replay for label stress tests") }
+    let actions: Vec<str> = []
+    let steps = issue.field("steps")?
+    while steps.next_elem()? is .Some(step) {
+        let selector = step.field("selector")?.as_str()?
+        if actions.len() >= 3 || selector.is_empty() { return kit.error("Expected up to three recorded actions") }
+        let locator = std.json.encode(selector)
+        match step.field("action")?.as_str()? {
+            "click" => actions.push("{\"action\":\"click\",\"locator\":$locator}"),
+            "type" => {
+                let value = std.json.encode(step.field("text")?.as_str()?)
+                actions.push("{\"action\":\"type\",\"locator\":$locator,\"text\":$value,\"clear\":true}")
+            },
+            _ => { return kit.error("Scene replays clicks and typing. Use check --replay for other inputs") },
+        }
+    }
+    let state = debug_open(path, "$network,\"width\":$start,\"height\":$height", page)
+    if std.json.Cursor.new(state).get_field("error")?.is_some() { return state }
+    state = settle_replay()?
+    for action in actions {
+        if std.json.Cursor.new(state).get_field("error")?.is_some() { return state }
+        let response = kit.call("preview_act", action)
+        if std.json.Cursor.new(response).get_field("error")?.is_some() { return response }
+        state = settle_replay()?
+    }
+    if start == width || std.json.Cursor.new(state).get_field("error")?.is_some() { return state }
+    kit.call("preview_resize", "{\"width\":$width,\"height\":$height}")
+}

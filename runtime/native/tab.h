@@ -2,7 +2,8 @@
 #import "host.h"
 #import <WebKit/WebKit.h>
 
-extern id<WKURLSchemeHandler> Assets(NSString *path);
+extern id<WKURLSchemeHandler> Assets(NSString *path, BOOL offline);
+void CheckPages(Object args, NSString *script, Reply done);
 
 @interface DMRTab : NSObject <WKScriptMessageHandler>
 @property(strong) WKWebView *web;
@@ -48,6 +49,7 @@ void DMRCancelTransfers(DMRTab *tab);
 void Present(DMRTab *tab, BOOL offscreen);
 Object Handoff(DMRTab *tab, BOOL show);
 void PageScript(DMRTab *tab, NSString *body, Object args, BOOL isolated, Reply done);
+void Capture(DMRTab *tab, NSString *output, NSArray *nodes, NSRect rect, Reply done);
 void Perceive(DMRTab *tab, NSString *name, Object args, NSString *script, Reply done);
 void Input(DMRTab *tab, Object args, NSString *script, Reply done);
 void Popup(DMRTab *tab, NSURL *url);

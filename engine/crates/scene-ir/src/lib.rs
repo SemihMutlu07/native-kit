@@ -1056,6 +1056,24 @@ pub fn audit_frame(
     min_wcag: f32,
     min_hit_px: f32,
 ) -> AuditReport {
+    audit_scope(frame, prev, checks, min_apca, min_wcag, min_hit_px, None)
+}
+
+/// Only the tracked node can consume this frame's motion audit budget.
+pub fn audit_motion(frame: &SceneFrame, target: usize) -> AuditReport {
+    let checks = ["clip".into(), "overlap".into(), "occluded".into()];
+    audit_scope(frame, None, &checks, 0.0, 0.0, 0.0, Some(target))
+}
+
+fn audit_scope(
+    frame: &SceneFrame,
+    prev: Option<&SceneFrame>,
+    checks: &[String],
+    min_apca: f32,
+    min_wcag: f32,
+    min_hit_px: f32,
+    target: Option<usize>,
+) -> AuditReport {
     const MAX_ISSUES: usize = 512;
     let supported = [
         "overlap",
@@ -1081,6 +1099,9 @@ pub fn audit_frame(
     };
 
     'nodes: for i in 0..frame.nodes.len() {
+        if target.is_some_and(|id| id != i) {
+            continue;
+        }
         if issues.len() > MAX_ISSUES {
             break;
         }
@@ -1203,7 +1224,11 @@ pub fn audit_frame(
             let Some(visible) = n.box_rect.intersection(&n.clip) else {
                 continue;
             };
-            for j in (i + 1)..frame.nodes.len() {
+            let start = if target.is_some() { 0 } else { i + 1 };
+            for j in start..frame.nodes.len() {
+                if i == j {
+                    continue;
+                }
                 if issues.len() > MAX_ISSUES {
                     break 'nodes;
                 }

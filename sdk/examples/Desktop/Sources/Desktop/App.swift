@@ -47,6 +47,12 @@ final class Desktop: NSObject, NSWindowDelegate {
         precondition(tab.view?.superview === window.contentView)
         let result = try tab.call("preview_evaluate", ["expression": "6 * 7"])
         precondition(result["value"] as? Int == 42)
+        let initial = try tab.call("scene_query", ["compact": true])
+        guard let id = initial["sceneId"] as? String else { preconditionFailure("Missing WebKit scene") }
+        try tab.call("preview_evaluate", ["expression": "document.body.innerHTML='<button>Ready</button>'"])
+        let delta = try tab.call("scene_query", ["sinceSceneId": id])
+        let added = delta["added"] as? [[String: Any]]
+        precondition(added?.contains { $0["name"] as? String == "Ready" } == true)
         let png = try tab.capturePNG()
         precondition(NSImage(data: png) != nil)
         let host = NSHostingView(rootView: BrowserView(tab: tab))

@@ -22,7 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bench'))
 from frames import exact
 
 DARWIN = sys.platform == 'darwin'
-SCENE = {'scene_query','scene_diff','scene_audit','tab_fork','clock_step','scene_render'}
+MAC_ONLY = {'preview_check', 'preview_compare', 'tab_fork', 'clock_step', 'scene_query', 'scene_diff',
+            'scene_audit', 'scene_render', 'scene_timeline', 'scene_seek', 'scene_motion', 'scene_export', 'scene_experiment'}
 
 
 def run(*args):
@@ -574,6 +575,10 @@ def scene_backends(call, root, url):
     assert 'backend=' in call('clock_step', mode='manual', deltaMs=16, fail=True)
     call('preview_close')
     call('scene_diff', fromSceneId=s1['sceneId'], toSceneId=s2['sceneId'], fail=True)
+    scene_local(call, root)
+
+
+def scene_local(call, root):
     # Fallback after parsing happens on the Scene worker. No pending tab may
     # survive the transfer back to WebKit or a failed manual-clock request.
     (root/'needs-wk.html').write_text('<!doctype html><iframe></iframe>')
@@ -600,6 +605,15 @@ def scene_backends(call, root, url):
     call('preview_close', tabId='taken')
     fork = call('tab_fork', newTabId='copy')
     assert fork['forkedFrom'] == 'default', fork
+    motion = call('scene_motion', tabId='copy', selector='#go',frameCount=4)
+    assert motion['samples'][3]['box']['w'] == 120, motion
+    experiment = call('scene_experiment',tabId='copy',variants=['#go{width:32px}'])
+    assert len(experiment['results']) == 1
+    saved = call('scene_export', tabId='copy',output=str(root.parent/'copy.html'))
+    assert saved['steps'] == 1 and saved['geometryOnly']
+    log = call('scene_timeline', tabId='copy')
+    assert log['step'] == 0 and log['canSeek']
+    assert call('scene_seek', tabId='copy', step=0, timelineId=log['timelineId'])['step'] == 0
     first = call('scene_render', tabId='copy', format='iosurface')
     step = call('clock_step', tabId='copy', mode='manual', deltaMs=50)
     assert step['timersFired'] == 1 and step['clockMs'] == 50, step
@@ -622,8 +636,8 @@ def scene_backends(call, root, url):
 
 def linux_scene(server, tmp, url):
     # Linux links no Scene engine, so it lists only the 24 tools that work there.
-    assert len(server.tools) == 24 and not server.tools & SCENE, server.tools
-    for name in SCENE:
+    assert len(server.tools) == 24 and not server.tools & MAC_ONLY, server.tools
+    for name in MAC_ONLY:
         assert 'Unknown tool' in server.call(name,fail=True)
     for name, arguments in [('preview_open',dict(url=url,backend='scene')),('preview_open',dict(url=url,clock='manual')),
                             ('media_transcode',dict(iosurfaceIds=[1,2],output=str(tmp/'surfaces.mp4'),codec='h264'))]:
@@ -687,6 +701,11 @@ def main():
         with site(root) as url, Server() as server:
             print(run('build/abi',json.dumps(dict(path=str(clip))),json.dumps(dict(url=url))).strip())
             assert 'closed' in run('build/embed',url)
+            if DARWIN:
+                comparison = server.call('preview_compare', baseline=str(root), path=str(root))
+                assert comparison['status'] == 'pass', comparison
+                report = server.call('preview_check', path=str(root))
+                assert report['pages'] == 1 and report['status'] == 'pass', report
             browser(server.call,root,url)
             late(server.call,url)
             if DARWIN:
@@ -706,7 +725,7 @@ def main():
                 movie_concurrency(tmp)
             else:
                 linux_scene(server, tmp, url)
-            assert len(server.tools) == (30 if DARWIN else 24) and server.used == server.tools, server.tools-server.used
+            assert len(server.tools) == (37 if DARWIN else 24) and server.used == server.tools, server.tools-server.used
             print(f'All {len(server.tools)} MCP tools passed')
 
 

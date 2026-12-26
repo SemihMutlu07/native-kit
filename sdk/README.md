@@ -1,6 +1,6 @@
 # Dormer SDK
 
-Use the extracted `Dormer` folder on Apple Silicon, macOS 14+, or Linux x86-64 with WebKitGTK 4.1. Linux ships `libdormer.so`, the CLI, Python, Node, Rust and C clients. Swift and the six Scene tools require macOS. The SDK includes its runtime. Consumers need no Blood compiler. WebKit requires a logged-in desktop session, including for offscreen capture. In the source repo, run `make package` and change into `dist/Dormer` before trying the commands below.
+Use the extracted `Dormer` folder on Apple Silicon, macOS 14+, or Linux x86-64 with WebKitGTK 4.1. Linux ships `libdormer.so`, the CLI, Python, Node, Rust and C clients. Swift, Scene and the check, compare, debug and render commands require macOS. The SDK includes its runtime. Consumers need no Blood compiler. WebKit requires a logged-in desktop session, including for offscreen capture. In the source repo, run `make package` and change into `dist/Dormer` before trying the commands below.
 
 | Host | Entry point | Lifetime |
 | --- | --- | --- |
@@ -9,6 +9,122 @@ Use the extracted `Dormer` folder on Apple Silicon, macOS 14+, or Linux x86-64 w
 | Agent | `bin/dormer mcp` | One stdio connection per trusted client |
 | Node or TypeScript | `lib/index.mjs` | Async `Session` per child or direct `call` on main thread |
 | C, Rust or another native host | `include/dormer.h` and `lib/libdormer.dylib` | One runtime per process, main-thread calls |
+
+## Check a site
+
+```sh
+bin/dormer check ./dist
+bin/dormer check ./dist --deep --save proof
+bin/dormer check ./dist --replay proof/report.json
+```
+
+Use a trusted HTML file or a build directory with up to 24 pages. Pass the directory to keep root-relative links working. Without a path, the CLI looks for `index.html` in `dist`, `out`, `build` and the current folder. It starts no server. WebKit runs the app in a temporary data store. A content policy restricts resource loads to local assets. Pages that need a backend may be incomplete.
+
+Dormer checks layout at every integer width from 320 to 1440 CSS pixels, at 844 px high. Deep checks add six portrait and landscape sizes. It looks for horizontal overflow, clipped or covered controls, missing control names, script failures and missing resources. These are heuristics. It tries synthetic clicks, key events, text and option changes in fresh documents. It skips links, form submission, file pickers and passwords. This cannot verify native input or remote workflows.
+
+| | Standard | `--deep` |
+| --- | --- | --- |
+| Paths per interaction width | Up to 8 | Up to 24 |
+| Actions per path | Up to 2 | Up to 3 |
+| Changed states resized per page | Up to 2 | Up to 6 |
+| Labels | Original | Original and doubled |
+
+The interaction pass starts at 390 and 1280 px and adds up to four widths where it finds other controls. Dormer finishes finite running animations before sampling. The width sweep measures synchronous layout, so delayed changes can escape detection. A pass covers the paths tested. Inspect `limited`, `warnings` and `incomplete` for gaps.
+
+`--save` needs a new folder. It writes a replayable `report.json` and up to eight PNGs, which may show private content. Replay checks the recorded widths and actions against the current build. A missing trigger makes the result incomplete. Keep a report with findings to replay, since a passing report contains no failures. Run the full check again to catch new failures.
+
+For agents, use `--json` or call `preview_check` with `{"path":"./dist","deep":true}`. Optional `directory` and `replay` map to `--save` and `--replay`. The CLI exits **0** for a pass, **1** for findings, and **2** for an incomplete run or invalid request. Width ranges include both endpoints. Use the finding’s `height`. When `startWidth` is present, run the steps at that width before resizing. MCP clients can set `timeoutMs` from 100 to 60000.
+
+### Test a slow or offline API
+
+Supply a JSON array to `dormer debug ./index.html --network routes.json` or `dormer check ./dist --network routes.json`. Agents pass the array as `network` on a manual Scene `preview_open` or on `preview_check`. Here is a failed first request followed by a successful retry.
+
+```json
+[
+  {"url":"/cart","status":503,"delayMs":20},
+  {"url":"/cart","body":"{\"count\":3}","delayMs":120},
+  {"url":"/payment","method":"POST","offline":true}
+]
+```
+
+The fixture intercepts `fetch` before app startup. Use a root-relative path such as `/cart` or a full HTTP, HTTPS or `kit://app/` URL. Matching uses the method and URL including the query. Repeated requests consume matching entries in order and reuse the last. Missing routes reject locally. WebKit flags them as incomplete. Request bodies, streaming and XHR are outside this simulation.
+
+Scene uses its manual clock for delays. Inspect `pendingRequests` in `preview_status`, fork with requests pending, or read timings in `preview_trace`. After a request, `network_idle` requires 300 ms of quiet on the Scene clock. WebKit uses elapsed time and flags requests still pending after its settling window. Reports omit fixture bodies. Pass the same file when replaying a check. Use up to 128 entries and 256 KiB.
+
+### Compare two builds
+
+```sh
+bin/dormer compare ./before ./after --save differences
+```
+
+Use two HTML files or two folders. WebKit compares matching elements at 390, 768 and 1280 px. `--deep` samples eight widths. The report covers geometry, typography, spacing, borders, colours, new and removed nodes and pages. A half-pixel tolerance applies to boxes. Each finding gives representative before and after values at its first width. Stable element IDs keep structural edits from looking like unrelated moves.
+
+Use `--json` for scripts or call `preview_compare` with `baseline` and `path`. A difference exits 1 and may be intentional. Run the same comparison again after editing. A partial baseline cannot establish a match.
+
+### Reduce a failure
+
+```sh
+bin/dormer check ./dist --replay proof/report.json --minimize --save small
+bin/dormer check ./dist --replay small/repro.json
+```
+
+For up to eight findings, Dormer tries shorter subsequences of the original actions at one failing width. It keeps the shortest path that still triggers the same check on the same selector. The original report stays intact.
+
+When possible, Dormer also removes unrelated elements and CSS rules from a static copy. It saves HTML only after reloading it and reproducing the finding. The HTML contains no app scripts or form values. Review visible text and styles before sharing. Use `repro.json` against the app for interactive failures.
+
+## Time travel
+
+Run `bin/dormer debug ./index.html` on a trusted Scene page. Use `show` to read the visible text or `query #menu` to inspect a control. Each action and clock tick gets a step, even when it leaves the display unchanged. A step can fire several timers. Step 0 includes the page’s load handlers.
+
+To inspect a saved finding, run `bin/dormer debug ./dist --replay proof/report.json`. It starts with the first issue. Add `--issue 2` to select the second. A reduced `repro.json` works too. Supply the original `--network` file if the check used one.
+
+Scene opens the recorded page, replays clicks and typing, then resizes to the first failing width. It advances in 45 ms steps through short simulated requests. Use WebKit’s `check --replay` to confirm the result and for keyboard, select and long-label cases.
+
+```text
+click #menu
+step 250
+timeline
+back
+show
+fork test
+step 50
+show
+use default
+forward
+```
+
+A tab at an earlier step is read-only. Fork to experiment or use `end` to resume. Use `resize 390 844`, `scroll 100` or `trace` to inspect the page. Release a fork using `close test`. For scripts, call `scene_timeline` and pass `step` and `timelineId` to `scene_seek` or `tab_fork`. The ID catches stale requests after navigation. A seek rebuilds the VM and checks each committed frame before swapping it in. A failed seek leaves the tab unchanged. A successful seek can recover a committed step after a script throws.
+
+Use a manual Scene clock. WebKit and live steps cannot be rewound. Reloading, navigating or closing ends the timeline. System randomness and exhausted replay budgets disable reconstruction. Timeline summaries omit evaluation source and input values.
+
+### Share a recording
+
+Run `save session.html` in the debugger. Open that file in a browser to inspect the recorded layout, drag the slider, or step with the arrow keys. A mark beside a step flags controls outside the viewport width. The file plays offline and contains anonymous boxes, basic roles, action kinds and clock times. It omits source pages, selectors, input values, text and application scripts.
+
+Export includes the current step and its past, up to 2,048 steps, 2,048 visible boxes per step and 8 MiB of data. Playback spaces simultaneous events apart for readability. The clock readout shows the exact sampled time. Use in-process Scene for export.
+
+### Compare CSS fixes
+
+Compare up to 32 stylesheets at the current time. Each trial keeps the DOM intact and uses its own layout and transition state. A recommendation requires fewer findings, no new findings, and no lost controls. Skipped checks, truncated audits and detected unsupported declarations (`ignoredProperties`) rule out a recommendation. Ties use input order. Confirm the result in a browser because Scene supports a subset of CSS.
+
+```text
+compare ["#menu{width:300px}","#menu{max-width:100%}"]
+try fluid #menu{max-width:100%}
+audit
+use default
+```
+
+Agents pass the array as `variants` to `scene_experiment`, then pass a chosen string as `css` to `tab_fork`. No trial changes the original document.
+
+### Inspect movement
+
+Run `motion 60 #menu` in the debugger or call `scene_motion` with a selector that matches one visible element at a time. The first sample is the current moment. Subsequent samples use exact frame offsets on a private copy. Missing frames have a null box. A reversal means an axis changed direction. A jump means a position or size changed by more than `jumpPx` in one sample (48 by default). Review these signals in the context of the intended animation.
+
+### Read only what changed
+
+Call `scene_query` with `{"compact":true}` to get small rows keyed by `nodeKey`. Send `{"sinceSceneId":"…"}` with the returned ID next time. Apply `removed` keys, insert `added` rows and merge `changed` fields. Use the new `sceneId` for the next call. In the debugger type `changes` twice with an action in between.
+
+Boxes are `[x,y,width,height]`. The projection covers roles, labels, interaction, disabled state and geometry. Scene also sets `contentChanged` for other render changes. Use a full query for style provenance. Keep these queries unfiltered. On `truncated` or an expired ID, take a new compact snapshot and increase `maxNodes` if needed.
 
 ## Discover and run
 
@@ -65,9 +181,9 @@ Streaming sessions use one dedicated Scene thread. Live waits yield to other tab
 - Save the two `sceneId` values and call `scene_diff` with `fromSceneId` and `toSceneId` before closing either tab. Scene keeps a shared history of 128 frames. Each open tab’s current frame also remains addressable after history eviction. Successful navigation or close expires that tab’s older frames. `includePixels` draws both frames without marks.
 - Manual time starts at zero. Step by `deltaMs` or by `frames` at 60 Hz. Live clocks catch up on each request. After a long pause with busy timers, catch-up stops at 10,000 callbacks or 2 seconds of work and skips the rest. Scene `Date` uses UTC. If a multi-frame `clock_step` times out, the frames already stepped stay applied and the reply carries `clockMs`, `frameSeq` and `completedFrames`. If an evaluated promise waits on a later timer, `preview_evaluate` returns `{"promise":"pending"}` and keeps the changes made so far. Step the clock, then evaluate again. Transitions cover selected numeric and color properties. Inline wrapping and stacking contexts have limited CSS support. A static `overflow: hidden` ancestor still clips its absolute and fixed descendants.
 - Forking replays captured document and asset data, events, edits, resizing, scrolling and clock steps. The runtime checks the resulting frame hash and sequence. System randomness and exhausted logs disable replay. The runtime never records OS random bytes for later reproduction. Check for `replay_failed` before relying on a branch. After a failed mutation, `reloadRequired` signals that only the previous frame is safe to inspect. Reload or navigate before editing again.
-- Ordinary QuickJS execution has a 100 ms interrupt budget. Trusted local module startup gets a separate 500 ms thread CPU budget inside a 2 s wall-clock limit for the graph. The heap limit starts at 32 MiB and rises to 64 MiB for rooted modules. These limits do not isolate untrusted content.
+- QuickJS allows 100 ms of thread CPU time per turn and 500 ms for initial trusted local module startup. Page setup counts toward execution time. Module loading and compilation count only toward the 2 s wall-clock limit for the whole turn. QuickJS rejects late results. Synchronous native callbacks need cooperative cancellation to stop at the deadline. If the thread CPU clock is unavailable, the execution budgets use wall time. The heap limit starts at 32 MiB and rises to 64 MiB for rooted modules. These limits do not isolate untrusted content.
 - `scene_audit` reports up to 512 issues. Inspect `truncated` and `skippedChecks`. Shift is measured between frames. Occlusion and contrast are estimates based on geometry and sampled backgrounds.
-- `scene_render` returns a 2× PNG by default. Pass `format: "iosurface"` to receive a process-local, single-use `iosurfaceId`. Unclaimed handles expire when their tab closes, reloads or navigates, so encode before closing it. The oldest handles expire above 24 frames or 256 MiB. Pass matching handles in order to `media_transcode` as `iosurfaceIds`, with `fps` (1 to 120, default 60), `codec` and a fresh absolute MP4 `output`. Omit `path`. The encoder consumes handles even if encoding later fails. It writes video only. The host wraps each IOSurface in a CVPixelBuffer without copying the pixel data. VideoToolbox can perform internal color conversion.
+- `scene_render` returns a 2× PNG by default. Pass `format: "iosurface"` to receive a process-local, single-use `iosurfaceId`. Unclaimed handles expire when their tab closes, reloads or navigates, so encode before closing it. The oldest handles expire above 24 frames or 256 MiB. Pass matching handles in order to `media_transcode` as `iosurfaceIds`, with `fps` (1 to 120, default 60), `codec` and a fresh absolute MP4 `output`. Omit `path`. The encoder consumes handles even if encoding later fails. Video is silent unless you provide an audio track. The host wraps each IOSurface in a CVPixelBuffer without copying the pixel data. VideoToolbox can perform internal color conversion.
 
 ### Optional Scene worker on macOS
 
@@ -89,7 +205,15 @@ Check for `worker: true` and `jsEngine` in the open response. Omit `DORMER_SCENE
 
 ### Direct video export
 
-To encode a longer clip, supply `sceneTabId` and `frameCount` instead of a file or an array of handles. The source must be a replayable manual tab. The first frame uses its current time. Subsequent frames sample a private fork at exact offsets of `1000 * index / fps` ms. The source stays unchanged. The encoder accepts 1 to 3600 frames per call and publishes only a completed silent MP4.
+To encode a longer clip, supply `sceneTabId` and `frameCount` instead of a file or an array of handles. The source must be a replayable manual tab. The first frame uses its current time. Subsequent frames sample a private fork at exact offsets of `1000 * index / fps` ms. The source stays unchanged. The encoder accepts 1 to 3600 frames per call and publishes only a completed MP4.
+
+```sh
+bin/dormer render ./index.html ./demo.mp4 --frames 120 --fps 30 --audio ./voice.wav --offset-ms 250
+```
+
+Without `--audio`, video is silent. A positive offset delays the first audio sample. A negative offset skips the start of the audio. The clock starts at the first video frame. Dormer trims audio at the video end and rejects tracks that do not overlap the clip. The encoder writes stereo AAC at 48 kHz.
+
+In a session, pass an absolute `audioPath` and optional `audioOffsetMs` alongside a Scene tab or IOSurface input. For an existing video, use the original audio track.
 
 ```json
 {"name":"media_transcode","arguments":{"sceneTabId":"default","frameCount":120,"fps":30,"codec":"h264","output":"/absolute/new-clip.mp4"}}
@@ -119,7 +243,7 @@ Add `python` to your import path. Use a worker thread in an interactive terminal
 PYTHONPATH=python python3 examples/capture.py https://example.org/ ./new.png
 ```
 
-When you already know the URL, use `kit.open(url)` directly. `prepare()` opens and captures `about:blank` before your first navigation. Local roots and origin locks require a concrete initial URL. Call `kit.call('film_frames', path=movie, seconds=[1.5])` for a single frame. `DormerError` carries `tool`, `code` and `message`. Context managers release tabs and stop the process.
+When you already know the URL, use `kit.open(url)` directly. `prepare()` opens and captures `about:blank` before your first navigation. Local roots and origin locks require a concrete initial URL. Use `tab.call('scene_timeline')` for an open Scene tab or `kit.call('film_frames', path=movie, seconds=[1.5])` for a single frame. `DormerError` carries `tool`, `code` and `message`. Context managers release tabs and stop the process.
 
 ## Agent configuration
 
@@ -154,6 +278,8 @@ Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)`
 
 | Tool | Result fields |
 | --- | --- |
+| `preview_compare` | Check report with `comparison: true`, changed `properties`, style `values` or `before` and `after` boxes |
+| `preview_check` | `status`, `pages`, `layouts`, `states`, `actions`, `limited`, `warnings`, `incomplete` and grouped `issues` with selectors, widths and steps |
 | `preview_open`, `preview_navigate`, `preview_resize`, `preview_status` | `tabId`, `url`, `title`, `loading`, `viewport`, `visible`, `backend`, `clockMode`, Scene `reloadRequired` |
 | `preview_act`, `preview_evaluate`, `preview_send` | `value` containing the JSON result |
 | `preview_snapshot` | Status, `dom`, `accessibilityTree`, `interactiveElements`, `consoleEntries`, `networkEntries`, optional PNG. `save` without `output` writes a temporary PNG and returns `screenshotPath` |
@@ -165,10 +291,15 @@ Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)`
 | `preview_events` | Drains up to 200 `events` with `v`, `tabId`, `type` and `data`. See `TabEvent` in `lib/index.d.mts` |
 | `preview_close` | `closed` with the released ID |
 | `media_probe` | `type`, `width`, `height` and image `frames` or video `duration`, `fps`, `codec`, `audioTracks` |
-| `media_transcode`, `image_thumbnails` | Transcode returns `output`, `codec`, `hardware` and, for Scene inputs, `frames`. Thumbnails returns `paths` |
+| `media_transcode`, `image_thumbnails` | Transcode returns `output`, `codec`, `hardware` and, for Scene inputs, `frames`. A supplied audio track adds `audioTracks`. Thumbnails returns `paths` |
 | `scene_query` | `sceneId`, `tabId`, `frameSeq`, `clockMs`, `clockMode`, `viewport`, `rasterized`, `capability`, flat `nodes` arena |
 | `scene_diff` | `fromSceneId`, `toSceneId`, `capability`, `changed`, `added`, `removed`, `moved`, `resized` (and optional pixel diff on `scene`) |
 | `scene_audit` | `sceneId`, `tabId`, `capability`, `issues`, `truncated`, `skippedChecks` |
+| `scene_export` | `output`, `steps`, `bytes`, `geometryOnly` |
+| `scene_motion` | `fps`, `samples` with times and boxes, `events` with zero-based frame indices, `truncated` |
+| `scene_experiment` | `baseline`, `results` in input order, and zero-based `bestIndex` or `null` |
+| `scene_timeline` | `timelineId`, `step`, `lastStep`, `canSeek`, `entries`, `hasMore`, `unavailableReason`. Pass `offset` and `limit` for pages of up to 200 entries |
+| `scene_seek` | Restored tab status, `sceneId`, `step` and `lastStep` |
 | `tab_fork` | Cloned tab status with `forkedFrom` (requires `backend='scene'`) |
 | `clock_step` | Updated `tabId`, `clockMode`, `clockMs`, `frameSeq` (requires `backend='scene'`) |
 | `scene_render` | `capability`, `tabId`, `text` and `screenshot` or `screenshotPath` (or `iosurfaceId` on `backend='scene'`) |

@@ -9,12 +9,10 @@ import sys
 import tempfile
 import zipfile
 
+from integration import MAC_ONLY, site
+
 DARWIN = sys.platform == 'darwin'
 RPATH = '@loader_path/lib' if DARWIN else '$ORIGIN/lib'
-# Linux links no Scene kernel, so its catalog omits these documented tools.
-SCENE = {'scene_query', 'scene_diff', 'scene_audit', 'tab_fork', 'clock_step', 'scene_render'}
-
-from integration import site
 
 
 def run(directory, *args, **kwargs):
@@ -33,6 +31,15 @@ def check_scene(package):
     run(package, 'clang', '-Wall', '-Wextra', '-Werror', '-fmodules', '-fmodules-cache-path=modules',
         source, '-I', root/'Headers', root/'libCDormer.a', '-o', 'scene-abi')
     assert 'Scene C ABI passed' in run(package, './scene-abi')
+    sys.path.insert(0, str(package / 'python'))
+    from dormer import Session
+    with Session() as kit, kit.open('about:blank', backend='scene', clock='manual') as tab:
+        tab.call('clock_step', mode='manual', deltaMs=20)
+        history = tab.call('scene_timeline')
+        assert history['tabId'] == tab.id and history['lastStep'] == 1
+        tab.call('scene_seek', timelineId=history['timelineId'], step=0)
+        assert tab.call('tab_fork', newTabId='earlier')['clockMs'] == 0
+        kit.call('preview_close', tabId='earlier')
 
 
 def check_python(package, url, output, catalog):
@@ -100,6 +107,9 @@ def main():
         public = tmp / 'web'
         public.mkdir()
         (public / 'index.html').write_text('<title>SDK</title><p>fixture</p>')
+        if DARWIN:
+            checked = json.loads(run(package, 'bin/dormer', 'check', public, '--json'))
+            assert checked['status'] == 'pass' and checked['pages'] == 1, checked
         catalog = json.loads((package / 'tools.json').read_text())
         assert catalog == json.loads(run(package, 'bin/dormer', 'list'))
         declarations = (package / 'lib/index.d.mts').read_text()
@@ -122,8 +132,9 @@ def main():
         results = guide.split('## Tool results\n', 1)[1]
         documented = [name for line in results.splitlines() if line.startswith('| `')
                       for name in re.findall(r'`([^`]+)`', line.split('|')[1])]
-        assert len(catalog) == (30 if DARWIN else 24)
-        assert sorted(documented) == sorted(names | (set() if DARWIN else SCENE)), documented
+        assert len(catalog) == (37 if DARWIN else 24)
+        assert names & MAC_ONLY == (MAC_ONLY if DARWIN else set())
+        assert sorted(documented) == sorted(names | MAC_ONLY), documented
         run(package, 'clang', '-Wall', '-Wextra', '-Werror', 'examples/catalog.c',
             '-Iinclude', '-Llib', '-ldormer', f'-Wl,-rpath,{RPATH}', '-o', 'catalog')
         assert json.loads(run(package, './catalog')) == catalog

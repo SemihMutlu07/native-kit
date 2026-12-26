@@ -404,6 +404,48 @@ static Object NextSceneBuffer(void) {
     return @{@"buffer":CFBridgingRelease(buffer)};
 }
 
+static NSDictionary *AACSettings(void) {
+    return @{AVFormatIDKey:@(kAudioFormatMPEG4AAC), AVNumberOfChannelsKey:@2,
+             AVSampleRateKey:@48000, AVEncoderBitRateKey:@128000};
+}
+
+// Decode only the part of the supplied track that intersects this video.
+// The composition places late starts and trimmed intros on the movie clock.
+static NSString *SceneSound(Object args, CMTime duration, AVAssetReader **reader,
+                            AVAssetReaderOutput **source) {
+    NSURL *url = Input(args[@"audioPath"]);
+    if (!url) return @"Expected a local audio file at an absolute path";
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:@{AVURLAssetPreferPreciseDurationAndTimingKey:@YES}];
+    dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+    __block AVAssetTrack *audio;
+    [asset loadTracksWithMediaType:AVMediaTypeAudio completionHandler:^(NSArray *tracks, NSError *error) {
+        (void)error;
+        audio = tracks.firstObject;
+        dispatch_semaphore_signal(ready);
+    }];
+    if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW,15*NSEC_PER_SEC))) return @"Audio track load timed out";
+    if (!audio || asset.hasProtectedContent) return @"Missing or protected audio track";
+    CMTimeRange range = audio.timeRange;
+    if (!CMTIMERANGE_IS_VALID(range) || !CMTIME_IS_NUMERIC(range.duration)) return @"Invalid audio duration";
+    double offset = [args[@"audioOffsetMs"] doubleValue] / 1000;
+    CMTime start = CMTimeMakeWithSeconds(MAX(0,offset),48000);
+    CMTime skip = CMTimeMakeWithSeconds(MAX(0,-offset),48000);
+    CMTime length = CMTimeMinimum(CMTimeSubtract(duration,start),CMTimeSubtract(range.duration,skip));
+    if (!CMTIME_IS_NUMERIC(length) || CMTimeCompare(length,kCMTimeZero)<=0) return @"Audio falls outside the video";
+    AVMutableComposition *mix = [AVMutableComposition composition];
+    AVMutableCompositionTrack *track = [mix addMutableTrackWithMediaType:AVMediaTypeAudio preferredTrackID:kCMPersistentTrackID_Invalid];
+    NSError *error = nil;
+    if (![track insertTimeRange:CMTimeRangeMake(CMTimeAdd(range.start,skip),length) ofTrack:audio atTime:start error:&error])
+        return error.localizedDescription ?: @"Could not place audio";
+    *reader = [[AVAssetReader alloc] initWithAsset:mix error:&error];
+    if (!*reader) return error.localizedDescription ?: @"Cannot open audio reader";
+    NSDictionary *pcm = @{AVFormatIDKey:@(kAudioFormatLinearPCM),AVSampleRateKey:@48000,AVNumberOfChannelsKey:@2};
+    *source = [AVAssetReaderAudioMixOutput assetReaderAudioMixOutputWithAudioTracks:@[track] audioSettings:pcm];
+    if (![*reader canAddOutput:*source]) return @"Unsupported audio format";
+    [*reader addOutput:*source];
+    return nil;
+}
+
 static NSString *EncodeScene(Object args, NSURL *temporary) {
     NSArray *buffers = args[@"pixelBuffers"];
     NSUInteger count = buffers ? buffers.count : [args[@"frameCount"] unsignedIntegerValue];
@@ -423,31 +465,66 @@ static NSString *EncodeScene(Object args, NSURL *temporary) {
     AVAssetWriterInputPixelBufferAdaptor *adaptor =
         [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:sink
                                                                          sourcePixelBufferAttributes:nil];
-    if (![writer startWriting]) return writer.error.localizedDescription ?: @"Cannot start Scene encoder";
+    CMTime duration = CMTimeMake(count,fps);
+    AVAssetReader *reader = nil;
+    AVAssetReaderOutput *sound = nil;
+    AVAssetWriterInput *audio = nil;
+    if (args[@"audioPath"]) {
+        NSString *reason = SceneSound(args,duration,&reader,&sound);
+        if (reason) return reason;
+        audio = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio outputSettings:AACSettings()];
+        if (![writer canAddInput:audio]) return @"Unsupported Scene audio settings";
+        [writer addInput:audio];
+        if (![reader startReading]) return reader.error.localizedDescription ?: @"Cannot read audio";
+    }
+    if (![writer startWriting]) {
+        [reader cancelReading];
+        return writer.error.localizedDescription ?: @"Cannot start Scene encoder";
+    }
     [writer startSessionAtSourceTime:kCMTimeZero];
     double deadline = NSProcessInfo.processInfo.systemUptime + 60;
-    for (NSUInteger i = 0; i < count; i++) @autoreleasepool {
-        while (!sink.readyForMoreMediaData) {
-            if (writer.status != AVAssetWriterStatusWriting || NSProcessInfo.processInfo.systemUptime > deadline) {
-                [writer cancelWriting];
-                return writer.error.localizedDescription ?: @"Scene encoder stalled";
+    NSUInteger i = 0;
+    BOOL finishedAudio = !audio;
+    NSString *failure = nil;
+    while (i<count || !finishedAudio) @autoreleasepool {
+        BOOL progress = NO;
+        if (i<count && sink.readyForMoreMediaData) {
+            Object next = (i > 0 && !buffers) ? OnSceneThread(^Object {return NextSceneBuffer();}) : nil;
+            if (next[@"error"]) { failure=next[@"error"]; break; }
+            id current = i == 0 ? firstBuffer : (buffers ? buffers[i] : next[@"buffer"]);
+            if (![adaptor appendPixelBuffer:(__bridge CVPixelBufferRef)current withPresentationTime:CMTimeMake(i,fps)]) {
+                failure = writer.error.localizedDescription ?: @"Scene encoder rejected frame";
+                break;
             }
-            [NSThread sleepForTimeInterval:0.001];
+            if (++i==count) [sink markAsFinished];
+            progress = YES;
         }
-        Object next = (i > 0 && !buffers) ? OnSceneThread(^Object {return NextSceneBuffer();}) : nil;
-        if (next[@"error"]) {
-            [writer cancelWriting];
-            return next[@"error"];
+        if (!finishedAudio && audio.readyForMoreMediaData) {
+            CMSampleBufferRef sample = [sound copyNextSampleBuffer];
+            if (!sample) {
+                [audio markAsFinished];
+                finishedAudio = YES;
+            } else {
+                BOOL accepted = [audio appendSampleBuffer:sample];
+                CFRelease(sample);
+                if (!accepted) { failure=writer.error.localizedDescription ?: @"Scene audio rejected"; break; }
+            }
+            progress = YES;
         }
-        id current = i == 0 ? firstBuffer : (buffers ? buffers[i] : next[@"buffer"]);
-        if (![adaptor appendPixelBuffer:(__bridge CVPixelBufferRef)current withPresentationTime:CMTimeMake(i,fps)]) {
-            [writer cancelWriting];
-            return writer.error.localizedDescription ?: @"Scene encoder rejected frame";
+        double now = NSProcessInfo.processInfo.systemUptime;
+        if (reader.status == AVAssetReaderStatusFailed || writer.status != AVAssetWriterStatusWriting || now > deadline) {
+            failure = reader.error.localizedDescription ?: writer.error.localizedDescription ?: @"Scene encoder stalled";
+            break;
         }
-        deadline = NSProcessInfo.processInfo.systemUptime + 60;
+        if (progress) deadline = now + 60;
+        else [NSThread sleepForTimeInterval:0.001];
     }
-    [writer endSessionAtSourceTime:CMTimeMake(count,fps)];
-    [sink markAsFinished];
+    if (failure) {
+        [reader cancelReading];
+        [writer cancelWriting];
+        return failure;
+    }
+    [writer endSessionAtSourceTime:duration];
     return FinishVideo(writer);
 }
 
@@ -466,7 +543,7 @@ static NSString *Encode(AVAsset *asset, AVAssetTrack *video, AVAssetTrack *audio
     };
     NSDictionary *encode[] = {
         VideoSettings(args,video.naturalSize),
-        @{AVFormatIDKey:@(kAudioFormatMPEG4AAC),AVNumberOfChannelsKey:@2,AVSampleRateKey:@48000,AVEncoderBitRateKey:@128000}
+        AACSettings()
     };
     NSMutableArray<AVAssetReaderTrackOutput *> *sources = [NSMutableArray array];
     NSMutableArray<AVAssetWriterInput *> *sinks = [NSMutableArray array];
@@ -542,6 +619,7 @@ static Object Transcode(AVAsset *asset, AVAssetTrack *track, AVAssetTrack *audio
         if (error) return Failure(error);
         if (link(temp.fileSystemRepresentation,path.fileSystemRepresentation)) return Failure(@"Cannot publish completed video");
         NSMutableDictionary *result = [@{@"output":path, @"codec":args[@"codec"], @"hardware":@YES} mutableCopy];
+        if (args[@"audioPath"]) result[@"audioTracks"] = @1;
         if (args[@"sceneTabId"]) result[@"frames"] = args[@"frameCount"];
         if (args[@"pixelBuffers"]) result[@"frames"] = @([args[@"pixelBuffers"] count]);
         return result;

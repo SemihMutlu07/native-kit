@@ -79,7 +79,8 @@ def ts_type(schema):
     if schema.get('type') == 'array':
         return f"Array<{ts_type(schema['items'])}>"
     if schema.get('type') == 'object' and 'properties' in schema:
-        fields = '; '.join(f'{k}: {ts_type(v)}' for k, v in schema['properties'].items())
+        fields = '; '.join(k + (': ' if k in schema.get('required', []) else '?: ') + ts_type(v)
+                           for k, v in schema['properties'].items())
         return f'{{ {fields} }}'
     return {None: 'unknown', 'object': 'Record<string, string>', 'integer': 'number', 'number': 'number',
             'string': 'string', 'boolean': 'boolean'}[schema.get('type')]
@@ -98,6 +99,51 @@ def declarations(catalog):
         '  | { type: "handoff.shown" | "handoff.hidden" | "process.terminated"; data: object }))',
         '  | { v: 3; tabId: string; type: "backend.fallback"; data: {reason: string; detail: string; origin: string} };',
     ])
+    if any(tool['name'] == 'scene_timeline' for tool in catalog):
+        lines.extend([
+            'export interface TimelineEntry {',
+            '  step: number; kind: string; clockMs: number; frameSeq: number; target?: string;',
+            '  viewport?: {width:number; height:number; dpr:number}; scroll?: {x:number; y:number};',
+            '}',
+            'export interface SceneTimeline {',
+            '  tabId: string; timelineId: string; step: number | null; lastStep: number;',
+            '  entries: TimelineEntry[]; hasMore: boolean; canSeek: boolean;',
+            '  unavailableReason: string | null; reloadRequired: boolean;',
+            '}',
+            'export interface SceneExperiment {',
+            '  tabId: string; sceneId: string; bestIndex: number | null;',
+            '  baseline: {issues: number; truncated: boolean; skippedChecks: string[]};',
+            '  results: Array<{index: number; issues: number; newIssues: number; lostControls: number;',
+            '    ignoredProperties: string[]; truncated: boolean; changed: boolean; moved: number; resized: number; contentHash: string}>;',
+            '}',
+            'export interface SceneMotion {',
+            '  tabId: string; selector: string; fps: number; truncated: boolean;',
+            '  samples: Array<{clockMs: number; box: {x: number; y: number; w: number; h: number} | null}>;',
+            '  events: Array<{kind: string; frame: number; clockMs: number; detail: Record<string, unknown> | null}>;',
+            '}',
+        ])
+    if any(tool['name'] == 'preview_check' for tool in catalog):
+        lines.extend([
+            'export type CheckStep = {selector: string} & (',
+            '  | {action: "click"} | {action: "press"; key: "Enter" | "Space" | "Escape"}',
+            '  | {action: "type"; text: string} | {action: "select"; index: number});',
+            'export interface CheckIssue {',
+            '  page: string; selector: string; check: string; detail: string; variant: "original" | "long-text";',
+            '  width: number; height: number; widths: Array<[number, number]>; startWidth?: number;',
+            '  steps: CheckStep[]; screenshot?: string; screenshotY?: number;',
+            '}',
+            'export interface ComparisonIssue extends CheckIssue {',
+            '  properties?: string[]; values?: Record<string, [string, string]>; before?: number[]; after?: number[];',
+            '}',
+            'export type ComparisonReport = Omit<CheckReport, "issues"> & {comparison: true; issues: ComparisonIssue[]};',
+            'export type MinimalCase = Omit<CheckIssue, "detail" | "screenshot" | "screenshotY"> & {html?: string};',
+            'export interface CheckReport {',
+            '  minimized?: MinimalCase[]; networkMocked: boolean;',
+            '  version: 1; backend: "wk"; input: "synthetic"; status: "pass" | "fail" | "incomplete";',
+            '  pages: number; height: number; layouts: number; states: number; actions: number;',
+            '  limited: boolean; warnings: string[]; incomplete: string[]; issues: CheckIssue[];',
+            '}',
+        ])
     for tool in catalog:
         schema = tool['inputSchema']
         fields = []
@@ -106,15 +152,39 @@ def declarations(catalog):
             fields.append(f'  {name}{optional}: {ts_type(prop)};')
         required = '' if schema['required'] else '?'
         args = tool['name'] + '_args'
-        if tool['name'] == 'media_transcode':
+        if tool['name'] == 'media_transcode' and 'audioPath' not in schema['properties']:
+            lines.extend([f'export type {args} = {{', *fields,
+                          '} & {path: string; fps?: never; iosurfaceIds?: never; sceneTabId?: never; frameCount?: never};'])
+        elif tool['name'] == 'media_transcode':
             lines.extend([f'export type {args} = {{', *fields, '} & (',
-                          '  | { path: string; iosurfaceIds?: never; sceneTabId?: never; frameCount?: never; fps?: never }',
+                          '  | { path: string; iosurfaceIds?: never; sceneTabId?: never; frameCount?: never; fps?: never; audioPath?: never; audioOffsetMs?: never }',
                           '  | { path?: never; iosurfaceIds: number[]; sceneTabId?: never; frameCount?: never }',
-                          '  | { path?: never; iosurfaceIds?: never; sceneTabId: string; frameCount: number });'])
+                          '  | { path?: never; iosurfaceIds?: never; sceneTabId: string; frameCount: number })',
+                          '  & ({audioPath: string} | {audioOffsetMs?: never});'])
+        elif tool['name'] == 'preview_check':
+            lines.extend([f'export type {args} = {{', *fields, '} & (',
+                          '  | { deep?: false } | { replay?: never });'])
+        elif tool['name'] == 'scene_query':
+            lines.extend([f'export type {args} = {{', *fields, '} & (',
+                          '  | { compact?: false; sinceSceneId?: never }',
+                          '  | { role?: never; selector?: never; text?: never; rect?: never; interactiveOnly?: never });'])
+        elif tool['name'] == 'preview_open' and 'network' in schema['properties']:
+            lines.extend([f'export type {args} = {{', *fields,
+                          '} & ({ network?: never } | { backend: "scene"; clock: "manual" });'])
+        elif tool['name'] == 'tab_fork':
+            lines.extend([f'export type {args} = {{', *fields,
+                          '} & ({ timelineId?: never } | { step: number });'])
+        elif tool['name'] == 'clock_step':
+            lines.extend([f'export type {args} = {{', *fields,
+                          '} & ({ frames?: never; deltaMs?: never } | ({ mode: "manual" } & ({ frames?: never } | { deltaMs?: never })));'])
         else:
             lines.extend([f'export interface {args} {{', *fields, '}'])
         signature = f"call(name: '{tool['name']}', args{required}: {args})"
-        result = '{events: TabEvent[]}' if tool['name'] == 'preview_events' else 'Record<string, unknown>'
+        result = {'preview_events': '{events: TabEvent[]}', 'preview_check': 'CheckReport', 'preview_compare': 'ComparisonReport',
+                  'scene_timeline': 'SceneTimeline', 'scene_motion': 'SceneMotion', 'scene_experiment': 'SceneExperiment',
+                  'scene_seek': 'Record<string, unknown> & {tabId: string; sceneId: string; timelineId: string; clockMs: number; step: number; lastStep: number}',
+                  'scene_export': '{output: string; steps: number; bytes: number; geometryOnly: true}'}.get(
+            tool['name'], 'Record<string, unknown>')
         lines.append(f'export function {signature}: {result};')
         async_calls.append(f'  {signature}: Promise<{result}>;')
     lines.extend([*async_calls, '}'])

@@ -6,12 +6,14 @@ pub struct Entry {
     pub tool: contract.Tool,
 }
 
-pub fn entries() -> Vec<Entry> {
+pub fn entries() -> Vec<Entry> { platform_entries(std.os.macos()) }
+
+pub fn platform_entries(macos: bool) -> Vec<Entry> {
     let list: Vec<Entry> = []
-    for tool in web.tools() { list.push(Entry { domain: "web", version: 2, tool: tool.clone() }) }
-    for tool in media.tools() { list.push(Entry { domain: "media", version: 2, tool: tool.clone() }) }
+    for tool in web.tools(macos) { list.push(Entry { domain: "web", version: 2, tool: tool.clone() }) }
+    for tool in media.tools(macos) { list.push(Entry { domain: "media", version: 2, tool: tool.clone() }) }
     // Scene tools need scene_bridge.m and the Rust kernel, which only the macOS build links.
-    if std.os.macos() {
+    if macos {
         for tool in scene.tools() { list.push(Entry { domain: "scene", version: 3, tool: tool.clone() }) }
     }
     list

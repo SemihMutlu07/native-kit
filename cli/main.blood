@@ -1,10 +1,33 @@
 namespace cli
 
+fn print_line(line: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { .. } => { return false } }
+    true
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, kit.Native } {
         let args = std.os.args()
+        if !std.os.macos() && args.len() > 0 {
+            match args[0] {
+                "debug" | "compare" | "render" | "check" => {
+                    let reason = "This command requires the macOS build of Dormer"
+                    if args.contains("--json") { if !print_line(kit.error(reason)) { return 1 } }
+                    else { std.sys.Stdio.eprintln(reason) }
+                    return 2
+                },
+                _ => {},
+            }
+        }
+        if args.len() > 0 && (args[0] == "check" || args[0] == "compare") { return check(args) }
+        if args.len() > 0 && args[0] == "debug" { return debug_page(args) }
+        if args.len() > 0 && args[0] == "render" { return render_page(args) }
+        let usage = if std.os.macos() { "Usage: dormer check [PATH] | compare BEFORE AFTER | debug [PAGE] | render PAGE OUTPUT | list | mcp | session | TOOL [JSON]" } else { "Usage: dormer list | mcp | session | TOOL [JSON]" }
+        if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+            return if print_line(usage) { 0 } else { 1 }
+        }
         if args.len() == 0 || args.len() > 2 {
-            std.sys.Stdio.eprintln("usage: dormer list | mcp | session | TOOL [JSON]")
+            std.sys.Stdio.eprintln(usage)
             return 2
         }
         if args[0] == "mcp" || args[0] == "session" {
@@ -13,12 +36,12 @@ pub fn main() -> u8 {
                 if size == 0 { return 0 }
                 let request = kit.take(size)
                 let result = kit.next(args[0] == "mcp", request)
-                if !result.is_empty() { std.sys.Stdio.write_out("$result\n") catch { std.sys.IoError { .. } => { return 1 } } }
+                if !result.is_empty() && !print_line(result) { return 1 }
             }
         }
         let data = if args.len() > 1 { args[1].clone() } else { "{}" }
         let result = if args[0] == "list" { kit.catalog() } else { kit.call(args[0], data) }
-        std.sys.Stdio.write_out("$result\n") catch { std.sys.IoError { .. } => { return 1 } }
+        if !print_line(result) { return 1 }
         if args[0] != "list" && (std.json.Cursor.new(result).get_field("error") ?? .None).is_some() { 1 } else { 0 }
     }
 }

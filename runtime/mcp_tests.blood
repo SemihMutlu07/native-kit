@@ -24,7 +24,7 @@ test "MCP removes only the inline payload and preserves equal strings and sessio
 
 test "every registered tool uses explicit typed argument schemas" {
     let items = registry.entries()
-    assert items.len() == if std.os.macos() { 30 } else { 24 }
+    assert items.len() == if std.os.macos() { 37 } else { 24 }
     for item in items {
         assert item.tool.has_registered_keys()
         assert item.version == if item.domain == "scene" { 3 } else { 2 }
@@ -34,11 +34,21 @@ test "every registered tool uses explicit typed argument schemas" {
 test "protocol rejects unsupported routes and ambiguous scene operations" {
     for item in registry.entries() {
         let cases: Vec<str> = match item.tool.name {
-            "preview_open" => [r#"{"url":"about:blank","backend":"other"}"#, r#"{"url":"about:blank","clock":"paused"}"#],
-            "tab_fork" => [r#"{"newTabId":"child","cloneJsMode":"process"}"#],
+            "preview_check" => [r#"{"path":".","deep":true,"replay":"report.json"}"#, r#"{"path":".","timeoutMs":10}"#],
+            "preview_open" => [r#"{"url":"about:blank","backend":"other"}"#, r#"{"url":"about:blank","clock":"paused"}"#,
+                               r#"{"url":"about:blank","network":[]}"#, r#"{"url":"about:blank","backend":"scene","network":[]}"#],
+            "scene_query" => [r#"{"compact":true,"role":"button"}"#, r#"{"sinceSceneId":"s","selector":"button"}"#],
+            "scene_motion" => [r#"{"selector":"body","frameCount":601}"#,r#"{"selector":"body","fps":0}"#],
+            "scene_experiment" => [r#"{"variants":[]}"#, r#"{"variants":[""]}"#, r#"{"variants":[42]}"#],
+            "scene_timeline" => [r#"{"limit":201}"#, r#"{"offset":-1}"#],
+            "scene_seek" => [r#"{}"#, r#"{"step":16385}"#, r#"{"step":0.5}"#],
+            "tab_fork" => [r#"{"newTabId":"a","timelineId":"old"}"#, r#"{"newTabId":"child","cloneJsMode":"process"}"#],
             "scene_render" => [r#"{"sceneId":""}"#, r#"{"format":"iosurface","output":"/tmp/frame.png"}"#],
-            "clock_step" => [r#"{"mode":"manual","frames":1,"deltaMs":2}"#],
+            "clock_step" => [r#"{"mode":"manual","frames":1,"deltaMs":2}"#, r#"{"mode":"live","frames":1}"#],
             "media_transcode" => [
+                r#"{"path":"/source","output":"/out","codec":"hevc","audioPath":"/clip"}"#,
+                r#"{"sceneTabId":"t","frameCount":30,"output":"/out","codec":"hevc","audioOffsetMs":10}"#,
+                r#"{"sceneTabId":"t","frameCount":30,"output":"/out","codec":"h264","audioPath":"/clip","audioOffsetMs":9999999}"#,
                 r#"{"output":"/tmp/out.mp4","codec":"h264","sceneTabId":"demo"}"#,
                 r#"{"output":"/tmp/out.mp4","codec":"h264","sceneTabId":"demo","frameCount":0}"#,
                 r#"{"output":"/tmp/out.mp4","codec":"h264","sceneTabId":"demo","frameCount":3601}"#,
@@ -61,7 +71,7 @@ test "protocol rejects unsupported routes and ambiguous scene operations" {
     }
 }
 
-test "six Scene tools complete through JSON-RPC on a manual tab" {
+test "Scene tools complete through JSON-RPC on a manual tab" {
     if !std.os.macos() { return }
     provide { kit.Native } {
         let opened = kit.rpc(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"preview_open","arguments":{"backend":"scene","clock":"manual","url":"about:blank","width":160,"height":90}}}"#)
@@ -89,7 +99,14 @@ test "six Scene tools complete through JSON-RPC on a manual tab" {
 }
 
 test "Linux lists no Scene tools and rejects Scene-only options" {
-    for item in registry.entries() { assert std.os.macos() || item.domain != "scene" }
+    let linux = registry.platform_entries(false)
+    assert linux.len() == 24
+    for item in linux {
+        assert item.domain != "scene"
+        assert item.tool.name != "preview_check" && item.tool.name != "preview_compare"
+        for key in ["network", "audioPath", "audioOffsetMs"] { assert !item.tool.optional.contains(key) }
+    }
+    assert registry.platform_entries(true).len() == 37
     for args in [
         r#"{"url":"about:blank","backend":"scene"}"#,
         r#"{"url":"about:blank","clock":"manual"}"#,

@@ -2,10 +2,15 @@ namespace scene
 
 pub fn tools() -> Vec<contract.Tool> {
     [
-        contract.Tool { name: "scene_query", description: "Query the tab's typed SceneFrame arena without rasterizing. Returns capability='scene' on the Rust engine or 'wk_approx' on WebKit fallback.", required: [], optional: ["tabId", "role", "selector", "text", "rect", "interactiveOnly", "maxNodes"] },
+        contract.Tool { name: "scene_query", description: "Query the tab's typed SceneFrame arena without rasterizing. Returns capability='scene' on the Rust engine or 'wk_approx' on WebKit fallback. Use compact for small snapshots, then sinceSceneId for field changes.", required: [], optional: ["tabId", "role", "selector", "text", "rect", "interactiveOnly", "maxNodes", "compact", "sinceSceneId"] },
         contract.Tool { name: "scene_diff", description: "Compute structural diffs (added, removed, moved, resized, contrast, occlusion) between two SceneFrame snapshots.", required: ["fromSceneId", "toSceneId"], optional: ["includePixels", "threshold"] },
         contract.Tool { name: "scene_audit", description: "Audit the current SceneFrame for layout overlap, clipping, low contrast, orphan wraps, occlusion and undersized hit targets.", required: [], optional: ["tabId", "checks", "minApca", "minWcag", "minHitPx"] },
-        contract.Tool { name: "tab_fork", description: "Fork a Scene tab by replaying recorded operations against its original document. Only replay mode is supported.", required: ["newTabId"], optional: ["tabId", "cloneJsMode"] },
+        contract.Tool { name: "scene_timeline", description: "List a page of committed Scene operations, including changes without a render. Step zero is the loaded document. Values and expressions stay private.", required: [], optional: ["tabId", "offset", "limit"] },
+        contract.Tool { name: "scene_seek", description: "Restore a manual Scene tab to a committed step. Inspect it or fork to edit. Seek to lastStep to resume. Pass timelineId to reject stale requests.", required: ["step"], optional: ["tabId", "timelineId"] },
+        contract.Tool { name: "scene_export", description: "Save the current manual Scene timeline up to the cursor as a private, geometry-only offline HTML viewer. Use a new absolute .html output path. In-process only.", required: ["output"], optional: ["tabId"] },
+        contract.Tool { name: "scene_motion", description: "Track one element on a private manual Scene recording. Sample boxes and report jumps, reversals, removal, clipping and overlaps. Up to 600 frames, 60 fps by default.", required: ["selector"], optional: ["tabId","frameCount","fps","jumpPx"] },
+        contract.Tool { name: "scene_experiment", description: "Compare 1 to 32 CSS variants on an isolated manual Scene layout. Returns audit counts, lost controls and a zero-based bestIndex or null. Try a candidate with tab_fork css.", required: ["variants"], optional: ["tabId", "checks"] },
+        contract.Tool { name: "tab_fork", description: "Replay the current Scene state or an earlier manual step in a new independent tab.", required: ["newTabId"], optional: ["tabId", "cloneJsMode", "step", "timelineId", "css"] },
         contract.Tool { name: "clock_step", description: "Switch a scene tab between live and manual deterministic clocks, advancing timers, requestAnimationFrame and supported CSS transitions. Supply deltaMs or frames at 60 Hz.", required: ["mode"], optional: ["tabId", "deltaMs", "frames"] },
         contract.Tool { name: "scene_render", description: "Rasterize a SceneFrame on demand to a PNG or a single-use IOSurface handle for media_transcode.", required: [], optional: ["tabId", "sceneId", "output", "format", "marks"] },
     ]
@@ -17,12 +22,22 @@ priv fn valid_id(s: str) -> bool {
 
 pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
     if a.get_field("tabId")?.is_some() && !valid_id(a.str_or("tabId", "")?) { return "Invalid tabId" }
+    if a.get_field("timelineId")?.is_some() && (!valid_id(a.str_or("timelineId", "")?) || a.get_field("step")?.is_none()) { return "timelineId requires a step" }
+    if a.u64_or("step", 0)? > 16384 { return "Invalid step" }
+    let limit = a.u64_or("limit", 50)?
+    if limit < 1 || limit > 200 { return "Expected limit in 1..200" }
     if a.get_field("newTabId")?.is_some() && !valid_id(a.str_or("newTabId", "")?) { return "Invalid newTabId" }
     if a.get_field("fromSceneId")?.is_some() && !valid_id(a.str_or("fromSceneId", "")?) { return "Invalid fromSceneId" }
     if a.get_field("toSceneId")?.is_some() && !valid_id(a.str_or("toSceneId", "")?) { return "Invalid toSceneId" }
     if a.get_field("sceneId")?.is_some() && !valid_id(a.str_or("sceneId", "")?) { return "Invalid sceneId" }
     if a.get_field("deltaMs")?.is_some() && a.get_field("frames")?.is_some() { return "Choose deltaMs or frames" }
     if a.str_or("format", "png")? == "iosurface" && a.get_field("output")?.is_some() { return "Only PNG accepts output" }
+    if a.get_field("sinceSceneId")?.is_some() && !valid_id(a.str_or("sinceSceneId", "")?) { return "Invalid sinceSceneId" }
+    if a.bool_or("compact", false)? || a.get_field("sinceSceneId")?.is_some() {
+        for key in ["role", "selector", "text", "rect", "interactiveOnly"] {
+            if a.get_field(key)?.is_some() { return "Compact observations require an unfiltered query" }
+        }
+    }
     let max_nodes = a.u64_or("maxNodes", 500)?
     if max_nodes < 1 || max_nodes > 5000 { return "Expected maxNodes in 1..5000" }
     let min_hit = a.u64_or("minHitPx", 24)?
@@ -31,6 +46,11 @@ pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
     if min_apca < 0.0 || min_apca > 108.0 { return "Expected minApca in 0..108" }
     let min_wcag = a.f64_or("minWcag", 4.5)?
     if min_wcag < 1.0 || min_wcag > 21.0 { return "Expected minWcag in 1..21" }
+    let jump = a.f64_or("jumpPx", 48.0)?
+    if jump < 0.0 || jump > 4096.0 { return "Expected jumpPx in 0..4096" }
+    let samples = a.u64_or("frameCount", 60)?
+    let fps = a.u64_or("fps", 60)?
+    if samples < 1 || samples > 600 || fps < 1 || fps > 120 { return "Expected 1 to 600 frames and 1 to 120 fps" }
     let threshold = a.f64_or("threshold", 0.01)?
     if threshold < 0.0 || threshold > 1.0 { return "Expected threshold in 0..1" }
     let delta = a.f64_or("deltaMs", 0.0)?
@@ -43,6 +63,10 @@ pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
         if mode == "live" && (a.get_field("deltaMs")?.is_some() || a.get_field("frames")?.is_some()) {
             return "Use mode='manual' when stepping deltaMs or frames"
         }
+    }
+    if a.get_field("css")?.is_some() {
+        let css = a.str_or("css", "")?
+        if css.trim().is_empty() || css.len() > 16384 { return "Expected CSS up to 16 KiB" }
     }
     if a.get_field("cloneJsMode")?.is_some() {
         let js_mode = a.str_or("cloneJsMode", "")?

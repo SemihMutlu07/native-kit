@@ -1,0 +1,133 @@
+namespace web
+
+/// The same detector must still identify the same element after every deletion.
+fn minimize_script() -> str {
+    r#"
+    async function minimize(issues) {
+        const reduced = [], examples = new Map();
+        const work = issues.slice().sort((a,b) => (a.check==='overflow') - (b.check==='overflow'));
+        if (work.length > 8) report.warnings.push('Reduction limited to eight findings');
+        for (const original of work.slice(0,8)) {
+            const {page, width, height, variant, selector, check, startWidth} = original;
+            // Paths contain at most three actions. Try every ordered subsequence
+            // by size, including the empty one, in a fresh document.
+            let paths = [[]];
+            for (const step of original.steps) paths.push(...paths.map(p=>[...p,step]));
+            probe = {selector, check, found:false};
+            try {
+                for (const steps of paths.sort((a,b)=>a.length-b.length)) {
+                    const frame = await visit(page, startWidth || width, steps, height);
+                    if (!frame) continue;
+                    frame.width = width;
+                    void frame.offsetWidth;
+                    const doc = frame.contentDocument;
+                    if (variant === 'long-text') expandLabels(doc);
+                    const example = {page, width, height, variant, selector, check, steps, widths:[[width,width]]};
+                    if (startWidth) example.startWidth = startWidth;
+                    probe.found = false;
+                    diagnostics(doc, example);
+                    inspect(doc, example);
+                    if (!probe.found) continue;
+                    if (options.save && !['script_error', 'rejection', 'resource'].includes(check)) {
+                        const source = reduceLayout(doc, example);
+                        if (source) {
+                            if (!examples.has(source))
+                                examples.set(source, await window.webkit.messageHandlers.evidence.postMessage(source));
+                            example.html = examples.get(source);
+                        }
+                    }
+                    reduced.push(example);
+                    break;
+                }
+            } finally {
+                probe = null;
+                document.body.replaceChildren();
+            }
+        }
+        if (reduced.length < Math.min(8, work.length))
+            report.warnings.push('Some failures did not repeat during reduction');
+        return reduced;
+    }
+
+    function reduceLayout(source, example) {
+        // Build an inert copy, then check the serialized file again. Sandboxing
+        // also applies during reduction, before any example is saved.
+        const root = document.implementation.createHTMLDocument().importNode(source.documentElement,true);
+        const head = root.querySelector('head');
+        if (!head) return;
+        head.replaceChildren();
+        const policy = document.createElement('meta');
+        policy.httpEquiv = 'Content-Security-Policy';
+        policy.content = "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'";
+        head.append(policy);
+        root.querySelectorAll('script,link,style,base,object,embed,iframe,template,noscript,meta:not(head meta),svg,math').forEach(n=>n.remove());
+        const retained = new Set('class id style role dir lang type disabled hidden inert width height open checked selected for colspan rowspan tabindex'.split(' '));
+        for (const el of [root,...root.querySelectorAll('body,body *')]) {
+            if (el.localName === 'textarea' || el.hasAttribute('contenteditable')) el.textContent = '';
+            for (const key of el.getAttributeNames()) {
+                if (!retained.has(key) && !key.startsWith('aria-')) el.removeAttribute(key);
+            }
+            if (el.localName === 'a') el.setAttribute('href','#');
+        }
+        let rules = [];
+        for (const sheet of source.styleSheets) {
+            try {
+                for (const rule of sheet.cssRules)
+                    if (!/url\s*\(|@import|<\/style/i.test(rule.cssText)) rules.push(rule.cssText);
+            } catch { return; }
+        }
+        const style = document.createElement('style');
+        style.textContent = rules.join('\n');
+        head.append(style);
+        const frame = document.createElement('iframe');
+        frame.sandbox = 'allow-same-origin';
+        frame.width = example.width;
+        frame.height = example.height;
+        frame.style.border = 'none';
+        document.body.replaceChildren(frame);
+        const doc = frame.contentDocument;
+        const verify = () => {
+            probe.found = false;
+            inspect(doc, example);
+            return probe.found;
+        };
+        const load = markup => {
+            doc.open();
+            doc.write(markup);
+            doc.close();
+            void frame.offsetWidth;
+            return verify();
+        };
+        if (!load('<!doctype html>'+root.outerHTML)) return;
+        const target = doc.querySelector(example.selector);
+        if (!target) return;
+        // Delete groups first, then individual siblings and style rules.
+        function shrink(items, remove) {
+            let remaining = 80;
+            for (let size = items.length; size > 0; size = Math.floor(size/2)) {
+                for (let i=0; i<items.length;) {
+                    if (!remaining--) return;
+                    const undo = remove(i, size);
+                    if (verify()) items.splice(i,size);
+                    else {undo(); i+=size;}
+                }
+            }
+        }
+        const nodes = Array.from(doc.body.querySelectorAll('*')).filter(el => !el.contains(target));
+        shrink(nodes, (i,n) => {
+            const chunk=nodes.slice(i,i+n).filter(el=>el.isConnected);
+            const positions=chunk.map(el=>[el,el.parentNode,el.nextSibling]);
+            for (const el of chunk) el.remove();
+            return () => {for (const [el,parent,next] of positions.reverse()) parent.insertBefore(el,next);};
+        });
+        const output = doc.head.querySelector('style');
+        shrink(rules,(i,n)=>{
+            const previous = output.textContent;
+            output.textContent = rules.slice(0,i).concat(rules.slice(i+n)).join('\n');
+            return () => {output.textContent = previous;};
+        });
+        const html = '<!doctype html>'+doc.documentElement.outerHTML;
+        if (new TextEncoder().encode(html).length <= 131072 && load(html)) return html;
+    }
+    "#
+}

@@ -46,6 +46,7 @@ pub struct DomArena {
 #[derive(Debug, Clone, Default)]
 struct DocumentKeys {
     nodes: Vec<String>,
+    type_positions: Vec<u32>,
     ids: BTreeMap<String, NodeId>,
     labels: BTreeMap<String, Vec<NodeId>>,
 }
@@ -415,12 +416,13 @@ impl DomArena {
     fn collect_text(&self, id: NodeId, out: &mut String, skip_non_visual: bool) {
         match &self.nodes[id].kind {
             NodeKind::Text(t) => out.push_str(t),
-            NodeKind::Element { tag, .. } => {
+            NodeKind::Element { tag, attrs, .. } => {
                 if skip_non_visual
-                    && matches!(
-                        tag.as_str(),
-                        "script" | "style" | "head" | "title" | "meta" | "link" | "template"
-                    )
+                    && (attrs.contains_key("hidden")
+                        || matches!(
+                            tag.as_str(),
+                            "script" | "style" | "head" | "title" | "meta" | "link" | "template"
+                        ))
                 {
                     return;
                 }
@@ -516,6 +518,7 @@ impl DomArena {
         self.keys.get_or_init(|| {
             let mut keys = DocumentKeys {
                 nodes: vec![String::new(); self.nodes.len()],
+                type_positions: vec![0; self.nodes.len()],
                 ..Default::default()
             };
             self.collect_keys(self.doc_id, "", &mut keys);
@@ -525,6 +528,24 @@ impl DomArena {
 
     pub fn node_key(&self, id: NodeId) -> String {
         self.keys().nodes.get(id).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn type_position(&self, id: NodeId) -> u32 {
+        let Some(parent) = self.nodes[id].parent else {
+            return 1;
+        };
+        let rank = self.keys().type_positions[id];
+        if rank != 0 {
+            return rank;
+        }
+        // A detached subtree is outside the document's key index.
+        let tag = self.tag_name(id);
+        1 + self.nodes[parent]
+            .children
+            .iter()
+            .take_while(|&&c| c != id)
+            .filter(|&&c| self.tag_name(c) == tag)
+            .count() as u32
     }
 
     pub(crate) fn accessible_label(&self, id: NodeId) -> Option<String> {
@@ -587,6 +608,7 @@ impl DomArena {
                 format!("{prefix}{separator}{tag}[{index}]")
             };
             *index += 1;
+            keys.type_positions[id] = *index;
             // Only the first occurrence owns an HTML id. Keep later elements addressable.
             keys.nodes[id] = match self.attr(id, "id") {
                 Some(key)

@@ -1,0 +1,99 @@
+//! Small observations for incremental clients. Node keys survive arena reindexing.
+use super::{err, EngineState, SceneFrame};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+// The renderer emits a node immediately before its first visible child.
+pub(super) fn has_children(frame: &SceneFrame, id: usize) -> bool {
+    frame
+        .nodes
+        .get(id + 1)
+        .is_some_and(|child| child.parent == id as isize)
+}
+
+pub(super) fn rows(frame: &SceneFrame) -> Vec<Value> {
+    frame
+        .nodes
+        .iter()
+        .map(|n| {
+            let r = n.box_rect;
+            let name = if has_children(frame, n.id) && !n.interactive && n.text.is_none() {
+                ""
+            } else {
+                &n.name
+            };
+            json!({"nodeKey":n.node_key,"tag":n.tag,"role":n.role,"name":name,
+            "box":[r.x,r.y,r.w,r.h],"interactive":n.interactive,"disabled":n.disabled})
+        })
+        .collect()
+}
+
+pub(super) fn delta(previous: &[Value], current: &[Value], limit: usize) -> Value {
+    let mut older: HashMap<_, _> = previous
+        .iter()
+        .map(|v| (v["nodeKey"].as_str().unwrap(), v))
+        .collect();
+    let (mut added, mut changed, mut removed) = (vec![], vec![], vec![]);
+    let mut total = 0;
+    for now in current {
+        let key = now["nodeKey"].as_str().unwrap();
+        match older.remove(key) {
+            None => {
+                total += 1;
+                if total <= limit {
+                    added.push(now);
+                }
+            }
+            Some(old) if old != now => {
+                total += 1;
+                if total <= limit {
+                    let mut patch = json!({"nodeKey":key});
+                    for (field, value) in now.as_object().unwrap() {
+                        if value != &old[field] {
+                            patch[field] = value.clone();
+                        }
+                    }
+                    changed.push(patch);
+                }
+            }
+            _ => {}
+        }
+    }
+    for node in previous {
+        let key = node["nodeKey"].as_str().unwrap();
+        if older.contains_key(key) {
+            total += 1;
+            if total <= limit {
+                removed.push(key);
+            }
+        }
+    }
+    json!({"added":added,"changed":changed,"removed":removed,"truncated":total>limit})
+}
+
+impl EngineState {
+    pub(super) fn observation(&self, frame: &SceneFrame, args: &Value, limit: usize) -> Value {
+        let mut result = if let Some(id) = args.get("sinceSceneId").and_then(Value::as_str) {
+            let Some(old) = self.frame(id).filter(|f| f.tab_id == frame.tab_id) else {
+                return err(
+                    "unknown_scene",
+                    "Previous frame is missing or belongs to another tab",
+                );
+            };
+            let mut patch = delta(&rows(old), &rows(frame), limit);
+            patch["fromSceneId"] = json!(id);
+            patch["contentChanged"] = json!(old.content_hash != frame.content_hash);
+            patch
+        } else {
+            let mut nodes = rows(frame);
+            let truncated = nodes.len() > limit;
+            nodes.truncate(limit);
+            json!({"nodes":nodes,"truncated":truncated})
+        };
+        result["tabId"] = json!(frame.tab_id);
+        result["sceneId"] = json!(frame.scene_id);
+        result["capability"] = json!(frame.capability);
+        result["viewport"] = json!(frame.viewport);
+        result
+    }
+}
