@@ -253,3 +253,27 @@ fn live_history_does_not_tick_on_inspection_and_randomness_blocks_seek() {
         assert_eq!(e.call(name, &args)["code"], "replay_failed");
     }
 }
+
+#[test]
+fn debug_text_and_waits_follow_rendered_visibility_after_seek() {
+    let mut e = manual();
+    let code = r#"document.body.innerHTML='<style>.gone{display:none}section{display:flex;gap:20px}</style><section><span>Task</span><span>Today</span></section><p class=gone>Later</p><i style="visibility:hidden">Secret</i><input type=password value=private>'"#;
+    call(&mut e, "preview_evaluate", json!({"expression":code}));
+    assert_eq!(
+        call(&mut e, "preview_snapshot", json!({}))["visibleText"],
+        "Task Today"
+    );
+    let wait = json!({"condition":"text","value":"Later"});
+    assert_eq!(e.call("preview_wait_for", &wait)["code"], "timeout");
+    call(
+        &mut e,
+        "preview_evaluate",
+        json!({"expression":"document.querySelector('p').removeAttribute('class')"}),
+    );
+    assert_eq!(
+        call(&mut e, "preview_wait_for", wait.clone())["value"],
+        true
+    );
+    call(&mut e, "scene_seek", json!({"step":1}));
+    assert_eq!(e.call("preview_wait_for", &wait)["code"], "timeout");
+}

@@ -597,6 +597,27 @@ impl SceneTab {
         result.map_err(|e| err("javascript", &e))
     }
 
+    // Use the same text runs as the renderer. DOM descendants alone include
+    // CSS-hidden labels and join adjacent flex children into a single word.
+    fn displayed_text(&self) -> String {
+        let frame = &self.latest_frame;
+        let mut out = String::new();
+        for item in &frame.display_list.items {
+            if let scene_ir::DisplayItem::TextLine { node_id, text, .. } = item {
+                if frame.nodes[*node_id].tag == "input" {
+                    continue;
+                }
+                for word in text.split_whitespace() {
+                    if !out.is_empty() {
+                        out.push(' ');
+                    }
+                    out.push_str(word);
+                }
+            }
+        }
+        out
+    }
+
     fn status(&self) -> Value {
         let mut out = json!({
             "tabId": self.tab_id,
@@ -1250,7 +1271,6 @@ impl EngineState {
         let frame = Arc::clone(&tab.latest_frame);
         let mut out = tab.status();
         let map = out.as_object_mut().unwrap();
-        let body_id = tab.dom.find_first_tag("body").unwrap_or(tab.dom.doc_id);
         map.insert(
             "dom".into(),
             json!(tab
@@ -1262,12 +1282,7 @@ impl EngineState {
         );
         map.insert(
             "visibleText".into(),
-            json!(tab
-                .dom
-                .visible_text(body_id)
-                .chars()
-                .take(20000)
-                .collect::<String>()),
+            json!(tab.displayed_text().chars().take(20000).collect::<String>()),
         );
         let interactive: Vec<Value> = frame.nodes.iter().filter(|n| n.interactive).map(|n| json!({
             "ref": n.node_key, "locator": n.locator.clone().unwrap_or_default(), "mark": n.mark.unwrap_or(0),
@@ -1342,7 +1357,7 @@ impl EngineState {
             };
             let ok = match cond {
                 "url" => tab.visible_url.contains(value),
-                "text" => tab.dom.visible_text(tab.dom.doc_id).contains(value),
+                "text" => tab.displayed_text().contains(value),
                 "selector" => find_dom_node_by_selector(&tab.dom, value).is_some(),
                 _ => true,
             };

@@ -11,7 +11,7 @@ pub(super) fn add_style(dom: &mut DomArena, css: &str) -> Result<(), String> {
         return Err("Expected CSS rules up to 16 KiB".into());
     }
     let root = dom.find_first_tag("body").ok_or("Missing document body")?;
-    let style = dom.create_element("style".into(), BTreeMap::new());
+    let style = dom.create_element("style", BTreeMap::new());
     dom.append_child(root, style);
     dom.set_text_content(style, css);
     dom.check().map_err(String::from)
