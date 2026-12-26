@@ -131,15 +131,20 @@ pub fn script(name: str) -> str {
             }
             // WebKitGTK moves DOM focus without firing the focus event, so onfocus handlers never run.
             // Focus as usual, and fire focus ourselves only when the engine did not.
-            function focusElement(target) {
+            async function focusElement(target) {
+              const root = target.getRootNode();
+              const isActive = () => root.activeElement===target || target.ownerDocument.activeElement===target;
+              // Focusing the element that already has focus fires no focus event, so none is added.
+              if (isActive()) { target.focus(); return; }
               let fired = false;
               const seen = () => { fired = true; };
               target.addEventListener('focus', seen);
               target.focus();
+              // WebKit can deliver the focus event a little after focus() returns, so wait briefly for it.
+              const end = performance.now()+250;
+              while (!fired && performance.now()<end) await new Promise(done=>setTimeout(done,10));
               target.removeEventListener('focus', seen);
-              const root = target.getRootNode();
-              if (!fired && (root.activeElement===target || target.ownerDocument.activeElement===target))
-                target.dispatchEvent(new FocusEvent('focus'));
+              if (!fired && isActive()) target.dispatchEvent(new FocusEvent('focus'));
             }
             checkTarget();
             if (action==='select_option') {
@@ -168,7 +173,7 @@ pub fn script(name: str) -> str {
                 checkTarget();
                 if (locator) reveal();
               }
-              if (action==='press_key' && locator) focusElement(el);
+              if (action==='press_key' && locator) await focusElement(el);
               checkTarget();
               const r = el===window ? {x:0,y:0,width:innerWidth,height:innerHeight} :
                 boxOf(el,locator && action!=='press_key');
@@ -198,9 +203,9 @@ pub fn script(name: str) -> str {
             }
             if (action==='right_click') el.dispatchEvent(new MouseEvent('contextmenu',{button:2,bubbles:true,cancelable:true}));
             if (action==='scroll') el.scrollBy({left:deltaX,top:deltaY,behavior:'instant'});
-            if (action==='click') { el.scrollIntoView({block:'nearest'}); focusElement(el); el.click(); }
+            if (action==='click') { el.scrollIntoView({block:'nearest'}); await focusElement(el); el.click(); }
             if (action==='type') {
-              focusElement(el);
+              await focusElement(el);
               checkTarget();
               if (el.isContentEditable) el.textContent = (clear?'':el.textContent)+text;
               else {
