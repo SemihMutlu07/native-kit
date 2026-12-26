@@ -616,6 +616,34 @@ static int EncodeAudio(Sink *sink, AVFrame *decoded, AVRational time_base) {
         sink->error = "Cannot allocate audio buffer";
         return 0;
     }
+    // Keep gaps in the source timeline as silence, so later audio stays aligned with the video.
+    if (decoded && sink->apts != AV_NOPTS_VALUE) {
+        int64_t ts = decoded->best_effort_timestamp;
+        if (ts != AV_NOPTS_VALUE) {
+            int64_t want = av_rescale_q(ts, time_base, sink->aenc->time_base) -
+                av_rescale_q(sink->origin, AV_TIME_BASE_Q, sink->aenc->time_base);
+            int64_t have = sink->apts + av_audio_fifo_size(sink->fifo);
+            int64_t gap = want - have;
+            if (gap > 1 && gap < sink->aenc->sample_rate * 30) {
+                uint8_t **silence = NULL;
+                int silence_line = 0;
+                if (av_samples_alloc_array_and_samples(&silence, &silence_line, sink->aenc->ch_layout.nb_channels,
+                        (int)gap, sink->aenc->sample_fmt, 0) < 0) {
+                    sink->error = "Cannot allocate audio buffer";
+                    av_freep(&out[0]); av_freep(&out);
+                    return 0;
+                }
+                av_samples_set_silence(silence, 0, (int)gap, sink->aenc->ch_layout.nb_channels, sink->aenc->sample_fmt);
+                if (av_audio_fifo_write(sink->fifo, (void **)silence, (int)gap) != gap) {
+                    sink->error = "Cannot buffer audio";
+                    av_freep(&silence[0]); av_freep(&silence);
+                    av_freep(&out[0]); av_freep(&out);
+                    return 0;
+                }
+                av_freep(&silence[0]); av_freep(&silence);
+            }
+        }
+    }
     int converted = swr_convert(sink->swr, out, capacity,
         decoded ? (const uint8_t **)decoded->data : NULL, decoded ? decoded->nb_samples : 0);
     if (converted < 0) { sink->error = "Cannot convert audio"; av_freep(&out[0]); av_freep(&out); return 0; }
@@ -759,7 +787,9 @@ static JVal *TranscodeRun(Video *video, JVal *args, const char *path, const char
         }
     }
     for (;;) {
-        if (av_read_frame(input, packet) < 0) {
+        int read = av_read_frame(input, packet);
+        if (read < 0) {
+            if (read != AVERROR_EOF) { reason = g_strdup("Cannot read media"); goto failed; }
             avcodec_send_packet(vdec, NULL);
             if (adec) avcodec_send_packet(adec, NULL);
             for (;;) {

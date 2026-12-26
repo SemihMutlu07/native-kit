@@ -41,9 +41,11 @@ struct Tab {
     // Delayed check for a URI change that may be a same-document history traversal.
     guint nav_settle;
     int width, height;
+    char *hook;
 };
 
 static GHashTable *tabs;
+static void TabDispose(Tab *tab);
 static int gtk_ready;
 
 static JVal *OkResult(void) {
@@ -158,6 +160,13 @@ static JVal *TabStatus(Tab *tab) {
 
 // Hidden tabs live in a GtkOffscreenWindow: no compositor surface, no focus.
 // Visible tabs live in a real GtkWindow.
+static gboolean OnWindowDelete(GtkWidget *widget, GdkEvent *event, gpointer data) {
+    (void)widget; (void)event;
+    Tab *tab = data;
+    if (!tab->dead) TabDispose(tab);
+    return TRUE;
+}
+
 static void BuildWindow(Tab *tab, int visible) {
     GtkWidget *web = tab->web ? GTK_WIDGET(tab->web) : NULL;
     int held = 0;
@@ -175,6 +184,7 @@ static void BuildWindow(Tab *tab, int visible) {
         holder = gtk_window_new(GTK_WINDOW_TOPLEVEL);
         gtk_window_set_title(GTK_WINDOW(holder), "Dormer");
         gtk_window_set_default_size(GTK_WINDOW(holder), tab->width, tab->height);
+        g_signal_connect(holder, "delete-event", G_CALLBACK(OnWindowDelete), tab);
     } else {
         holder = gtk_offscreen_window_new();
     }
@@ -541,14 +551,12 @@ static JVal *DoScroll(Tab *tab, JVal *args, double x, double y) {
     GtkWidget *widget = GTK_WIDGET(tab->web);
     GdkWindow *window = gtk_widget_get_window(widget);
     if (!window) return Failure("Missing window");
-    double scale = gtk_widget_get_scale_factor(widget);
-    if (scale <= 0) scale = 1;
     double deltaX = jgetn(args, "deltaX", 0), deltaY = jgetn(args, "deltaY", 0);
     GdkEvent *event = gdk_event_new(GDK_SCROLL);
     event->scroll.window = g_object_ref(window);
     event->scroll.time = GDK_CURRENT_TIME;
-    event->scroll.x = x / scale;
-    event->scroll.y = y / scale;
+    event->scroll.x = x;
+    event->scroll.y = y;
     event->scroll.direction = GDK_SCROLL_SMOOTH;
     // WebKitGTK converts smooth scroll units separately on each viewport axis.
     event->scroll.delta_x = deltaX / floor(pow(MAX(1, gtk_widget_get_allocated_width(widget)), 2.0 / 3.0));
@@ -561,8 +569,6 @@ static JVal *DoPointer(Tab *tab, JVal *args, double x, double y) {
     const char *action = jgets(args, "action");
     if (!action) action = "click";
     int width = tab->width, height = tab->height;
-    double scale = gtk_widget_get_scale_factor(GTK_WIDGET(tab->web));
-    if (scale <= 0) scale = 1;
     GtkWidget *widget = GTK_WIDGET(tab->web);
     GdkWindow *window = gtk_widget_get_window(widget);
     if (!window) return Failure("Missing window");
@@ -576,10 +582,10 @@ static JVal *DoPointer(Tab *tab, JVal *args, double x, double y) {
                 GdkEvent *motion = gdk_event_new(GDK_MOTION_NOTIFY);
                 motion->motion.window = g_object_ref(window);
                 motion->motion.time = GDK_CURRENT_TIME;
-                motion->motion.x = x / scale;
-                motion->motion.y = y / scale;
-                motion->motion.x_root = x / scale;
-                motion->motion.y_root = y / scale;
+                motion->motion.x = x;
+                motion->motion.y = y;
+                motion->motion.x_root = x;
+                motion->motion.y_root = y;
                 Dispatch(tab, motion, PointerDevice(window));
                 break;
             }
@@ -587,10 +593,10 @@ static JVal *DoPointer(Tab *tab, JVal *args, double x, double y) {
             GdkEvent *event = gdk_event_new(type);
             event->button.window = g_object_ref(window);
             event->button.time = GDK_CURRENT_TIME;
-            event->button.x = x / scale;
-            event->button.y = y / scale;
-            event->button.x_root = x / scale;
-            event->button.y_root = y / scale;
+            event->button.x = x;
+            event->button.y = y;
+            event->button.x_root = x;
+            event->button.y_root = y;
             event->button.button = 1;
             event->button.state = 0;
             Dispatch(tab, event, PointerDevice(window));
@@ -1478,6 +1484,7 @@ static void TabDispose(Tab *tab) {
     g_free(tab->upload_root);
     g_free(tab->download_dir);
     g_free(tab->profile);
+    g_free(tab->hook);
     if (tab->nav_settle) g_source_remove(tab->nav_settle);
     g_free(tab->history_uri);
     g_free(tab->nav_from_uri);
@@ -1528,7 +1535,7 @@ static void Popup(Tab *parent, const char *url) {
     PopupCtx *ctx = g_new0(PopupCtx, 1);
     ctx->parent = TabRef(parent);
     ctx->key = g_strdup(uuid);
-    Open(uuid, args, "", 15, Reply_New(PopupDone, ctx));
+    Open(uuid, args, parent->hook ? parent->hook : "", 15, Reply_New(PopupDone, ctx));
     jfree(args);
     g_free(uuid);
 }
@@ -1668,6 +1675,7 @@ static void Open(const char *key, JVal *args, const char *hook, double timeout, 
     tab->origin = locked ? g_strdup(url) : NULL;
     tab->width = (int)jgetn(args, "width", 1024);
     tab->height = (int)jgetn(args, "height", 768);
+    tab->hook = g_strdup(hook ? hook : "");
     tab->console = g_ptr_array_new_with_free_func((GDestroyNotify)jfree);
     tab->messages = g_ptr_array_new_with_free_func((GDestroyNotify)jfree);
     tab->network = g_ptr_array_new_with_free_func((GDestroyNotify)jfree);
@@ -1862,6 +1870,9 @@ static void Navigate(Tab *tab, const char *name, const char *url, double timeout
     tab->nav_reply = ctx->timed;
     g_free(tab->nav_from_uri);
     tab->nav_from_uri = g_strdup(webkit_web_view_get_uri(tab->web));
+    if ((strcmp(name, "preview_back") == 0 || strcmp(name, "preview_forward") == 0) &&
+        tab->history_uri && tab->nav_from_uri && g_strcmp0(tab->history_uri, tab->nav_from_uri) == 0 && !tab->nav_settle)
+        tab->nav_settle = g_timeout_add(150, OnSameDocumentSettle, tab);
     if (strcmp(name, "preview_back") == 0) webkit_web_view_go_back(tab->web);
     else if (strcmp(name, "preview_forward") == 0) webkit_web_view_go_forward(tab->web);
     else if (strcmp(name, "preview_reload") == 0) webkit_web_view_reload(tab->web);

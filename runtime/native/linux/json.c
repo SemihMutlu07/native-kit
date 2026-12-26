@@ -294,7 +294,7 @@ static JVal *ParseValue(Parser *p) {
             memcpy(buf, p->text + start, n);
             buf[n] = 0;
             char *end = NULL;
-            double d = strtod(buf, &end);
+            double d = g_ascii_strtod(buf, &end);
             if (end && *end == 0) value = jnum(d);
         }
     }
@@ -342,7 +342,10 @@ static void EncodeValue(GString *out, const JVal *value) {
             if (!isfinite(d)) { g_string_append(out, "null"); break; }
             if (d == floor(d) && fabs(d) < 9007199254740992.0)
                 g_string_append_printf(out, "%.0f", d);
-            else g_string_append_printf(out, "%.17g", d);
+            else {
+                char buf[G_ASCII_DTOSTR_BUF_SIZE];
+                g_string_append(out, g_ascii_dtostr(buf, sizeof buf, d));
+            }
             break;
         }
         case J_STR: EncodeString(out, value->str); break;
