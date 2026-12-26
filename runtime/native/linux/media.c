@@ -487,6 +487,7 @@ typedef struct {
     const char *error;
     AVAudioFifo *fifo;
     int vaapi;
+    int64_t frames;
 } Sink;
 
 static int WriteReady(Sink *sink) {
@@ -521,6 +522,7 @@ static int WriteReady(Sink *sink) {
 }
 
 static int EncodeVideo(Sink *sink, AVFrame *decoded) {
+    sink->frames++;
     AVFrame *frame = sink->vframe;
     av_frame_unref(frame);
     frame->width = sink->venc->width;
@@ -624,17 +626,24 @@ static int EncodeAudio(Sink *sink, AVFrame *decoded, AVRational time_base) {
                 av_rescale_q(sink->origin, AV_TIME_BASE_Q, sink->aenc->time_base);
             int64_t have = sink->apts + av_audio_fifo_size(sink->fifo);
             int64_t gap = want - have;
-            if (gap > 1 && gap < sink->aenc->sample_rate * 30) {
+            if (gap > 1) {
                 uint8_t **silence = NULL;
                 int silence_line = 0;
+                int chunk = (int)(gap > sink->aenc->sample_rate ? sink->aenc->sample_rate : gap);
                 if (av_samples_alloc_array_and_samples(&silence, &silence_line, sink->aenc->ch_layout.nb_channels,
-                        (int)gap, sink->aenc->sample_fmt, 0) < 0) {
+                        chunk, sink->aenc->sample_fmt, 0) < 0) {
                     sink->error = "Cannot allocate audio buffer";
                     av_freep(&out[0]); av_freep(&out);
                     return 0;
                 }
-                av_samples_set_silence(silence, 0, (int)gap, sink->aenc->ch_layout.nb_channels, sink->aenc->sample_fmt);
-                if (av_audio_fifo_write(sink->fifo, (void **)silence, (int)gap) != gap) {
+                av_samples_set_silence(silence, 0, chunk, sink->aenc->ch_layout.nb_channels, sink->aenc->sample_fmt);
+                int ok = 1;
+                for (int64_t left = gap; left > 0 && ok; ) {
+                    int n = (int)(left > chunk ? chunk : left);
+                    if (av_audio_fifo_write(sink->fifo, (void **)silence, n) != n) ok = 0;
+                    left -= n;
+                }
+                if (!ok) {
                     sink->error = "Cannot buffer audio";
                     av_freep(&silence[0]); av_freep(&silence);
                     av_freep(&out[0]); av_freep(&out);
@@ -808,7 +817,9 @@ static JVal *TranscodeRun(Video *video, JVal *args, const char *path, const char
             break;
         }
         if (packet->stream_index == video->video_index) {
-            if (avcodec_send_packet(vdec, packet) >= 0)
+            int sent = avcodec_send_packet(vdec, packet);
+            if (sent < 0 && sent != AVERROR(EAGAIN)) { reason = g_strdup("Cannot decode video"); av_packet_unref(packet); goto failed; }
+            if (sent >= 0)
                 while (avcodec_receive_frame(vdec, decoded) == 0) {
                     if (!EncodeVideo(&sink, decoded)) { av_packet_unref(packet); goto failed; }
                 }
@@ -837,6 +848,12 @@ static JVal *TranscodeRun(Video *video, JVal *args, const char *path, const char
             if (avcodec_send_frame(sink.aenc, frame) < 0) { reason = g_strdup("Encoder rejected audio frame"); goto failed; }
             if (!WriteReady(&sink)) goto failed;
         }
+    }
+    {
+        int64_t expected = vstream->nb_frames;
+        if (expected <= 0 && video->fps > 0 && vstream->duration > 0)
+            expected = llround(vstream->duration * av_q2d(vstream->time_base) * video->fps);
+        if (expected > 0 && sink.frames + 1 < expected) { reason = g_strdup("Video ended before its declared length"); goto failed; }
     }
     if (!FlushEncoder(&sink, sink.venc)) goto failed;
     if (sink.aenc && !FlushEncoder(&sink, sink.aenc)) goto failed;

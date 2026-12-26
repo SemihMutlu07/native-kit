@@ -1566,6 +1566,7 @@ static void OpenDone(void *ud, JVal *result) {
     Reply_Send(reply, result);
     if (ctx->store) g_object_unref(ctx->store);
     g_free(ctx->url);
+    if (ctx->store) TabUnref(ctx->tab);
     g_free(ctx);
 }
 
@@ -1575,6 +1576,7 @@ static void OpenStart(OpenCtx *ctx) {
         Reply_Send(ctx->reply, Failure("Cannot open tab"));
         if (ctx->store) g_object_unref(ctx->store);
         g_free(ctx->url);
+        if (ctx->store) TabUnref(ctx->tab);
         g_free(ctx);
         return;
     }
@@ -1603,6 +1605,16 @@ static void OpenFilterDone(GObject *source, GAsyncResult *res, gpointer data) {
         if (error) g_error_free(error);
         if (ctx->store) g_object_unref(ctx->store);
         g_free(ctx->url);
+        TabUnref(ctx->tab);
+        g_free(ctx);
+        return;
+    }
+    if (ctx->tab->dead) {
+        webkit_user_content_filter_unref(filter);
+        Reply_Send(ctx->reply, Failure("Tab closed"));
+        if (ctx->store) g_object_unref(ctx->store);
+        g_free(ctx->url);
+        TabUnref(ctx->tab);
         g_free(ctx);
         return;
     }
@@ -1802,6 +1814,7 @@ static void Open(const char *key, JVal *args, const char *hook, double timeout, 
         g_free(dir);
         ctx->store = g_object_ref(store);
         GBytes *source = g_bytes_new(rules, strlen(rules));
+        TabRef(tab);
         webkit_user_content_filter_store_save(store, "dormer.assets.v2", source, NULL, OpenFilterDone, ctx);
         g_bytes_unref(source);
         g_object_unref(store);

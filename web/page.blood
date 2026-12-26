@@ -140,6 +140,8 @@ pub fn script(name: str) -> str {
               const seen = () => { fired = true; };
               target.addEventListener('focus', seen);
               target.focus();
+              // An element that cannot take focus fires no focus event, so do not wait for one.
+              if (!isActive()) { target.removeEventListener('focus', seen); return; }
               // WebKit can deliver the focus event a little after focus() returns, so wait briefly for it.
               const end = performance.now()+250;
               while (!fired && performance.now()<end) await new Promise(done=>setTimeout(done,10));
