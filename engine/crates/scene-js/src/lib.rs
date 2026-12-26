@@ -111,7 +111,7 @@ pub struct QuickJsEngine {
 struct Budget {
     interrupt: Cell<Instant>,
     hard_stop: Cell<Instant>,
-    boot_cpu_stop: Cell<Option<Duration>>,
+    cpu_stop: Cell<Option<Duration>>,
 }
 
 #[cfg(feature = "quickjs")]
@@ -132,7 +132,7 @@ impl Budget {
     }
 
     // Consult the CPU clock only when the wall deadline expires. A background
-    // thread can be descheduled during startup, but the graph still has a hard stop.
+    // thread can be descheduled mid-turn, but the wall limit still applies.
     fn expired(&self) -> bool {
         let now = Instant::now();
         if now < self.interrupt.get() {
@@ -140,7 +140,7 @@ impl Budget {
         }
         if now < self.hard_stop.get() {
             if let Some(left) = self
-                .boot_cpu_stop
+                .cpu_stop
                 .get()
                 .and_then(|stop| stop.checked_sub(Self::thread_cpu()?))
             {
@@ -152,15 +152,21 @@ impl Budget {
     }
 
     fn start(&self, module: bool) {
-        self.boot_cpu_stop.set(None);
-        let stop = Instant::now()
-            + if module {
-                Duration::from_secs(2)
-            } else {
-                JS_BUDGET
-            };
+        let stop = Instant::now() + Duration::from_secs(2);
         self.hard_stop.set(stop);
-        self.interrupt.set(stop);
+        if module {
+            self.cpu_stop.set(None);
+            self.interrupt.set(stop);
+        } else {
+            self.start_execution(JS_BUDGET);
+        }
+    }
+
+    fn start_execution(&self, duration: Duration) {
+        self.interrupt
+            .set((Instant::now() + duration).min(self.hard_stop.get()));
+        self.cpu_stop
+            .set(Self::thread_cpu().map(|now| now + duration));
     }
 
     // Static and dynamic imports may load nested dependencies. Pause only the
@@ -169,10 +175,10 @@ impl Budget {
         let start = Instant::now();
         let stop = self.hard_stop.get();
         let deadline = self.interrupt.replace(stop);
-        let cpu = self.boot_cpu_stop.take();
+        let cpu = self.cpu_stop.take();
         let before = cpu.and_then(|_| Self::thread_cpu());
         let result = load();
-        self.boot_cpu_stop.set(cpu.map(|limit| {
+        self.cpu_stop.set(cpu.map(|limit| {
             let spent = before
                 .zip(Self::thread_cpu())
                 .map_or(Duration::ZERO, |(a, b)| b.saturating_sub(a));
@@ -432,7 +438,7 @@ impl QuickJsEngine {
         let budget = Rc::new(Budget {
             interrupt: Cell::new(Instant::now()),
             hard_stop: Cell::new(Instant::now()),
-            boot_cpu_stop: Cell::new(None),
+            cpu_stop: Cell::new(None),
         });
         let timer = budget.clone();
         rt.set_interrupt_handler(Some(Box::new(move || timer.expired())));
@@ -473,14 +479,7 @@ impl QuickJsEngine {
                     return Err("Module compilation timed out".into());
                 }
                 // Compiling the trusted local dependency graph has its own budget.
-                self.budget
-                    .interrupt
-                    .set((Instant::now() + execution).min(self.budget.hard_stop.get()));
-                if boot {
-                    self.budget
-                        .boot_cpu_stop
-                        .set(Budget::thread_cpu().map(|time| time + execution));
-                }
+                self.budget.start_execution(execution);
                 entry.eval().map_err(js_error)?.1.into_value()
             } else {
                 // Classic scripts are not strict unless they say so. Modules always are.
@@ -854,6 +853,20 @@ mod tests {
             0.0,
         )
         .unwrap();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn ordinary_turns_do_not_spend_script_cpu_on_blocked_time() {
+        let mut js = make_engine().unwrap();
+        js.bind_text(Box::new(|_| {
+            std::thread::sleep(JS_BUDGET + Duration::from_millis(25));
+            Some("ready".into())
+        }))
+        .unwrap();
+        let code = "__dormerText(0); for(let i=0; i<50000; i++) {}";
+        js.script(code, 0.0).unwrap();
+        js.module("kit://app/later.js", code, 0.0).unwrap();
     }
 
     #[test]
