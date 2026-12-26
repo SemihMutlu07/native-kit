@@ -35,6 +35,22 @@ The interaction pass starts at 390 and 1280 px and adds up to four widths where 
 
 For agents, use `--json` or call `preview_check` with `{"path":"./dist","deep":true}`. Optional `directory` and `replay` map to `--save` and `--replay`. The CLI exits **0** for a pass, **1** for findings, and **2** for an incomplete run or invalid request. Width ranges include both endpoints. Use the finding’s `height`. When `startWidth` is present, run the steps at that width before resizing. MCP clients can set `timeoutMs` from 100 to 60000.
 
+### Test a slow or offline API
+
+Supply a JSON array to `dormer debug ./index.html --network routes.json` or `dormer check ./dist --network routes.json`. Agents pass the array as `network` on a manual Scene `preview_open` or on `preview_check`. Here is a failed first request followed by a successful retry.
+
+```json
+[
+  {"url":"/cart","status":503,"delayMs":20},
+  {"url":"/cart","body":"{\"count\":3}","delayMs":120},
+  {"url":"/payment","method":"POST","offline":true}
+]
+```
+
+The fixture intercepts `fetch` before app startup. Matching uses the method and URL including the query. Repeated requests consume matching entries in order and reuse the last. Missing routes reject locally. WebKit flags them as incomplete. Request bodies, streaming and XHR are outside this simulation.
+
+Scene uses its manual clock for delays. Step through responses, fork with requests pending, or read timings in `preview_trace`. WebKit uses elapsed time and flags requests still pending after its settling window. Reports omit fixture bodies. Pass the same file when replaying a check. Use up to 128 entries and 256 KiB.
+
 ### Compare two builds
 
 ```sh

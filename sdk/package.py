@@ -76,7 +76,8 @@ def ts_type(schema):
     if schema.get('type') == 'array':
         return f"Array<{ts_type(schema['items'])}>"
     if schema.get('type') == 'object' and 'properties' in schema:
-        fields = '; '.join(f'{k}: {ts_type(v)}' for k, v in schema['properties'].items())
+        fields = '; '.join(k + (': ' if k in schema.get('required', []) else '?: ') + ts_type(v)
+                           for k, v in schema['properties'].items())
         return f'{{ {fields} }}'
     return {None: 'unknown', 'object': 'Record<string, string>', 'integer': 'number', 'number': 'number',
             'string': 'string', 'boolean': 'boolean'}[schema.get('type')]
@@ -123,7 +124,7 @@ def declarations(catalog):
             'export type ComparisonReport = Omit<CheckReport, "issues"> & {comparison: true; issues: ComparisonIssue[]};',
             'export type MinimalCase = Omit<CheckIssue, "detail" | "screenshot" | "screenshotY"> & {html?: string};',
             'export interface CheckReport {',
-            '  minimized?: MinimalCase[];',
+            '  minimized?: MinimalCase[]; networkMocked: boolean;',
             '  version: 1; backend: "wk"; input: "synthetic"; status: "pass" | "fail" | "incomplete";',
             '  pages: number; height: number; layouts: number; states: number; actions: number;',
             '  limited: boolean; warnings: string[]; incomplete: string[]; issues: CheckIssue[];',

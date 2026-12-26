@@ -1,6 +1,6 @@
 namespace cli
 
-fn check(args: Vec<str>) -> u8 needs { kit.Native, std.sys.Stdio } {
+fn check(args: Vec<str>) -> u8 needs { kit.Native, std.sys.Stdio, std.sys.Fs } {
     let comparing = args[0] == "compare"
     let baseline = ""
     let path = ""
@@ -8,11 +8,19 @@ fn check(args: Vec<str>) -> u8 needs { kit.Native, std.sys.Stdio } {
     let deep = args.contains("--deep")
     let minimize = args.contains("--minimize")
     let replay = ""
+    let network = ""
     let directory = ""
     let i: u64 = 1
     while i < args.len() {
         let arg = args[i]
         i += 1
+        if arg == "--network" {
+            if comparing || !network.is_empty() || i >= args.len() { return show_check(kit.error("Use dormer check --network ROUTES.json"), json) }
+            network = network_file(args[i])
+            if network.is_empty() { return show_check(kit.error("Expected a fixture array up to 256 KiB"), json) }
+            i += 1
+            continue
+        }
         if arg == "--replay" || arg == "--save" {
             let save = arg == "--save"
             if i >= args.len() || args[i].is_empty() || args[i].starts_with("-") ||
@@ -33,6 +41,7 @@ fn check(args: Vec<str>) -> u8 needs { kit.Native, std.sys.Stdio } {
 Check a trusted local HTML file or build folder at widths from 320 to 1440px.
 With no path, look for index.html in dist, out, build or the current folder.
 
+  --network FILE   Use offline fetch responses from a JSON array
   --deep           Try longer labels, more interactions and other screen heights
   --minimize       Shorten failing paths and save verified static repros with --save
   --save DIR       Write report.json and up to eight screenshots to a new folder
@@ -57,7 +66,7 @@ Exit codes: 0 passed, 1 found issues, 2 incomplete or invalid request"#
         if path.is_empty() || !replay.is_empty() || minimize { return show_check(kit.error("Use dormer compare BEFORE AFTER [--deep] [--save DIR] [--json]"), json) }
         return show_check(kit.call("preview_compare", "{\"baseline\":${std.json.encode(baseline)},\"path\":${std.json.encode(path)},\"deep\":$deep$files}"), json)
     }
-    show_check(kit.call("preview_check", "{\"path\":${std.json.encode(path)},\"deep\":$deep,\"minimize\":$minimize$extra$files}"), json)
+    show_check(kit.call("preview_check", "{\"path\":${std.json.encode(path)},\"deep\":$deep,\"minimize\":$minimize$extra$files$network}"), json)
 }
 
 fn show_check(result: str, json: bool) -> u8 needs { std.sys.Stdio } {

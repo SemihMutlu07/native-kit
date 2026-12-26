@@ -27,6 +27,7 @@ worker:
 test-worker: all worker
 	python3 -B tests/worker.py
 	python3 -B tests/debug.py
+	python3 -B tests/network.py
 	python3 -B tests/recording.py
 test-scene: adapters check test-worker
 	$(CARGO) test --manifest-path engine/Cargo.toml --locked --workspace -j$(JOBS)

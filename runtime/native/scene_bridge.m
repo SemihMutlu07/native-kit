@@ -88,7 +88,7 @@ Object SceneRustCall(NSString *name, Object args) {
     }
     // Only routing and tab ownership require native inspection. Pass all other
     // Rust JSON through once, including node arrays and base64 screenshots.
-    if (![name isEqual:@"preview_wait_for"] && ![name isEqual:@"scene_can_open"] && ![name isEqual:@"preview_open"] &&
+    if (![name isEqual:@"scene_fixture_script"] && ![name isEqual:@"preview_wait_for"] && ![name isEqual:@"scene_can_open"] && ![name isEqual:@"preview_open"] &&
         ![name isEqual:@"tab_fork"] && ![name isEqual:@"preview_close"])
         return @{@"dormerEncodedReply":buf};
     id decoded = [NSJSONSerialization JSONObjectWithData:buf options:0 error:NULL];

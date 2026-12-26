@@ -78,6 +78,7 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
     NSMutableDictionary *options = [@{@"pages":pages, @"deep":args[@"deep"] ?: @NO} mutableCopy];
     [options addEntriesFromDictionary:mode];
     options[@"single"] = @(!directory);
+    options[@"networkMocked"] = @(args[@"network"] != nil);
     options[@"minimize"] = args[@"minimize"] ?: @NO;
     if (args[@"replay"]) {
         NSDictionary *attr = [fs attributesOfItemAtPath:args[@"replay"] error:nil];
@@ -89,6 +90,8 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
             ![saved[@"issues"] isKindOfClass:NSArray.class] || ![saved[@"issues"] count] || [saved[@"issues"] count] > 64)
             return done(Problem(@"invalid_arguments", @"Expected a Dormer check report containing failures"));
         if ([saved[@"comparison"] isEqual:@YES]) return done(Problem(@"invalid_arguments",@"Run dormer compare with both builds to repeat a comparison"));
+        if ([saved[@"networkMocked"] isEqual:@YES] && !args[@"network"])
+            return done(Problem(@"invalid_arguments", @"Replay needs the original network fixtures"));
         options[@"replay"] = saved[@"issues"];
     }
     id<WKURLSchemeHandler> assets = Assets(root, YES);
@@ -104,6 +107,10 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
     // messages, rejected values or URLs that could contain sensitive data.
     NSString *watch = @"if (self !== top) {"
         "const errors = globalThis.dormerFailures = [];"
+        "globalThis.pendingFixtures = 0;"
+        "addEventListener('dormer-fetch-start',()=>pendingFixtures++);"
+        "for (const phase of ['complete','aborted','offline','unmatched'])"
+        "addEventListener('dormer-fetch-'+phase,()=>{pendingFixtures--;if(phase==='unmatched')add('unmatched')});"
         "function add(kind,target,line) { if (errors.length < 64) errors.push({kind,target,line,trigger:globalThis.dormerTrigger}); }"
         "addEventListener('error', e => {"
         "if (e.target !== window) add('resource',e.target);"
@@ -116,6 +123,13 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
     [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:watch
         injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO
         inContentWorld:WKContentWorld.defaultClientWorld]];
+    if (args[@"network"]) {
+        Object fixture = SceneRustCall(@"scene_fixture_script", @{@"network":args[@"network"]});
+        if (fixture[@"error"]) return done(fixture);
+        NSString *source = [NSString stringWithFormat:@"if(self!==top){%@}",fixture[@"script"]];
+        [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:source
+            injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
+    }
     DMRCheckEvidence *evidence;
     if (args[@"directory"]) {
         NSString *folder = [NSURL fileURLWithPath:args[@"directory"]].URLByStandardizingPath.path;
@@ -154,7 +168,7 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
                 NSError *error = nil;
                 if ([report[@"minimized"] count]) {
                     NSString *cases = [evidence.folder stringByAppendingPathComponent:@"repro.json"];
-                    Object minimal = @{@"version":@1, @"issues":report[@"minimized"]};
+                    Object minimal = @{@"version":@1, @"issues":report[@"minimized"], @"networkMocked":options[@"networkMocked"]};
                     if (![Encoded(minimal) writeToFile:cases options:NSDataWritingWithoutOverwriting error:&error])
                         return finish(Failure(error.localizedDescription));
                 }

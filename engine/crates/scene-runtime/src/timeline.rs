@@ -238,8 +238,20 @@ impl SceneTab {
         fork.assets.borrow_mut().replaying = false;
         fork.history = self.history.clone();
         fork.history_idx = self.history_idx;
-        fork.network = self.network.clone();
+        if self.local_root.is_some() && step != t.cursor {
+            if let Some(nav) = self
+                .network
+                .iter()
+                .rev()
+                .find(|e| e["type"] == "navigation")
+            {
+                if fork.network.len() < 200 {
+                    fork.network.insert(0, nav.clone());
+                }
+            }
+        }
         if step == t.cursor && !self.needs_reload {
+            fork.network = self.network.clone();
             fork.console = self.console.clone();
             if !Arc::ptr_eq(&fork.dom, &self.dom) {
                 fork.dom = Arc::clone(&self.dom);

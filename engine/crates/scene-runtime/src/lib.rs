@@ -2,6 +2,7 @@ mod archive;
 mod assets;
 mod experiment;
 mod motion;
+mod network;
 mod observe;
 mod timeline;
 use timeline::Timeline;
@@ -39,6 +40,7 @@ struct DocumentStart {
     make_js: JsFactory,
     sheets: Arc<[(String, String)]>,
     scripts: Arc<[Script]>,
+    network: Option<Script>,
     dom: Arc<DomArena>,
     frame: Arc<SceneFrame>,
     transitions: TransitionState,
@@ -239,7 +241,12 @@ impl SceneTab {
             .is_some_and(|code| !code.trim().is_empty());
         let around = (onload || !scripts.is_empty()).then(|| [event(0), event(1)]);
         let (before, after) = (around.iter().map(|a| &a[0]), around.iter().map(|a| &a[1]));
-        for script in before.chain(scripts.iter()).chain(after) {
+        let fixtures = tab.start.network.clone();
+        for script in before
+            .chain(fixtures.iter())
+            .chain(scripts.iter())
+            .chain(after)
+        {
             if began.elapsed() > Duration::from_secs(2) {
                 return Err("Script budget exceeded".into());
             }
@@ -398,7 +405,17 @@ impl SceneTab {
             return Err("DOM mutation limit exceeded".into());
         }
         let mut orphans = Vec::new();
+        let mut dirty = false;
         for op in &out.ops {
+            if op["op"] == "fixture" {
+                append_bounded(
+                    &mut self.network,
+                    json!({"type":"fixture","sequence":op["sequence"],
+                    "phase":op["phase"],"route":op["route"],"status":op["status"],"timeMs":op["timeMs"]}),
+                );
+                continue;
+            }
+            dirty = true;
             let kind = op["op"].as_str().unwrap_or("");
             let value = op["value"].as_str().unwrap_or("");
             if kind == "history" {
@@ -424,6 +441,9 @@ impl SceneTab {
                 "set_attr" => dom.set_attr(id, op["name"].as_str().unwrap_or(""), value),
                 _ => {}
             }
+        }
+        if !dirty {
+            return Ok(false);
         }
         let dom = Arc::make_mut(&mut self.dom);
         for id in orphans {
@@ -711,6 +731,12 @@ impl EngineState {
     }
 
     pub fn call(&mut self, name: &str, args: &Value) -> Value {
+        if name == "scene_fixture_script" {
+            return match network::fixture(&args["network"], false) {
+                Ok(s) => json!({"script":s.source.as_ref()}),
+                Err(e) => e,
+            };
+        }
         let id = args
             .get("tabId")
             .and_then(Value::as_str)
@@ -905,6 +931,21 @@ impl EngineState {
         } else {
             wall_ms()
         };
+        let fixtures = match args.get("network") {
+            Some(routes) if mode == ClockMode::Manual && args["backend"] == "scene" => {
+                match network::fixture(routes, true) {
+                    Ok(script) => Some(script),
+                    Err(e) => return e,
+                }
+            }
+            Some(_) => {
+                return err(
+                    "invalid_arguments",
+                    "Network fixtures require backend scene and a manual clock",
+                )
+            }
+            None => None,
+        };
         self.load(
             id,
             url,
@@ -914,6 +955,7 @@ impl EngineState {
             now,
             None,
             args["backend"] == "auto",
+            fixtures,
         )
     }
 
@@ -979,6 +1021,7 @@ impl EngineState {
             t.clock_ms,
             history_idx,
             false,
+            t.start.network.clone(),
         )
     }
 
@@ -993,6 +1036,7 @@ impl EngineState {
         clock_ms: f64,
         history_idx: Option<usize>,
         auto: bool,
+        network: Option<Script>,
     ) -> Value {
         let html = match load_document(url, root.as_deref()) {
             Ok(html) => html,
@@ -1049,6 +1093,7 @@ impl EngineState {
         let start = DocumentStart {
             make_js: self.make_js,
             scripts: scripts.into(),
+            network,
             sheets: sheets.into(),
             dom: Arc::new(dom),
             frame: Arc::new(frame),
@@ -1058,6 +1103,7 @@ impl EngineState {
             Ok(tab) => tab,
             Err(e) => return err("javascript", &e),
         };
+        let startup = std::mem::take(&mut tab.network);
         // Commit navigation and history only after parse, initial layout and inline scripts succeed.
         if let Some(old) = self.tabs.remove(id) {
             // Old frames can pin decoded documents far beyond the asset budget.
@@ -1082,6 +1128,9 @@ impl EngineState {
                 &mut tab.network,
                 json!({"url":url,"status":200,"type":"navigation","bytes":html.len()}),
             );
+        }
+        for entry in startup {
+            append_bounded(&mut tab.network, entry);
         }
         let status = tab.status();
         append_bounded(

@@ -79,7 +79,7 @@ pub unsafe extern "C" fn dormer_scene_call(
         let reply = local();
         #[cfg(target_os = "macos")]
         let reply = match std::env::var_os("DORMER_SCENE_WORKER") {
-            Some(path) if op != "scene_can_open" => {
+            Some(path) if !matches!(op, "scene_can_open" | "scene_fixture_script") => {
                 match worker::call(path.as_ref(), op, &parsed) {
                     Ok(reply) => reply,
                     Err(e) => {
