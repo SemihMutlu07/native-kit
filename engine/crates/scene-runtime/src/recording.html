@@ -80,7 +80,7 @@ const slider = document.querySelector('input'), list = document.querySelector('o
 const svg = document.querySelector('svg'), state = new Map();
 let index = -1, timer;
 const ms = n => Number(n.toFixed(2)) + ' ms';
-const title = s => s.kind[0].toUpperCase() + s.kind.slice(1).replace('_',' ');
+const title = s => s.kind==='css' ? 'Apply CSS' : s.kind[0].toUpperCase() + s.kind.slice(1).replace('_',' ');
 const buttons = frames.map((s,i)=>{
   const item = document.createElement('li'), button = document.createElement('button');
   const number = document.createElement('span'), time = document.createElement('time');
