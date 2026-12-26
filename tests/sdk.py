@@ -9,11 +9,10 @@ import sys
 import tempfile
 import zipfile
 
+from integration import MAC_ONLY, site
+
 DARWIN = sys.platform == 'darwin'
 RPATH = '@loader_path/lib' if DARWIN else '$ORIGIN/lib'
-MAC_ONLY = {'preview_check', 'preview_compare', 'tab_fork', 'clock_step'}
-
-from integration import site
 
 
 def run(directory, *args, **kwargs):
@@ -32,6 +31,15 @@ def check_scene(package):
     run(package, 'clang', '-Wall', '-Wextra', '-Werror', '-fmodules', '-fmodules-cache-path=modules',
         source, '-I', root/'Headers', root/'libCDormer.a', '-o', 'scene-abi')
     assert 'Scene C ABI passed' in run(package, './scene-abi')
+    sys.path.insert(0, str(package / 'python'))
+    from dormer import Session
+    with Session() as kit, kit.open('about:blank', backend='scene', clock='manual') as tab:
+        tab.call('clock_step', mode='manual', deltaMs=20)
+        history = tab.call('scene_timeline')
+        assert history['tabId'] == tab.id and history['lastStep'] == 1
+        tab.call('scene_seek', timelineId=history['timelineId'], step=0)
+        assert tab.call('tab_fork', newTabId='earlier')['clockMs'] == 0
+        kit.call('preview_close', tabId='earlier')
 
 
 def check_python(package, url, output, catalog):
@@ -125,8 +133,8 @@ def main():
         documented = [name for line in results.splitlines() if line.startswith('| `')
                       for name in re.findall(r'`([^`]+)`', line.split('|')[1])]
         assert len(catalog) == (37 if DARWIN else 24)
-        missing = MAC_ONLY | {n for n in documented if n.startswith('scene_')}
-        assert sorted(documented) == sorted(names | (set() if DARWIN else missing)), documented
+        assert names & MAC_ONLY == (MAC_ONLY if DARWIN else set())
+        assert sorted(documented) == sorted(names | MAC_ONLY), documented
         run(package, 'clang', '-Wall', '-Wextra', '-Werror', 'examples/catalog.c',
             '-Iinclude', '-Llib', '-ldormer', f'-Wl,-rpath,{RPATH}', '-o', 'catalog')
         assert json.loads(run(package, './catalog')) == catalog

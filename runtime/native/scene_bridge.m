@@ -287,7 +287,7 @@ static Object ObserveWK(Object frame, Object before, NSUInteger limit) {
         if (byKey[key] && ++total <= limit) [removed addObject:key];
     }
     [out addEntriesFromDictionary:@{@"fromSceneId":before[@"sceneId"], @"added":added,
-        @"removed":removed, @"changed":changed, @"truncated":@(total>limit)}];
+        @"removed":removed, @"changed":changed, @"truncated":@((BOOL)(total > limit))}];
     return out;
 }
 

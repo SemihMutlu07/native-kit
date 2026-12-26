@@ -22,7 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bench'))
 from frames import exact
 
 DARWIN = sys.platform == 'darwin'
-SCENE = {'scene_query','scene_diff','scene_audit','tab_fork','clock_step','scene_render'}
+MAC_ONLY = {'preview_check', 'preview_compare', 'tab_fork', 'clock_step', 'scene_query', 'scene_diff',
+            'scene_audit', 'scene_render', 'scene_timeline', 'scene_seek', 'scene_motion', 'scene_export', 'scene_experiment'}
 
 
 def run(*args):
@@ -574,6 +575,10 @@ def scene_backends(call, root, url):
     assert 'backend=' in call('clock_step', mode='manual', deltaMs=16, fail=True)
     call('preview_close')
     call('scene_diff', fromSceneId=s1['sceneId'], toSceneId=s2['sceneId'], fail=True)
+    scene_local(call, root)
+
+
+def scene_local(call, root):
     # Fallback after parsing happens on the Scene worker. No pending tab may
     # survive the transfer back to WebKit or a failed manual-clock request.
     (root/'needs-wk.html').write_text('<!doctype html><iframe></iframe>')
@@ -631,8 +636,8 @@ def scene_backends(call, root, url):
 
 def linux_scene(server, tmp, url):
     # Linux links no Scene engine, so it lists only the 24 tools that work there.
-    assert len(server.tools) == 24 and not server.tools & SCENE, server.tools
-    for name in SCENE:
+    assert len(server.tools) == 24 and not server.tools & MAC_ONLY, server.tools
+    for name in MAC_ONLY:
         assert 'Unknown tool' in server.call(name,fail=True)
     for name, arguments in [('preview_open',dict(url=url,backend='scene')),('preview_open',dict(url=url,clock='manual')),
                             ('media_transcode',dict(iosurfaceIds=[1,2],output=str(tmp/'surfaces.mp4'),codec='h264'))]:

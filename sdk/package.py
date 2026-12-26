@@ -110,6 +110,17 @@ def declarations(catalog):
             '  entries: TimelineEntry[]; hasMore: boolean; canSeek: boolean;',
             '  unavailableReason: string | null; reloadRequired: boolean;',
             '}',
+            'export interface SceneExperiment {',
+            '  tabId: string; sceneId: string; bestIndex: number | null;',
+            '  baseline: {issues: number; truncated: boolean; skippedChecks: string[]};',
+            '  results: Array<{index: number; issues: number; newIssues: number; lostControls: number;',
+            '    ignoredProperties: string[]; truncated: boolean; changed: boolean; moved: number; resized: number; contentHash: string}>;',
+            '}',
+            'export interface SceneMotion {',
+            '  tabId: string; selector: string; fps: number; truncated: boolean;',
+            '  samples: Array<{clockMs: number; box: {x: number; y: number; w: number; h: number} | null}>;',
+            '  events: Array<{kind: string; frame: number; clockMs: number; detail: Record<string, unknown> | null}>;',
+            '}',
         ])
     if any(tool['name'] == 'preview_check' for tool in catalog):
         lines.extend([
@@ -153,11 +164,26 @@ def declarations(catalog):
         elif tool['name'] == 'preview_check':
             lines.extend([f'export type {args} = {{', *fields, '} & (',
                           '  | { deep?: false } | { replay?: never });'])
+        elif tool['name'] == 'scene_query':
+            lines.extend([f'export type {args} = {{', *fields, '} & (',
+                          '  | { compact?: false; sinceSceneId?: never }',
+                          '  | { role?: never; selector?: never; text?: never; rect?: never; interactiveOnly?: never });'])
+        elif tool['name'] == 'preview_open' and 'network' in schema['properties']:
+            lines.extend([f'export type {args} = {{', *fields,
+                          '} & ({ network?: never } | { backend: "scene"; clock: "manual" });'])
+        elif tool['name'] == 'tab_fork':
+            lines.extend([f'export type {args} = {{', *fields,
+                          '} & ({ timelineId?: never } | { step: number });'])
+        elif tool['name'] == 'clock_step':
+            lines.extend([f'export type {args} = {{', *fields,
+                          '} & ({ frames?: never; deltaMs?: never } | ({ mode: "manual" } & ({ frames?: never } | { deltaMs?: never })));'])
         else:
             lines.extend([f'export interface {args} {{', *fields, '}'])
         signature = f"call(name: '{tool['name']}', args{required}: {args})"
         result = {'preview_events': '{events: TabEvent[]}', 'preview_check': 'CheckReport', 'preview_compare': 'ComparisonReport',
-                  'scene_timeline': 'SceneTimeline'}.get(
+                  'scene_timeline': 'SceneTimeline', 'scene_motion': 'SceneMotion', 'scene_experiment': 'SceneExperiment',
+                  'scene_seek': 'Record<string, unknown> & {tabId: string; sceneId: string; timelineId: string; clockMs: number; step: number; lastStep: number}',
+                  'scene_export': '{output: string; steps: number; bytes: number; geometryOnly: true}'}.get(
             tool['name'], 'Record<string, unknown>')
         lines.append(f'export function {signature}: {result};')
         async_calls.append(f'  {signature}: Promise<{result}>;')

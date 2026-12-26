@@ -29,7 +29,7 @@ def check(backend):
         full=call('scene_query')
         fresh=call('scene_query',compact=True)
         patch=call('scene_query',sinceSceneId=old)
-        assert not patch['truncated'] and patch['fromSceneId']==old
+        assert patch['truncated'] is False and patch['fromSceneId']==old
         assert 'Button 003' not in json.dumps(patch), str(patch)[:680]
         assert any(n.get('name')=='Edited 030' for n in patch['changed']),patch
         def rows(frame):
@@ -51,7 +51,7 @@ def check(backend):
         assert len(delta['removed'])>=59 and delta['added']
         assert apply(fresh,delta)==rows(call('scene_query',compact=True))
         capped=call('scene_query',sinceSceneId=fresh['sceneId'],maxNodes=1)
-        assert capped['truncated']
+        assert capped['truncated'] is True
         assert sum(map(len,[capped['added'],capped['removed'],capped['changed']]))<=1
         call('scene_query',sinceSceneId=old,role='button',fail=True)
         call('preview_open',tabId='second',**opts)

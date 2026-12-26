@@ -41,6 +41,11 @@ priv fn property_for(tool_name: str, key: str) -> str {
         "iosurfaceIds" => r#"{"type":"array","items":{"type":"integer","minimum":1,"maximum":2147483647},"minItems":1,"maxItems":24,"uniqueItems":true}"#,
         "step" => r#"{"type":"integer","minimum":0,"maximum":16384}"#,
         "limit" => r#"{"type":"integer","minimum":1,"maximum":200}"#,
+        "offset" => r#"{"type":"integer","minimum":0,"maximum":2147483647}"#,
+        "maxNodes" => r#"{"type":"integer","minimum":1,"maximum":5000}"#,
+        "deltaMs" => r#"{"type":"number","minimum":0,"maximum":600000}"#,
+        "timeoutMs" => r#"{"type":"integer","minimum":100,"maximum":60000}"#,
+        "width" | "height" => r#"{"type":"integer","minimum":1,"maximum":4096}"#,
         "count" => r#"{"type":"integer","minimum":1,"maximum":24}"#,
         "network" => r#"{"type":"array","maxItems":128,"items":{"type":"object","properties":{"url":{"type":"string"},"method":{"type":"string","enum":["GET","HEAD","POST","PUT","PATCH","DELETE"]},"status":{"type":"integer","minimum":200,"maximum":599},"body":{"type":"string"},"delayMs":{"type":"integer","minimum":0,"maximum":60000},"offline":{"type":"boolean"}},"required":["url"],"additionalProperties":false}}"#,
         "variants" => r#"{"type":"array","items":{"type":"string","minLength":1,"maxLength":16384},"minItems":1,"maxItems":32}"#,
@@ -73,6 +78,14 @@ pub fn Tool.schema_for_version(tool: Tool, domain: str, version: u64) -> str {
         r#","oneOf":[{"required":["path"]},{"required":["iosurfaceIds"]},{"required":["sceneTabId","frameCount"]}],"dependentRequired":{"frameCount":["sceneTabId"],"sceneTabId":["frameCount"],"audioOffsetMs":["audioPath"]},"not":{"anyOf":[{"required":["path","fps"]},{"required":["path","audioPath"]}]}"#
     } else if tool.name == "preview_check" {
         r#","not":{"required":["deep","replay"],"properties":{"deep":{"const":true}}}"#
+    } else if tool.name == "preview_open" && tool.optional.contains("network") {
+        r#","if":{"required":["network"]},"then":{"required":["backend","clock"],"properties":{"backend":{"const":"scene"},"clock":{"const":"manual"}}}"#
+    } else if tool.name == "tab_fork" {
+        r#","dependentRequired":{"timelineId":["step"]}"#
+    } else if tool.name == "clock_step" {
+        r#","not":{"required":["frames","deltaMs"]},"if":{"properties":{"mode":{"const":"live"}}},"then":{"properties":{"frames":false,"deltaMs":false}}"#
+    } else if tool.name == "scene_query" {
+        r#","if":{"anyOf":[{"required":["sinceSceneId"]},{"required":["compact"],"properties":{"compact":{"const":true}}}]},"then":{"properties":{"selector":false,"role":false,"text":false,"rect":false,"interactiveOnly":false}}"#
     } else { "" }
     "{\"_meta\":{\"version\":$version,\"capability\":\"$domain\"},\"name\":\"${tool.name}\",\"description\":$desc,\"inputSchema\":{\"type\":\"object\",\"properties\":{$fields},\"required\":${req}${source},\"additionalProperties\":false}}"
 }

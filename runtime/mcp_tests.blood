@@ -35,14 +35,16 @@ test "protocol rejects unsupported routes and ambiguous scene operations" {
     for item in registry.entries() {
         let cases: Vec<str> = match item.tool.name {
             "preview_check" => [r#"{"path":".","deep":true,"replay":"report.json"}"#, r#"{"path":".","timeoutMs":10}"#],
-            "preview_open" => [r#"{"url":"about:blank","backend":"other"}"#, r#"{"url":"about:blank","clock":"paused"}"#],
+            "preview_open" => [r#"{"url":"about:blank","backend":"other"}"#, r#"{"url":"about:blank","clock":"paused"}"#,
+                               r#"{"url":"about:blank","network":[]}"#, r#"{"url":"about:blank","backend":"scene","network":[]}"#],
+            "scene_query" => [r#"{"compact":true,"role":"button"}"#, r#"{"sinceSceneId":"s","selector":"button"}"#],
             "scene_motion" => [r#"{"selector":"body","frameCount":601}"#,r#"{"selector":"body","fps":0}"#],
             "scene_experiment" => [r#"{"variants":[]}"#, r#"{"variants":[""]}"#, r#"{"variants":[42]}"#],
             "scene_timeline" => [r#"{"limit":201}"#, r#"{"offset":-1}"#],
             "scene_seek" => [r#"{}"#, r#"{"step":16385}"#, r#"{"step":0.5}"#],
             "tab_fork" => [r#"{"newTabId":"a","timelineId":"old"}"#, r#"{"newTabId":"child","cloneJsMode":"process"}"#],
             "scene_render" => [r#"{"sceneId":""}"#, r#"{"format":"iosurface","output":"/tmp/frame.png"}"#],
-            "clock_step" => [r#"{"mode":"manual","frames":1,"deltaMs":2}"#],
+            "clock_step" => [r#"{"mode":"manual","frames":1,"deltaMs":2}"#, r#"{"mode":"live","frames":1}"#],
             "media_transcode" => [
                 r#"{"path":"/source","output":"/out","codec":"hevc","audioPath":"/clip"}"#,
                 r#"{"sceneTabId":"t","frameCount":30,"output":"/out","codec":"hevc","audioOffsetMs":10}"#,

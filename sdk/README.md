@@ -47,9 +47,9 @@ Supply a JSON array to `dormer debug ./index.html --network routes.json` or `dor
 ]
 ```
 
-The fixture intercepts `fetch` before app startup. Matching uses the method and URL including the query. Repeated requests consume matching entries in order and reuse the last. Missing routes reject locally. WebKit flags them as incomplete. Request bodies, streaming and XHR are outside this simulation.
+The fixture intercepts `fetch` before app startup. Use a root-relative path such as `/cart` or a full HTTP, HTTPS or `kit://app/` URL. Matching uses the method and URL including the query. Repeated requests consume matching entries in order and reuse the last. Missing routes reject locally. WebKit flags them as incomplete. Request bodies, streaming and XHR are outside this simulation.
 
-Scene uses its manual clock for delays. Step through responses, fork with requests pending, or read timings in `preview_trace`. WebKit uses elapsed time and flags requests still pending after its settling window. Reports omit fixture bodies. Pass the same file when replaying a check. Use up to 128 entries and 256 KiB.
+Scene uses its manual clock for delays. Inspect `pendingRequests` in `preview_status`, fork with requests pending, or read timings in `preview_trace`. After a request, `network_idle` requires 300 ms of quiet on the Scene clock. WebKit uses elapsed time and flags requests still pending after its settling window. Reports omit fixture bodies. Pass the same file when replaying a check. Use up to 128 entries and 256 KiB.
 
 ### Compare two builds
 
@@ -76,6 +76,10 @@ When possible, Dormer also removes unrelated elements and CSS rules from a stati
 
 Run `bin/dormer debug ./index.html` on a trusted Scene page. Use `show` to read the visible text or `query #menu` to inspect a control. Each action and clock tick gets a step, even when it leaves the display unchanged. A step can fire several timers. Step 0 includes the page’s load handlers.
 
+To inspect a saved finding, run `bin/dormer debug ./dist --replay proof/report.json`. It starts with the first issue. Add `--issue 2` to select the second. A reduced `repro.json` works too. Supply the original `--network` file if the check used one.
+
+Scene opens the recorded page, replays clicks and typing, then resizes to the first failing width. It advances in 45 ms steps through short simulated requests. Use WebKit’s `check --replay` to confirm the result and for keyboard, select and long-label cases.
+
 ```text
 click #menu
 step 250
@@ -89,19 +93,19 @@ use default
 forward
 ```
 
-A tab at an earlier step is read-only. Fork to experiment or use `end` to resume. For scripts, call `scene_timeline` and pass `step` and `timelineId` to `scene_seek` or `tab_fork`. The ID catches stale requests after navigation. A seek rebuilds the VM and checks each committed frame before swapping it in. A failed seek leaves the tab unchanged. A successful seek can recover a committed step after a script throws.
+A tab at an earlier step is read-only. Fork to experiment or use `end` to resume. Use `resize 390 844`, `scroll 100` or `trace` to inspect the page. Release a fork using `close test`. For scripts, call `scene_timeline` and pass `step` and `timelineId` to `scene_seek` or `tab_fork`. The ID catches stale requests after navigation. A seek rebuilds the VM and checks each committed frame before swapping it in. A failed seek leaves the tab unchanged. A successful seek can recover a committed step after a script throws.
 
 Use a manual Scene clock. WebKit and live steps cannot be rewound. Reloading, navigating or closing ends the timeline. System randomness and exhausted replay budgets disable reconstruction. Timeline summaries omit evaluation source and input values.
 
 ### Share a recording
 
-Run `save session.html` in the debugger. Open that file in a browser to inspect the recorded layout, drag the slider, or step with the arrow keys. It plays offline. The file contains clipped box geometry, anonymous numbers, basic roles, action kinds and clock times. It omits source pages, selectors, input values, text and application scripts.
+Run `save session.html` in the debugger. Open that file in a browser to inspect the recorded layout, drag the slider, or step with the arrow keys. A mark beside a step flags controls outside the viewport width. The file plays offline and contains anonymous boxes, basic roles, action kinds and clock times. It omits source pages, selectors, input values, text and application scripts.
 
 Export includes the current step and its past, up to 2,048 steps, 2,048 visible boxes per step and 8 MiB of data. Playback spaces simultaneous events apart for readability. The clock readout shows the exact sampled time. Use in-process Scene for export.
 
 ### Compare CSS fixes
 
-From a manual tab, compare up to 32 stylesheets at the current time. Each trial uses its own layout and transition state. A candidate qualifies only if its measured issue count drops, the audit is complete, no new issue type appears on a node, and the original controls remain. Ties use input order. Inspect the result, especially for unsupported CSS.
+Compare up to 32 stylesheets at the current time. Each trial keeps the DOM intact and uses its own layout and transition state. A recommendation requires fewer findings, no new findings, and no lost controls. Skipped checks, truncated audits and detected unsupported declarations (`ignoredProperties`) rule out a recommendation. Ties use input order. Confirm the result in a browser because Scene supports a subset of CSS.
 
 ```text
 compare ["#menu{width:300px}","#menu{max-width:100%}"]
@@ -239,7 +243,7 @@ Add `python` to your import path. Use a worker thread in an interactive terminal
 PYTHONPATH=python python3 examples/capture.py https://example.org/ ./new.png
 ```
 
-When you already know the URL, use `kit.open(url)` directly. `prepare()` opens and captures `about:blank` before your first navigation. Local roots and origin locks require a concrete initial URL. Call `kit.call('film_frames', path=movie, seconds=[1.5])` for a single frame. `DormerError` carries `tool`, `code` and `message`. Context managers release tabs and stop the process.
+When you already know the URL, use `kit.open(url)` directly. `prepare()` opens and captures `about:blank` before your first navigation. Local roots and origin locks require a concrete initial URL. Use `tab.call('scene_timeline')` for an open Scene tab or `kit.call('film_frames', path=movie, seconds=[1.5])` for a single frame. `DormerError` carries `tool`, `code` and `message`. Context managers release tabs and stop the process.
 
 ## Agent configuration
 

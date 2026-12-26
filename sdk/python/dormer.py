@@ -127,7 +127,8 @@ class Tab:
     def call(self, tool: str, **arguments: Any) -> dict[str, Any]:
         if self._closed:
             raise DormerError(tool, 'Tab is closed')
-        if not tool.startswith('preview_') or tool in ('preview_open', 'preview_close'):
+        scoped = tool.startswith(('preview_', 'scene_')) or tool in ('clock_step', 'tab_fork')
+        if not scoped or tool in ('preview_open', 'preview_close', 'preview_check', 'preview_compare', 'scene_diff'):
             raise DormerError(tool, 'Expected an operation on an existing tab')
         arguments['tabId'] = self.id
         return self._session.call(tool, **arguments)
