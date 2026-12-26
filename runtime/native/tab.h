@@ -14,6 +14,8 @@ void CheckPages(Object args, NSString *script, Reply done);
 @property(strong) NSMutableArray *console, *messages, *network;
 @property(strong) WKNavigation *pending;
 @property BOOL persistent, offscreen, handoff, popups;
+// The window only keeps a detached tab rendering and loading media; it is not shown or owned as offscreen.
+@property BOOL mediaHost;
 @property(strong) NSMutableArray *events;
 @property(copy) NSString *backend, *clockMode;
 @property(copy) Reply navigation, uploadReply;

@@ -6,6 +6,7 @@ void Present(DMRTab *tab, BOOL offscreen) {
     [tab.window orderOut:nil];
     [tab.window close];
     tab.offscreen = offscreen;
+    tab.mediaHost = NO;
     NSWindowStyleMask style = offscreen ? NSWindowStyleMaskBorderless :
         NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable;
     NSWindow *window = [[NSWindow alloc] initWithContentRect:rect styleMask:style backing:NSBackingStoreBuffered defer:NO];
@@ -29,8 +30,11 @@ void Present(DMRTab *tab, BOOL offscreen) {
 
 Object Handoff(DMRTab *tab, BOOL show) {
     if (!tab.persistent) return Problem(@"policy",@"Handoff requires a persistent profile");
-    if (!tab.window && tab.web.superview) return Failure(@"Detach the embedded view first");
-    if (tab.handoff != show || (tab.window.visible && !tab.offscreen) != show) {
+    // A media host window is not a presentation, and a host may have moved the view into its own hierarchy.
+    BOOL embedded = tab.web.superview && tab.web.window != tab.window;
+    if ((!tab.window || tab.mediaHost) && embedded) return Failure(@"Detach the embedded view first");
+    BOOL shown = tab.window.visible && !tab.offscreen && !tab.mediaHost;
+    if (tab.handoff != show || shown != show) {
         Present(tab,!show);
         tab.handoff = show;
         [tab event:show ? @"handoff.shown" : @"handoff.hidden" data:@{}];
