@@ -63,6 +63,10 @@ static Object Pointer(DMRTab *tab, Object args, Object point) {
 }
 
 void Input(DMRTab *tab, Object args, NSString *script, Reply done) {
+    double timeoutMs = [args[@"timeoutMs"] ?: @15000 doubleValue];
+    double expiry = NSProcessInfo.processInfo.systemUptime + timeoutMs/1000;
+    NSMutableDictionary *options = args.mutableCopy;
+    options[@"deadlineMs"] = @(NSDate.date.timeIntervalSince1970 * 1000 + timeoutMs);
     NSString *action = args[@"action"];
     BOOL upload = [action isEqual:@"upload_file"];
     BOOL key = [action isEqual:@"press_key"];
@@ -75,9 +79,7 @@ void Input(DMRTab *tab, Object args, NSString *script, Reply done) {
         if ((!tab.window || tab.mediaHost) && tab.web.superview && tab.web.window != tab.window) return done(Failure(@"Use host input for an embedded view"));
         Present(tab,YES);
     }
-    NSMutableDictionary *options = args.mutableCopy;
     options[@"native"] = @(native);
-    double expiry = NSProcessInfo.processInfo.systemUptime + [args[@"timeoutMs"] ?: @15000 doubleValue]/1000;
     PageScript(tab,script,options,YES,^(Object result) {
         if (!native || result[@"error"]) return done(result);
         if (NSProcessInfo.processInfo.systemUptime >= expiry) return done(Problem(@"timeout",@"Input timed out"));

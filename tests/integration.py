@@ -6,18 +6,23 @@ import http.server
 import json
 import random
 from pathlib import Path
-import sys
 from fractions import Fraction
+import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import uuid
 
 from browser_v2 import browser_v2, concurrent, ordering
 from properties import byte_ranges, dom_edits
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bench'))
 from frames import exact
+
+DARWIN = sys.platform == 'darwin'
+SCENE = {'scene_query','scene_diff','scene_audit','tab_fork','clock_step','scene_render'}
 
 
 def run(*args):
@@ -88,6 +93,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if self.path=='/gate':
             self.gate.wait()
             self.path='/index.html'
+        if self.path=='/slow':
+            # Outlast a navigation deadline. The stopped load may already have hung up.
+            time.sleep(1)
+            self.path='/index.html'
+            with contextlib.suppress(ConnectionError):
+                super().do_GET()
+            return
         super().do_GET()
 
     def log_message(self, *_):
@@ -176,6 +188,72 @@ def browser(call, directory, url):
     print('WebKit automation, window, profile, IPC and range tests passed')
 
 
+def late(call, url):
+    """Each timeout replies on time, and its late result never reaches the next command on the tab."""
+    def evaluate(expression):
+        return call('preview_evaluate',expression=expression)['value']
+    def expire(name, budget, **arguments):
+        start = time.monotonic()
+        text = call(name,fail=True,timeoutMs=budget,**arguments)
+        elapsed = time.monotonic()-start
+        # Milliseconds must survive: no early fire, no rounding up to whole seconds.
+        assert 'timed out' in text and budget/1000 <= elapsed < budget/1000+.2, (name,text,elapsed)
+    busy = '(()=>{const end=performance.now()+%d;while(performance.now()<end);return "late"})()'
+    call('preview_open',url=url+'index.html')
+    expire('preview_evaluate',250,expression='new Promise(r=>setTimeout(()=>r("late"),400))')
+    assert evaluate('new Promise(r=>setTimeout(()=>r("next"),300))') == 'next'
+    evaluate('document.body.innerHTML="<button id=late onclick=clicks++>Late</button>",window.clicks=0')
+    # Both native and scripted clicks can be queued behind a busy page.
+    expire('preview_evaluate',150,expression=busy % 800)
+    expire('preview_act',150,action='click',locator='#late',native=True)
+    expire('preview_act',150,action='click',locator='#late',native=False)
+    expire('preview_wait_for',150,condition='selector',value='#never')
+    assert evaluate('"next"') == 'next'
+    time.sleep(.3)
+    assert evaluate('String(clicks)') == '0'
+    if DARWIN:
+        # A document capture listener can hide the native focus event from the button.
+        evaluate('''window.focuses=0,document.addEventListener("focus",e=>{
+            focuses++;e.stopImmediatePropagation()
+        },true),true''')
+        call('preview_act',action='click',locator='#late',native=False,timeoutMs=150)
+        assert evaluate('[focuses,clicks]') == [1,1]
+        # An earlier window listener can hide it even from our capture listener.
+        evaluate('''document.activeElement.blur(),window.addEventListener("focus",e=>{
+            e.stopImmediatePropagation()
+        },true),true''')
+        assert 'timed out' in call('preview_act',action='click',locator='#late',native=False,timeoutMs=150,fail=True)
+        time.sleep(.3)
+        assert evaluate('[focuses,clicks]') == [1,1]
+    expire('preview_navigate',300,url=url+'slow')
+    assert call('preview_navigate',url=url+'index.html')['url'] == url+'index.html'
+    assert not call('preview_status')['loading']
+    # Close while a timed out command still waits on the page.
+    expire('preview_evaluate',150,expression=busy % 500)
+    expire('preview_wait_for',150,condition='selector',value='#never')
+    call('preview_close')
+    call('preview_open',url='about:blank')
+    time.sleep(.4)
+    assert evaluate('6*7') == 42
+    call('preview_close')
+    # A refused first load disposes of the tab and frees its key.
+    with socket.create_server(('127.0.0.1',0)) as closed:
+        port = closed.getsockname()[1]
+    for _ in range(2):
+        call('preview_open',url=f'http://127.0.0.1:{port}/',fail=True)
+    print('Millisecond timeouts and late results passed')
+
+
+def encoded(result):
+    # macOS always encodes in hardware. Linux uses software without a VAAPI render node.
+    hardware = result['hardware']
+    if DARWIN:
+        assert hardware is True, result
+    else:
+        assert isinstance(hardware,bool) and (not hardware or Path('/dev/dri/renderD128').exists()), result
+    return result
+
+
 def media(call, tmp, clip):
     path = str(clip)
     info = call('media_probe',path=path)
@@ -186,10 +264,15 @@ def media(call, tmp, clip):
     call('film_frames',path=path,count=2,frames=[1],fail=True)
     image = call('film_frames',path=path,frames=[15])
     assert image['screenshot']['width']==640 and '0.500' in image['text']
-    # Frame 15 alone has a white center marker. The clip uses reordered H.264 frames.
+    # Frames 15 and 59 have white center markers. The clip uses reordered H.264 frames.
     assert center_gray(image['screenshot']) > 250
     assert center_gray(call('film_frames',path=path,seconds=[0.5],maxSize=320)['screenshot']) > 250
     assert center_gray(call('film_frames',path=path,frames=[14])['screenshot']) < 10
+    # The last frames leave the decoder only when it drains.
+    assert center_gray(call('film_frames',path=path,frames=[59])['screenshot']) > 250
+    assert center_gray(call('film_frames',path=path,frames=[58])['screenshot']) < 10
+    # The label names the frame shown, not the time asked for.
+    assert '0.500 s' in call('film_frames',path=path,seconds=[0.51],maxSize=320)['text']
     sheet = call('film_frames',path=path,seconds=[1,0,1],columns=3,maxSize=160)
     assert sheet['screenshot']['width']==480 and sheet['text'].startswith('1.000 s, 0.000 s')
     # Every frame is brighter than the one before. A skipped reference or wrong keyframe changes a tile.
@@ -238,17 +321,106 @@ def media(call, tmp, clip):
     call('film_frames',path=path,count=4,output=out,fail=True)
     call('image_thumbnails',paths=[out,path],directory=str(tmp),fail=True)
     assert not (tmp/'0000.jpg').exists()
+    existing = tmp/'0001.jpg'
+    existing.write_bytes(b'keep')
+    call('image_thumbnails',paths=[out,out],directory=str(tmp),maxSize=100,fail=True)
+    assert existing.read_bytes()==b'keep' and not (tmp/'0000.jpg').exists()
+    existing.unlink()
     batch = call('image_thumbnails',paths=[out,out],directory=str(tmp),maxSize=100)
     assert len(batch['paths']) == 2 and all(cli('media_probe',path=p)['width']==100 for p in batch['paths'])
     for codec, options in [('h264',{}), ('hevc',{}), ('hevc',{'preferSpeed':False})]:
         output = str(tmp/(codec+('-quality' if options else '')+'.mp4'))
-        assert call('media_transcode',path=path,output=output,codec=codec,**options)['hardware']
+        encoded(call('media_transcode',path=path,output=output,codec=codec,**options))
         meta = json.loads(run('ffprobe','-v','error','-show_streams','-of','json',output))['streams']
         assert {s['codec_name'] for s in meta} == {codec,'aac'}
         video = next(s for s in meta if s['codec_type']=='video')
+        audio = next(s for s in meta if s['codec_type']=='audio')
         assert int(video['nb_frames'])==60 and video['width']==640
+        assert abs(float(audio['duration'])-2) < .01, audio
         run('ffmpeg','-v','error','-xerror','-i',output,'-f','null','-')
         call('media_transcode',path=path,output=output,codec=codec,fail=True)
+    # Video starts 0.5 s after the audio. Both the offset and the leading audio must survive.
+    offset, output = str(tmp/'offset.mp4'), str(tmp/'offset-out.mp4')
+    run('ffmpeg','-v','error','-itsoffset','0.5','-f','lavfi','-i','testsrc2=size=640x360:rate=30:d=2',
+        '-f','lavfi','-i','sine=d=2.5','-map','0:v','-map','1:a','-fps_mode','passthrough','-c:v','libx264','-bf','3','-c:a','aac',offset)
+    encoded(call('media_transcode',path=offset,output=output,codec='h264'))
+    meta = json.loads(run('ffprobe','-v','error','-show_streams','-of','json',output))['streams']
+    audio = next(s for s in meta if s['codec_type']=='audio')
+    assert abs(float(audio['start_time'])) < .02 and abs(float(audio['duration'])-2.5) < .01, audio
+    # macOS holds the first frame from zero, Linux keeps the gap. Motion starts at 0.5 s on both.
+    packets = json.loads(run('ffprobe','-v','error','-select_streams','v','-show_packets','-of','json',output))['packets']
+    times = sorted(float(p['pts_time']) for p in packets)
+    assert abs(next(t for t in times if t > 0)-.5) < .02 and abs(times[-1]-2.467) < .02, times
+    if not DARWIN:
+        # Display dimensions and orientation must survive both extraction and remux.
+        original, rotated = tmp/'portrait.mp4', tmp/'portrait-out.mp4'
+        run('ffmpeg','-v','error','-display_rotation','90','-i',path,'-c','copy',str(original))
+        shot = call('film_frames',path=str(original),frames=[15])['screenshot']
+        assert (shot['width'],shot['height'])==(360,640)
+        encoded(call('media_transcode',path=str(original),output=str(rotated),codec='h264'))
+        probe = call('media_probe',path=str(rotated))
+        assert (probe['width'],probe['height'])==(360,640), probe
+        # Joined transport streams restart their clock. The second half must follow the first.
+        part, joined = tmp/'part.ts', tmp/'joined.ts'
+        run('ffmpeg','-v','error','-i',path,'-c','copy',str(part))
+        joined.write_bytes(part.read_bytes()*2)
+        encoded(call('media_transcode',path=str(joined),output=str(tmp/'joined.mp4'),codec='h264'))
+        meta = json.loads(run('ffprobe','-v','error','-select_streams','v','-show_streams','-of','json',str(tmp/'joined.mp4')))
+        assert abs(float(meta['streams'][0]['duration'])-4) < .15, meta
+        # Cut at packet boundaries so decoding succeeds up to the missing tail.
+        full = tmp/'full.mp4'
+        run('ffmpeg','-v','error','-f','lavfi','-i','testsrc2=s=96x64:r=10:d=10',
+            '-c:v','libx264','-bf','0','-g','10','-movflags','+faststart',str(full))
+        run('ffmpeg','-v','error','-i',str(full),'-c','copy',str(tmp/'full.mkv'))
+        for source, keep in [(full,50),(full,99),(tmp/'full.mkv',50)]:
+            packets = json.loads(run('ffprobe','-v','error','-show_entries','packet=pos','-of','json',str(source)))['packets']
+            short = tmp/f'short-{keep}{source.suffix}'
+            short.write_bytes(source.read_bytes()[:int(packets[keep]['pos'])])
+            output = tmp/'incomplete.mp4'
+            call('media_transcode',path=str(short),output=str(output),codec='h264',fail=True)
+            assert not output.exists()
+        # An edit list hides the first second of a four-second GOP.
+        original, trimmed = tmp/'original.mp4', tmp/'trimmed.mp4'
+        run('ffmpeg','-v','error','-f','lavfi','-i','testsrc2=s=96x64:r=30:d=4',
+            '-c:v','libx264','-g','120','-bf','0',str(original))
+        run('ffmpeg','-v','error','-ss','1','-i',str(original),'-c','copy',str(trimmed))
+        # Matroska duration includes longer audio and delayed video starts.
+        longer, late = tmp/'longer.mkv', tmp/'late.mkv'
+        for source, delay, audio in [(longer,0,4),(late,1,2)]:
+            run('ffmpeg','-v','error','-itsoffset',str(delay),'-f','lavfi','-i','testsrc2=s=96x64:r=10:d=2',
+                '-f','lavfi','-i',f'sine=d={audio}','-fps_mode','passthrough','-c:v','libx264',
+                '-c:a','pcm_s16le',str(source))
+        # Start between keyframes. The decoder must wait for the next GOP.
+        transport, cut = tmp/'full.ts', tmp/'cut.ts'
+        run('ffmpeg','-v','error','-i',str(full),'-c','copy',str(transport))
+        packets = json.loads(run('ffprobe','-v','error','-show_entries','packet=pos','-of','json',str(transport)))['packets']
+        cut.write_bytes(transport.read_bytes()[int(packets[2]['pos']):])
+        # Timestamp gaps and sparse frames still cover the ten-second timeline.
+        gap, sparse = tmp/'gap.ts', tmp/'sparse.ts'
+        for source, select in [(gap,r'not(between(n\,30\,60))'),(sparse,r'not(mod(n\,10))+eq(n\,99)')]:
+            run('ffmpeg','-v','error','-i',str(full),'-vf','select='+select,
+                '-fps_mode','passthrough','-c:v','libx264','-bf','0',str(source))
+        audio_gap = tmp/'audio-gap.mkv'
+        run('ffmpeg','-v','error','-f','lavfi','-i','testsrc2=s=96x64:r=10:d=15',
+            '-f','lavfi','-i','sine=d=15:r=48000','-af',r'aselect=not(between(t\,1\,14))',
+            '-c:v','libx264','-bf','0','-c:a','pcm_s16le',str(audio_gap))
+        # A smaller second segment requires a new scaler with the same output size.
+        small, resize = tmp/'small.ts', tmp/'resize.ts'
+        run('ffmpeg','-v','error','-f','lavfi','-i','testsrc2=s=64x48:r=10:d=2',
+            '-c:v','libx264','-bf','0',str(small))
+        resize.write_bytes(transport.read_bytes()+small.read_bytes())
+        for source, frames, start, duration, audio in [
+            (trimmed,90,0,3,None), (longer,20,0,2,4), (late,20,1,2,2), (cut,90,.8,9,None),
+            (gap,69,0,10,None), (sparse,11,0,10,None), (audio_gap,150,0,15,15), (resize,120,0,12,None)
+        ]:
+            output = tmp/(source.stem+'-out.mp4')
+            encoded(call('media_transcode',path=str(source),output=str(output),codec='h264'))
+            streams = json.loads(run('ffprobe','-v','error','-show_streams','-of','json',str(output)))['streams']
+            video = streams[0]
+            assert int(video['nb_frames']) == frames and abs(float(video['start_time'])-start) < .05, video
+            assert abs(float(video['duration'])-duration) < .05, video
+            if audio is not None:
+                assert abs(float(streams[1]['duration'])-audio) < .05, streams
     print('Media, codecs, CLI and Node-API passed')
 
 
@@ -448,6 +620,35 @@ def scene_backends(call, root, url):
     print('WK fallback, Scene fork, clock, diff and hardware encode passed')
 
 
+def linux_scene(server, tmp, url):
+    # Linux links no Scene engine, so it lists only the 24 tools that work there.
+    assert len(server.tools) == 24 and not server.tools & SCENE, server.tools
+    for name in SCENE:
+        assert 'Unknown tool' in server.call(name,fail=True)
+    for name, arguments in [('preview_open',dict(url=url,backend='scene')),('preview_open',dict(url=url,clock='manual')),
+                            ('media_transcode',dict(iosurfaceIds=[1,2],output=str(tmp/'surfaces.mp4'),codec='h264'))]:
+        result = server.rpc('tools/call',dict(name=name,arguments=arguments))
+        assert result['isError'] and result['structuredContent']['code'] == 'unsupported_backend', result
+    opened = server.call('preview_open',url=url,backend='auto')
+    assert (opened['backend'],opened['clockMode']) == ('wk','live'), opened
+    fallback = next(e for e in server.call('preview_events')['events'] if e['type']=='backend.fallback')
+    assert fallback['v'] == 3 and fallback['data']['origin'] == url.rstrip('/'), fallback
+    server.call('preview_close')
+    server.call('preview_open', url='http://127.0.0.1:1/', timeoutMs=2000, fail=True)
+    for width, height in [(800,450), (333,777), (1024,768)]:
+        server.call('preview_open', url=url, offscreen=True, width=width, height=height)
+        fragment = url+'#part'
+        assert server.call('preview_navigate', url=fragment, timeoutMs=2000)['url']==fragment
+        server.call('preview_evaluate', expression="history.pushState({}, '', '/state')")
+        assert server.call('preview_back', timeoutMs=2000)['url']==fragment
+        assert server.call('preview_forward', timeoutMs=2000)['url']==url+'state'
+        server.call('preview_evaluate', expression="document.body.style.width='3000px'")
+        server.call('preview_act', action='scroll', deltaX=60, deltaY=120)
+        pos = server.call('preview_evaluate', expression=
+            "new Promise(r=>setTimeout(()=>r([scrollX,scrollY]),350))")['value']
+        assert pos==[60,120], (width,height,pos)
+        server.call('preview_close')
+    print('Linux catalog, same-document navigation and wheel distances passed')
 def detached_media(call, root, url):
     # A default tab is detached, but its view still sits in a hidden window so media can load.
     tone = Path(root)/'tone.wav'
@@ -481,24 +682,31 @@ def main():
         clip = tmp/'clip.mp4'
         run('ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=640x360:rate=30',
             '-f','lavfi','-i','sine=frequency=440','-t','2',
-            '-vf',r'drawbox=288:148:64:64:black:fill,drawbox=288:148:64:64:white:fill:enable=eq(n\,15)',
+            '-vf',r'drawbox=288:148:64:64:black:fill,drawbox=288:148:64:64:white:fill:enable=eq(n\,15)+eq(n\,59)',
             '-c:v','libx264','-bf','3','-c:a','aac',str(clip))
         with site(root) as url, Server() as server:
             print(run('build/abi',json.dumps(dict(path=str(clip))),json.dumps(dict(url=url))).strip())
             assert 'closed' in run('build/embed',url)
             browser(server.call,root,url)
-            detached_media(server.call,root,url)
+            late(server.call,url)
+            if DARWIN:
+                detached_media(server.call,root,url)
             browser_v2(server,root,url)
-            dom_edits(server.call)
+            if DARWIN:
+                dom_edits(server.call)
             concurrent(url,Handler.gate)
             ordering()
-            scene_concurrency()
+            if DARWIN:
+                scene_concurrency()
             media(server.call,tmp,clip)
-            scene_backends(server.call, root, url)
-            scene_assets(server.call, root)
-            continuous_video(server.call,tmp)
-            movie_concurrency(tmp)
-            assert len(server.tools) == 30 and server.used == server.tools, server.tools-server.used
+            if DARWIN:
+                scene_backends(server.call, root, url)
+                scene_assets(server.call, root)
+                continuous_video(server.call,tmp)
+                movie_concurrency(tmp)
+            else:
+                linux_scene(server, tmp, url)
+            assert len(server.tools) == (30 if DARWIN else 24) and server.used == server.tools, server.tools-server.used
             print(f'All {len(server.tools)} MCP tools passed')
 
 
