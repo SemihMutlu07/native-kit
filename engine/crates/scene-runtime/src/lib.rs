@@ -667,6 +667,9 @@ impl SceneTab {
                 .unwrap()
                 .insert("forkedFrom".into(), json!(from));
         }
+        if self.start.network.is_some() {
+            out["pendingRequests"] = json!(self.pending_fetches);
+        }
         out
     }
 }

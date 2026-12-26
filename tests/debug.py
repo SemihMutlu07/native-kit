@@ -66,6 +66,35 @@ def experiments(site):
     assert [v['nodes'][0]['box']['w'] for v in data[1:]] == [100,1800], data
 
 
+def reproduce(site):
+    folder = site/'catalog'
+    folder.mkdir()
+    (folder/'index.html').write_text("""<button hidden>First</button><input id=q value=old>
+        <button onclick="this.textContent=document.getElementById('q').value">Find</button>""")
+    selector = 'html > body:nth-of-type(1) > button:nth-of-type(2)'
+    steps = [dict(action='type',selector='#q',text='Dormer test'), dict(action='click',selector=selector)]
+    issue = dict(page='catalog/index.html',variant='original',width=864,startWidth=390,height=844,steps=steps)
+    saved = site/'report.json'
+    saved.write_text(json.dumps(dict(version=1,issues=[dict(issue,steps=[]), issue])))
+    cmd = [CLI,'debug',site,'--replay',saved]
+    result = subprocess.run([*cmd,'--issue','2'],input=f"timeline\nquery {selector}\nback\nquery {selector}\n",
+                            text=True,capture_output=True,timeout=8)
+    assert result.returncode==0 and 'click' in result.stdout, result
+    states = [json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
+    assert [s['viewport']['width'] for s in states]==[864,390]
+    assert all(s['nodes'][0]['name']=='Dormer test' for s in states)
+    for changes in [dict(steps=[dict(action='eval',selector='1')]),dict(steps=steps*2),
+                    dict(width=0),dict(variant='long-text'),dict(page='../index.html'),dict(page='/index.html'),
+                    dict(steps=[dict(action='press',key='Enter',selector='#q')])]:
+        saved.write_text(json.dumps(dict(version=1,issues=[{**issue,**changes}])))
+        failure = subprocess.run(cmd,input='eval 12345\n',text=True,capture_output=True,timeout=5)
+        assert failure.returncode==2 and failure.stderr and not failure.stdout, failure
+    for invalid in ['{}', '[]', '{', json.dumps(dict(version=1,issues=[issue])) + ' trailing']:
+        saved.write_text(invalid)
+        failure=subprocess.run(cmd,input='exit\n',text=True,capture_output=True,timeout=5)
+        assert failure.returncode==2 and failure.stderr and not failure.stdout, failure
+
+
 def time_travel(site, env):
     args = dict(url='kit://app/index.html', root=str(site), clock='manual', backend='scene')
     outputs = session([
@@ -107,6 +136,7 @@ if __name__ == '__main__':
         (site/'index.html').write_text(HTML)
         debug(site)
         experiments(site)
+        reproduce(site)
         time_travel(site, os.environ)
         for engine in ['quickjs','jsc']:
             time_travel(site, dict(os.environ,DORMER_SCENE_WORKER=str(CLI.with_name('dormer-worker')),

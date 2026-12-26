@@ -36,7 +36,10 @@ Render trusted local HTML. By default, capture 120 frames at 30 fps in H.264.
             },
             "--audio" => { sound = ",\"audioPath\":${std.json.encode(absolute(value))}" },
             "--offset-ms" => {
-                let ms = value.parse_i64() ?? 3600001
+                let ms = value.parse_i64() catch {
+                    std.Malformed => { std.sys.Stdio.eprintln("Use a whole number of milliseconds for --offset-ms"); return 2 },
+                    std.Overflow => { std.sys.Stdio.eprintln("Audio offset exceeds one hour"); return 2 },
+                }
                 offset = ",\"audioOffsetMs\":$ms"
             },
             "--network" => {
@@ -46,7 +49,7 @@ Render trusted local HTML. By default, capture 120 frames at 30 fps in H.264.
             _ => { std.sys.Stdio.eprintln(help); return 2 },
         }
     }
-    let opened = debug_open(args[1], "$viewport$source")
+    let opened = debug_open(args[1], "$viewport$source", "")
     if (std.json.Cursor.new(opened).get_field("error") ?? .None).is_some() {
         std.sys.Stdio.eprintln(opened)
         return 1

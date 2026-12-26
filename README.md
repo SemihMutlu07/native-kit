@@ -20,7 +20,13 @@ Compare two built versions with `dormer compare ./before ./after`. Use `--save d
 
 ## Debug an interaction
 
-Run `dormer debug ./index.html` on a local Scene page. Click a control with `click #menu`, advance 250 ms with `step 250`, then type `back` to see the page before the timer fired. Use `fork test` to try a different path. [See the debugger commands](sdk/README.md#time-travel).
+Open a local page with `dormer debug ./index.html` or start from a finding you saved with `check --save proof`.
+
+```sh
+dormer debug ./dist --replay proof/report.json
+```
+
+Type `timeline` to see what happened, `back` to rewind one step, or `fork test` to try a change on a copy. Use `save session.html` to share a [layout recording](sdk/README.md#share-a-recording). [See the debugger commands and limits](sdk/README.md#time-travel).
 
 ## Which engine should I use?
 

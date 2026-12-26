@@ -88,6 +88,9 @@ with tempfile.TemporaryDirectory() as temp, subprocess.Popen([cli,'session'],tex
     standalone = root/'page.html'
     standalone.write_text('<body style="background:white">Ready</body>')
     rendered = root/'example.mp4'
+    malformed=subprocess.run([cli,'render',standalone,rendered,'--audio',short,'--offset-ms','next'],
+                             text=True,capture_output=True,timeout=5)
+    assert malformed.returncode==2 and '--offset-ms' in malformed.stderr and not rendered.exists()
     response=subprocess.check_output([cli,'render',standalone,rendered,'--frames','30','--fps','30',
                                       '--width','160','--height','90','--audio',short,'--offset-ms','70'],timeout=30)
     assert json.loads(response)['audioTracks']==1
