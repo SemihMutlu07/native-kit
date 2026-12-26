@@ -601,6 +601,18 @@ fn build_taffy_node(
                         continue;
                     }
                     let child = build_taffy_node(dom, c, styles, taffy, dom_to_taffy, vw, vh);
+                    // The wrapping flex row is internal. CSS flex shrinking only
+                    // applies when the author actually requested a flex container.
+                    if inline
+                        && cs.display == DisplayMode::InlineBlock
+                        && cs.width != LengthVal::Auto
+                    {
+                        let mut fixed = taffy.style(child).expect("inline child").clone();
+                        fixed.flex_shrink = 0.0;
+                        taffy
+                            .set_style(child, fixed)
+                            .expect("preserve inline width");
+                    }
                     // Among block siblings an inline box is still placed by `text-align`.
                     let side = match style.text_align.as_str() {
                         "center" => Some(true),
@@ -2036,6 +2048,24 @@ mod tests {
                     .any(|i| i.node_key == key && i.check == "contrast"),
                 "{key}"
             );
+        }
+    }
+
+    #[test]
+    fn only_real_flex_items_shrink_an_explicit_inline_width() {
+        for width in [160.0, 320.0, 399.0, 400.0, 720.0] {
+            let frame = styled_frame(
+                "<section><button>Pay</button></section><div class=flex><button>Pay</button></div><div><button class=limited>Pay</button></div>",
+                "body{margin:0}button{width:400px;height:30px}.flex{display:flex}.limited{max-width:100%}",
+                width,
+            );
+            let sizes: Vec<_> = frame
+                .nodes
+                .iter()
+                .filter(|n| n.tag == "button")
+                .map(|n| n.box_rect.w)
+                .collect();
+            assert_eq!(sizes, [400.0, width.min(400.0), width.min(400.0)]);
         }
     }
 
