@@ -95,6 +95,18 @@ def declarations(catalog):
         '  | { type: "handoff.shown" | "handoff.hidden" | "process.terminated"; data: object }))',
         '  | { v: 3; tabId: string; type: "backend.fallback"; data: {reason: string; detail: string; origin: string} };',
     ])
+    if any(tool['name'] == 'scene_timeline' for tool in catalog):
+        lines.extend([
+            'export interface TimelineEntry {',
+            '  step: number; kind: string; clockMs: number; frameSeq: number; target?: string;',
+            '  viewport?: {width:number; height:number; dpr:number}; scroll?: {x:number; y:number};',
+            '}',
+            'export interface SceneTimeline {',
+            '  tabId: string; timelineId: string; step: number | null; lastStep: number;',
+            '  entries: TimelineEntry[]; hasMore: boolean; canSeek: boolean;',
+            '  unavailableReason: string | null; reloadRequired: boolean;',
+            '}',
+        ])
     if any(tool['name'] == 'preview_check' for tool in catalog):
         lines.extend([
             'export type CheckStep = {selector: string} & (',
@@ -130,7 +142,8 @@ def declarations(catalog):
         else:
             lines.extend([f'export interface {args} {{', *fields, '}'])
         signature = f"call(name: '{tool['name']}', args{required}: {args})"
-        result = {'preview_events': '{events: TabEvent[]}', 'preview_check': 'CheckReport'}.get(
+        result = {'preview_events': '{events: TabEvent[]}', 'preview_check': 'CheckReport',
+                  'scene_timeline': 'SceneTimeline'}.get(
             tool['name'], 'Record<string, unknown>')
         lines.append(f'export function {signature}: {result};')
         async_calls.append(f'  {signature}: Promise<{result}>;')

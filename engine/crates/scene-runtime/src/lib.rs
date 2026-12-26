@@ -1,4 +1,6 @@
 mod assets;
+mod timeline;
+use timeline::Timeline;
 #[cfg(test)]
 mod page_tests;
 use assets::{Assets, Script};
@@ -73,9 +75,7 @@ struct SceneTab {
     console: Vec<Value>,
     network: Vec<Value>,
     events: Vec<Value>,
-    replay_log: Vec<ReplayEntry>,
-    replay_bytes: usize,
-    replayable: bool,
+    timeline: Timeline,
     needs_reload: bool,
     js: Option<Box<dyn JsEngine>>,
     forked_from: Option<String>,
@@ -213,9 +213,7 @@ impl SceneTab {
             console: Vec::new(),
             network: Vec::new(),
             events: Vec::new(),
-            replay_log: Vec::new(),
-            replay_bytes: 0,
-            replayable: true,
+            timeline: Timeline::default(),
             needs_reload: false,
             js: None,
             forked_from: None,
@@ -252,6 +250,8 @@ impl SceneTab {
                 tab.relayout(scene_id)?;
             }
         }
+        tab.timeline.id = scene_id.into();
+        tab.save_step(None);
         Ok(tab)
     }
 
@@ -525,6 +525,12 @@ impl SceneTab {
                 "Reload the tab after a failed scene operation",
             ));
         }
+        if !self.timeline.at_tip() {
+            return Err(err(
+                "history_read_only",
+                "Fork this step to edit it or seek to the last step",
+            ));
+        }
         // Keep the previous commit readable if a DOM patch, asset or JS reseed fails.
         // The VM itself cannot be rolled back, so never run it again in this state.
         let dom = self.dom.clone();
@@ -550,25 +556,12 @@ impl SceneTab {
             self.js = None;
             self.needs_reload = true;
         }
-        if self.replayable {
-            self.replay_bytes += match &entry {
-                ReplayEntry::Eval(code) => code.len(),
-                ReplayEntry::Event(key, _, detail) => key.len() + detail.to_string().len(),
-                _ => 0,
+        if result.is_ok() {
+            let operation = match entry {
+                ReplayEntry::Tick(mode, _) => ReplayEntry::Tick(mode, self.clock_ms),
+                entry => entry,
             };
-            // An exception may have changed JS globals. An incomplete log must never produce a fork.
-            if result.is_err()
-                || self.replay_bytes > MAX_REPLAY_BYTES
-                || self.replay_log.len() >= 16384
-            {
-                self.replayable = false;
-                self.replay_log.clear();
-            } else {
-                self.replay_log.push(match entry {
-                    ReplayEntry::Tick(mode, _) => ReplayEntry::Tick(mode, self.clock_ms),
-                    entry => entry,
-                });
-            }
+            self.save_step(Some(operation));
         }
         result.map_err(|e| err("javascript", &e))
     }
@@ -588,6 +581,7 @@ impl SceneTab {
             "clockMs": self.clock_ms,
             "frameSeq": self.frame_seq,
             "reloadRequired": self.needs_reload,
+            "timelineId":self.timeline.id, "step":self.timeline.cursor, "lastStep":self.timeline.last(),
         });
         if let Some(from) = &self.forked_from {
             out.as_object_mut()
@@ -720,12 +714,15 @@ impl EngineState {
                 | "scene_can_open"
                 | "scene_has_tab"
                 | "scene_diff"
+                | "scene_timeline"
+                | "scene_seek"
                 | "clock_step"
                 | "preview_navigate"
                 | "preview_back"
                 | "preview_forward"
                 | "preview_reload"
         ) && args.get("sceneId").is_none()
+            && args.get("step").is_none()
         {
             if let Some(tab) = self
                 .tabs
@@ -782,6 +779,8 @@ impl EngineState {
             "scene_query" => self.scene_query(args),
             "scene_diff" => self.scene_diff(args),
             "scene_audit" => self.scene_audit(args),
+            "scene_timeline" => self.with_tab(args, |t| t.steps(args)),
+            "scene_seek" => self.seek(id, args),
             "tab_fork" => self.tab_fork(args),
             "clock_step" => self.clock_step(args),
             "scene_render" => self.scene_render(args),
@@ -1450,7 +1449,18 @@ impl EngineState {
             );
         }
         let sid = self.next_scene_id();
-        let fork = match self.replay(src_id, id, &sid) {
+        let Some(src) = self.tabs.get(src_id) else {
+            return err("unknown_tab", "Unknown tab");
+        };
+        let at = if args.get("step").is_some() {
+            match src.requested_step(args) {
+                Ok(step) => Some(step),
+                Err(e) => return e,
+            }
+        } else {
+            None
+        };
+        let fork = match src.replay(id, &sid, at) {
             Ok(tab) => tab,
             Err(e) => return e,
         };
@@ -1462,66 +1472,6 @@ impl EngineState {
         status
     }
 
-    fn replay(&self, src_id: &str, id: &str, sid: &str) -> Result<SceneTab, Value> {
-        let Some(src) = self.tabs.get(src_id) else {
-            return Err(err("unknown_tab", "Unknown tab"));
-        };
-        if src.js.as_ref().is_some_and(|js| js.uses_os_random()) {
-            return Err(err("replay_failed", "System randomness cannot be replayed"));
-        }
-        if !src.replayable {
-            return Err(err(
-                "replay_failed",
-                "Source has a failed operation or exhausted its replay budget",
-            ));
-        }
-        let mut snapshot = src.assets.borrow().clone();
-        snapshot.replaying = true;
-        let mut fork = match SceneTab::new(
-            id,
-            &src.url,
-            src.local_root.clone(),
-            src.start.clone(),
-            snapshot,
-            sid,
-        ) {
-            Ok(tab) => tab,
-            Err(e) => return Err(err("replay_failed", &e)),
-        };
-        let started = Instant::now();
-        for entry in &src.replay_log {
-            if started.elapsed() > Duration::from_secs(3) {
-                return Err(err("timeout", "Replay budget exceeded"));
-            }
-            if let Err(e) = fork.apply(entry, sid) {
-                return Err(err("replay_failed", &e));
-            }
-        }
-        if fork.latest_frame.content_hash != src.latest_frame.content_hash
-            || fork.visible_url != src.visible_url
-            || fork.frame_seq != src.frame_seq
-        {
-            return Err(err("replay_failed", "Replay diverged from source frame"));
-        }
-        if !Arc::ptr_eq(&fork.dom, &src.dom) {
-            fork.dom = Arc::clone(&src.dom);
-            if let Err(e) = fork.seed_js() {
-                return Err(err("replay_failed", &e));
-            }
-        }
-        fork.assets.borrow_mut().replaying = false;
-        fork.history = src.history.clone();
-        fork.history_idx = src.history_idx;
-        fork.prev_frame = src.prev_frame.clone();
-        fork.console = src.console.clone();
-        fork.network = src.network.clone();
-        fork.replay_log = src.replay_log.clone();
-        fork.replay_bytes = src.replay_bytes;
-        fork.forked_from = Some(src_id.to_owned());
-        fork.last_live_tick = Instant::now();
-        Ok(fork)
-    }
-
     pub fn recording(&self, id: &str, fps: u32) -> Result<Recording, String> {
         if !(1..=120).contains(&fps)
             || self
@@ -1531,11 +1481,11 @@ impl EngineState {
         {
             return Err("Recording requires an open manual Scene tab and 1..120 fps".into());
         }
-        let mut tab = self
-            .replay(id, id, "record")
+        let mut tab = self.tabs[id]
+            .replay(id, "record", None)
             .map_err(|v| v["error"].as_str().unwrap_or("Replay failed").to_owned())?;
         tab.assets.borrow_mut().replaying = true;
-        tab.replay_log.clear();
+        tab.timeline = Timeline::default();
         Ok(Recording {
             start: tab.clock_ms,
             tab,

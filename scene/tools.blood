@@ -5,7 +5,9 @@ pub fn tools() -> Vec<contract.Tool> {
         contract.Tool { name: "scene_query", description: "Query the tab's typed SceneFrame arena without rasterizing. Returns capability='scene' on the Rust engine or 'wk_approx' on WebKit fallback.", required: [], optional: ["tabId", "role", "selector", "text", "rect", "interactiveOnly", "maxNodes"] },
         contract.Tool { name: "scene_diff", description: "Compute structural diffs (added, removed, moved, resized, contrast, occlusion) between two SceneFrame snapshots.", required: ["fromSceneId", "toSceneId"], optional: ["includePixels", "threshold"] },
         contract.Tool { name: "scene_audit", description: "Audit the current SceneFrame for layout overlap, clipping, low contrast, orphan wraps, occlusion and undersized hit targets.", required: [], optional: ["tabId", "checks", "minApca", "minWcag", "minHitPx"] },
-        contract.Tool { name: "tab_fork", description: "Fork a Scene tab by replaying recorded operations against its original document. Only replay mode is supported.", required: ["newTabId"], optional: ["tabId", "cloneJsMode"] },
+        contract.Tool { name: "scene_timeline", description: "List a page of committed Scene operations, including changes without a render. Step zero is the loaded document. Values and expressions stay private.", required: [], optional: ["tabId", "offset", "limit"] },
+        contract.Tool { name: "scene_seek", description: "Restore a manual Scene tab to a committed step. Inspect it or fork to edit. Seek to lastStep to resume. Pass timelineId to reject stale requests.", required: ["step"], optional: ["tabId", "timelineId"] },
+        contract.Tool { name: "tab_fork", description: "Replay the current Scene state or an earlier manual step in a new independent tab.", required: ["newTabId"], optional: ["tabId", "cloneJsMode", "step", "timelineId"] },
         contract.Tool { name: "clock_step", description: "Switch a scene tab between live and manual deterministic clocks, advancing timers, requestAnimationFrame and supported CSS transitions. Supply deltaMs or frames at 60 Hz.", required: ["mode"], optional: ["tabId", "deltaMs", "frames"] },
         contract.Tool { name: "scene_render", description: "Rasterize a SceneFrame on demand to a PNG or a single-use IOSurface handle for media_transcode.", required: [], optional: ["tabId", "sceneId", "output", "format", "marks"] },
     ]
@@ -17,6 +19,10 @@ priv fn valid_id(s: str) -> bool {
 
 pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
     if a.get_field("tabId")?.is_some() && !valid_id(a.str_or("tabId", "")?) { return "Invalid tabId" }
+    if a.get_field("timelineId")?.is_some() && (!valid_id(a.str_or("timelineId", "")?) || a.get_field("step")?.is_none()) { return "timelineId requires a step" }
+    if a.u64_or("step", 0)? > 16384 { return "Invalid step" }
+    let limit = a.u64_or("limit", 50)?
+    if limit < 1 || limit > 200 { return "Expected limit in 1..200" }
     if a.get_field("newTabId")?.is_some() && !valid_id(a.str_or("newTabId", "")?) { return "Invalid newTabId" }
     if a.get_field("fromSceneId")?.is_some() && !valid_id(a.str_or("fromSceneId", "")?) { return "Invalid fromSceneId" }
     if a.get_field("toSceneId")?.is_some() && !valid_id(a.str_or("toSceneId", "")?) { return "Invalid toSceneId" }

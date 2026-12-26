@@ -35,6 +35,27 @@ The interaction pass starts at 390 and 1280 px and adds up to four widths where 
 
 For agents, use `--json` or call `preview_check` with `{"path":"./dist","deep":true}`. Optional `directory` and `replay` map to `--save` and `--replay`. The CLI exits **0** for a pass, **1** for findings, and **2** for an incomplete run or invalid request. Width ranges include both endpoints. Use the finding’s `height`. When `startWidth` is present, run the steps at that width before resizing. MCP clients can set `timeoutMs` from 100 to 60000.
 
+## Time travel
+
+Run `bin/dormer debug ./index.html` on a trusted Scene page. Use `show` to read the visible text or `query #menu` to inspect a control. Each action and clock tick gets a step, even when it leaves the display unchanged. A step can fire several timers. Step 0 includes the page’s load handlers.
+
+```text
+click #menu
+step 250
+timeline
+back
+show
+fork test
+step 50
+show
+use default
+forward
+```
+
+A tab at an earlier step is read-only. Fork to experiment or use `end` to resume. For scripts, call `scene_timeline` and pass `step` and `timelineId` to `scene_seek` or `tab_fork`. The ID catches stale requests after navigation. A seek rebuilds the VM and checks each committed frame before swapping it in. A failed seek leaves the tab unchanged. A successful seek can recover a committed step after a script throws.
+
+Use a manual Scene clock. WebKit and live steps cannot be rewound. Reloading, navigating or closing ends the timeline. System randomness and exhausted replay budgets disable reconstruction. Timeline summaries omit evaluation source and input values.
+
 ## Discover and run
 
 `bin/dormer list` prints the same input schemas as `tools.json` and MCP `tools/list`. Send only the listed keys. Use a single command for a media job or keep a process open for a sequence. This offline example uses one tab and no network access.
@@ -193,6 +214,8 @@ Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)`
 | `scene_query` | `sceneId`, `tabId`, `frameSeq`, `clockMs`, `clockMode`, `viewport`, `rasterized`, `capability`, flat `nodes` arena |
 | `scene_diff` | `fromSceneId`, `toSceneId`, `capability`, `changed`, `added`, `removed`, `moved`, `resized` (and optional pixel diff on `scene`) |
 | `scene_audit` | `sceneId`, `tabId`, `capability`, `issues`, `truncated`, `skippedChecks` |
+| `scene_timeline` | `timelineId`, `step`, `lastStep`, `canSeek`, `entries`, `hasMore`, `unavailableReason`. Pass `offset` and `limit` for pages of up to 200 entries |
+| `scene_seek` | Restored tab status, `sceneId`, `step` and `lastStep` |
 | `tab_fork` | Cloned tab status with `forkedFrom` (requires `backend='scene'`) |
 | `clock_step` | Updated `tabId`, `clockMode`, `clockMs`, `frameSeq` (requires `backend='scene'`) |
 | `scene_render` | `capability`, `tabId`, `text` and `screenshot` or `screenshotPath` (or `iosurfaceId` on `backend='scene'`) |

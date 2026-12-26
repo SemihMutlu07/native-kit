@@ -11,12 +11,12 @@ priv fn kind_for(tool_name: str, key: str) -> str {
     if tool_name == "clock_step" && key == "frames" { return "integer" }
     match key {
         "includeImage" | "open" | "clear" | "lockOrigin" | "save" | "preferSpeed" | "offscreen" | "marks" | "show" | "blockAssets" | "popups" | "safari" | "native" | "interactiveOnly" | "includePixels" | "deep" => "boolean",
-        "width" | "height" | "count" | "maxSize" | "columns" | "bitrate" | "frameCount" | "fps" | "timeoutMs" | "maxNodes" | "minHitPx" => "integer",
+        "width" | "height" | "count" | "maxSize" | "columns" | "bitrate" | "frameCount" | "fps" | "timeoutMs" | "maxNodes" | "minHitPx" | "step" | "offset" | "limit" => "integer",
         "x" | "y" | "deltaX" | "deltaY" | "minApca" | "minWcag" | "deltaMs" | "threshold" => "number",
         "seconds" | "frames" | "paths" | "checks" | "iosurfaceIds" => "array",
         "rect" => "object",
         "message" | "cookies" => "any",
-        "tabId" | "sceneTabId" | "newTabId" | "sceneId" | "fromSceneId" | "toSceneId" | "url" | "root" | "profile" | "downloadDirectory" | "uploadRoot" | "expression" | "action" | "locator" | "text" | "key" | "modifiers" | "path" | "replay" | "value" | "output" | "condition" | "codec" | "directory" | "backend" | "clock" | "mode" | "cloneJsMode" | "format" | "role" | "selector" => "string",
+        "tabId" | "sceneTabId" | "newTabId" | "timelineId" | "sceneId" | "fromSceneId" | "toSceneId" | "url" | "root" | "profile" | "downloadDirectory" | "uploadRoot" | "expression" | "action" | "locator" | "text" | "key" | "modifiers" | "path" | "replay" | "value" | "output" | "condition" | "codec" | "directory" | "backend" | "clock" | "mode" | "cloneJsMode" | "format" | "role" | "selector" => "string",
         _ => "unknown",
     }
 }
@@ -37,6 +37,8 @@ priv fn property_for(tool_name: str, key: str) -> str {
         "frameCount" => r#"{"type":"integer","minimum":1,"maximum":3600}"#,
         "fps" => r#"{"type":"integer","minimum":1,"maximum":120}"#,
         "iosurfaceIds" => r#"{"type":"array","items":{"type":"integer","minimum":1,"maximum":2147483647},"minItems":1,"maxItems":24,"uniqueItems":true}"#,
+        "step" => r#"{"type":"integer","minimum":0,"maximum":16384}"#,
+        "limit" => r#"{"type":"integer","minimum":1,"maximum":200}"#,
         "count" => r#"{"type":"integer","minimum":1,"maximum":24}"#,
         "paths" => r#"{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":256}"#,
         "checks" => r#"{"type":"array","items":{"type":"string","enum":["overlap","clip","contrast","orphan","hit_target","cls","occluded"]},"minItems":1,"maxItems":16}"#,

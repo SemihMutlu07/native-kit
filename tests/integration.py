@@ -428,6 +428,9 @@ def scene_backends(call, root, url):
     call('preview_close', tabId='taken')
     fork = call('tab_fork', newTabId='copy')
     assert fork['forkedFrom'] == 'default', fork
+    log = call('scene_timeline', tabId='copy')
+    assert log['step'] == 0 and log['canSeek']
+    assert call('scene_seek', tabId='copy', step=0, timelineId=log['timelineId'])['step'] == 0
     first = call('scene_render', tabId='copy', format='iosurface')
     step = call('clock_step', tabId='copy', mode='manual', deltaMs=50)
     assert step['timersFired'] == 1 and step['clockMs'] == 50, step
@@ -500,7 +503,7 @@ def main():
             scene_assets(server.call, root)
             continuous_video(server.call,tmp)
             movie_concurrency(tmp)
-            assert len(server.tools) == 31 and server.used == server.tools, server.tools-server.used
+            assert len(server.tools) == 33 and server.used == server.tools, server.tools-server.used
             print(f'All {len(server.tools)} MCP tools passed')
 
 
