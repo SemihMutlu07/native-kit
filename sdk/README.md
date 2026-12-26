@@ -56,6 +56,19 @@ A tab at an earlier step is read-only. Fork to experiment or use `end` to resume
 
 Use a manual Scene clock. WebKit and live steps cannot be rewound. Reloading, navigating or closing ends the timeline. System randomness and exhausted replay budgets disable reconstruction. Timeline summaries omit evaluation source and input values.
 
+### Compare CSS fixes
+
+From a manual tab, compare up to 32 stylesheets at the current time. Each trial uses its own layout and transition state. A candidate qualifies only if its measured issue count drops, the audit is complete, no new issue type appears on a node, and the original controls remain. Ties use input order. Inspect the result, especially for unsupported CSS.
+
+```text
+compare ["#menu{width:300px}","#menu{max-width:100%}"]
+try fluid #menu{max-width:100%}
+audit
+use default
+```
+
+Agents pass the array as `variants` to `scene_experiment`, then pass a chosen string as `css` to `tab_fork`. No trial changes the original document.
+
 ## Discover and run
 
 `bin/dormer list` prints the same input schemas as `tools.json` and MCP `tools/list`. Send only the listed keys. Use a single command for a media job or keep a process open for a sequence. This offline example uses one tab and no network access.
@@ -214,6 +227,7 @@ Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)`
 | `scene_query` | `sceneId`, `tabId`, `frameSeq`, `clockMs`, `clockMode`, `viewport`, `rasterized`, `capability`, flat `nodes` arena |
 | `scene_diff` | `fromSceneId`, `toSceneId`, `capability`, `changed`, `added`, `removed`, `moved`, `resized` (and optional pixel diff on `scene`) |
 | `scene_audit` | `sceneId`, `tabId`, `capability`, `issues`, `truncated`, `skippedChecks` |
+| `scene_experiment` | `baseline`, `results` in input order, and zero-based `bestIndex` or `null` |
 | `scene_timeline` | `timelineId`, `step`, `lastStep`, `canSeek`, `entries`, `hasMore`, `unavailableReason`. Pass `offset` and `limit` for pages of up to 200 entries |
 | `scene_seek` | Restored tab status, `sceneId`, `step` and `lastStep` |
 | `tab_fork` | Cloned tab status with `forkedFrom` (requires `backend='scene'`) |

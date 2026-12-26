@@ -32,6 +32,7 @@ impl Point {
             Some(ReplayEntry::Scroll(..)) => "scroll",
             Some(ReplayEntry::Resize(..)) => "resize",
             Some(ReplayEntry::Eval(_)) => "evaluate",
+            Some(ReplayEntry::Style(_)) => "css",
             Some(ReplayEntry::Event(_, event, _)) => match *event {
                 "input" => "type",
                 "mousemove" => "hover",
@@ -96,7 +97,7 @@ impl SceneTab {
         let previous = timeline.points.last();
         let mut bytes = previous.map_or(0, |p| p.bytes);
         bytes += match &operation {
-            Some(ReplayEntry::Eval(code)) => code.len(),
+            Some(ReplayEntry::Eval(code) | ReplayEntry::Style(code)) => code.len(),
             Some(ReplayEntry::Event(key, _, detail)) => key.len() + detail.to_string().len(),
             _ => 0,
         };

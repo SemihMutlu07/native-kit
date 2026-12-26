@@ -9,6 +9,7 @@ Open trusted local HTML in Scene with a manual clock. Omit FILE for a blank page
   show           query CSS         audit         shot PNG
   timeline [N]   back              forward       seek N       end
   fork NAME      use NAME          help          exit
+  compare ["CSS", "CSS"]           try NAME CSS
 
 Step 0 is the loaded page. Fork a past step to edit it without losing later steps.
 Use dormer session for JSON lines or MCP for agent tools."#
@@ -59,6 +60,15 @@ fn debug_command(tab: str, command: str, arg: str) -> str needs { kit.Native, st
             if command == "forward" && step >= last { return kit.error("Already at the end") }
             let n = if command == "back" { step - 1 } else if command == "forward" { step + 1 } else { last }
             kit.call("scene_seek", "{$start,\"step\":$n}")
+        },
+        "compare" => {
+            let input = std.json.Cursor.new(arg)
+            if !(try input.skip_value()).is_ok() || !input.at_end() { return kit.error("Expected a JSON array of CSS rules") }
+            kit.call("scene_experiment", "{$start,\"variants\":$arg}")
+        },
+        "try" => {
+            let pair = arg.split_once(" ") catch { std.NotFound => { return kit.error("Use try NAME CSS") } }
+            kit.call("tab_fork", "{$start,\"newTabId\":${std.json.encode(pair.before)},\"css\":${std.json.encode(pair.after)}}")
         },
         "fork" => kit.call("tab_fork", "{$start,\"newTabId\":$text}"),
         "use" => kit.call("preview_status", "{\"tabId\":$text}"),
@@ -134,7 +144,7 @@ fn debug_page(args: Vec<str>) -> u8 needs { kit.Native, std.sys.Fs, std.sys.Stdi
             if !interactive { return 1 }
             continue
         }
-        if pair.before == "fork" || pair.before == "use" { tab = pair.after.clone() }
+        if pair.before == "fork" || pair.before == "try" || pair.before == "use" { tab = data.str_or("tabId", tab) ?? tab.clone() }
         let show_status = match pair.before {
             "click" | "type" | "hover" | "frames" | "step" => true,
             _ => false,

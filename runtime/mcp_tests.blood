@@ -24,7 +24,7 @@ test "MCP removes only the inline payload and preserves equal strings and sessio
 
 test "every registered tool uses explicit typed argument schemas" {
     let items = registry.entries()
-    assert items.len() == 33
+    assert items.len() == 34
     for item in items {
         assert item.tool.has_registered_keys()
         assert item.version == if item.domain == "scene" { 3 } else { 2 }
@@ -36,6 +36,7 @@ test "protocol rejects unsupported routes and ambiguous scene operations" {
         let cases: Vec<str> = match item.tool.name {
             "preview_check" => [r#"{"path":".","deep":true,"replay":"report.json"}"#, r#"{"path":".","timeoutMs":10}"#],
             "preview_open" => [r#"{"url":"about:blank","backend":"other"}"#, r#"{"url":"about:blank","clock":"paused"}"#],
+            "scene_experiment" => [r#"{"variants":[]}"#, r#"{"variants":[""]}"#, r#"{"variants":[42]}"#],
             "scene_timeline" => [r#"{"limit":201}"#, r#"{"offset":-1}"#],
             "scene_seek" => [r#"{}"#, r#"{"step":16385}"#, r#"{"step":0.5}"#],
             "tab_fork" => [r#"{"newTabId":"a","timelineId":"old"}"#, r#"{"newTabId":"child","cloneJsMode":"process"}"#],

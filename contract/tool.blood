@@ -13,10 +13,10 @@ priv fn kind_for(tool_name: str, key: str) -> str {
         "includeImage" | "open" | "clear" | "lockOrigin" | "save" | "preferSpeed" | "offscreen" | "marks" | "show" | "blockAssets" | "popups" | "safari" | "native" | "interactiveOnly" | "includePixels" | "deep" => "boolean",
         "width" | "height" | "count" | "maxSize" | "columns" | "bitrate" | "frameCount" | "fps" | "timeoutMs" | "maxNodes" | "minHitPx" | "step" | "offset" | "limit" => "integer",
         "x" | "y" | "deltaX" | "deltaY" | "minApca" | "minWcag" | "deltaMs" | "threshold" => "number",
-        "seconds" | "frames" | "paths" | "checks" | "iosurfaceIds" => "array",
+        "seconds" | "frames" | "variants" | "paths" | "checks" | "iosurfaceIds" => "array",
         "rect" => "object",
         "message" | "cookies" => "any",
-        "tabId" | "sceneTabId" | "newTabId" | "timelineId" | "sceneId" | "fromSceneId" | "toSceneId" | "url" | "root" | "profile" | "downloadDirectory" | "uploadRoot" | "expression" | "action" | "locator" | "text" | "key" | "modifiers" | "path" | "replay" | "value" | "output" | "condition" | "codec" | "directory" | "backend" | "clock" | "mode" | "cloneJsMode" | "format" | "role" | "selector" => "string",
+        "tabId" | "sceneTabId" | "newTabId" | "timelineId" | "sceneId" | "fromSceneId" | "toSceneId" | "url" | "root" | "profile" | "downloadDirectory" | "uploadRoot" | "expression" | "action" | "locator" | "text" | "key" | "modifiers" | "path" | "replay" | "css" | "value" | "output" | "condition" | "codec" | "directory" | "backend" | "clock" | "mode" | "cloneJsMode" | "format" | "role" | "selector" => "string",
         _ => "unknown",
     }
 }
@@ -40,6 +40,7 @@ priv fn property_for(tool_name: str, key: str) -> str {
         "step" => r#"{"type":"integer","minimum":0,"maximum":16384}"#,
         "limit" => r#"{"type":"integer","minimum":1,"maximum":200}"#,
         "count" => r#"{"type":"integer","minimum":1,"maximum":24}"#,
+        "variants" => r#"{"type":"array","items":{"type":"string","minLength":1,"maxLength":16384},"minItems":1,"maxItems":32}"#,
         "paths" => r#"{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":256}"#,
         "checks" => r#"{"type":"array","items":{"type":"string","enum":["overlap","clip","contrast","orphan","hit_target","cls","occluded"]},"minItems":1,"maxItems":16}"#,
         "frames" | "seconds" => {
@@ -99,7 +100,10 @@ priv fn valid_for(tool_name: str, key: str, v: std.json.Cursor) -> bool fails { 
             let count: u64 = 0
             while list.next_elem()? is .Some(item) {
                 count += 1
-                if key == "paths" {
+                if key == "variants" {
+                    let css = item.as_str()?
+                    if count > 32 || css.len() > 16384 || css.trim().is_empty() || css.contains("\x00") { return false }
+                } else if key == "paths" {
                     if count > 256 || !valid_for(tool_name, "path", item)? { return false }
                 } else if key == "checks" {
                     if count > 16 { return false }

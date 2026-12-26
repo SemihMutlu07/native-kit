@@ -1,4 +1,5 @@
 mod assets;
+mod experiment;
 mod timeline;
 use timeline::Timeline;
 #[cfg(test)]
@@ -43,6 +44,7 @@ struct DocumentStart {
 #[derive(Clone)]
 enum ReplayEntry {
     Eval(String),
+    Style(String),
     Event(String, &'static str, Value),
     Tick(ClockMode, f64),
     Resize(Viewport),
@@ -471,6 +473,12 @@ impl SceneTab {
         }
         let previous_clock = self.latest_frame.clock_ms;
         let out = match entry {
+            ReplayEntry::Style(css) => {
+                experiment::add_style(Arc::make_mut(&mut self.dom), css)?;
+                self.index_dom();
+                self.relayout(sid)?;
+                return Ok((Value::Null, 0));
+            }
             ReplayEntry::Eval(code) => self.js()?.eval(code, previous_clock)?,
             ReplayEntry::Event(key, kind, detail) => {
                 self.js()?
@@ -716,6 +724,7 @@ impl EngineState {
                 | "scene_diff"
                 | "scene_timeline"
                 | "scene_seek"
+                | "scene_experiment"
                 | "clock_step"
                 | "preview_navigate"
                 | "preview_back"
@@ -781,6 +790,7 @@ impl EngineState {
             "scene_audit" => self.scene_audit(args),
             "scene_timeline" => self.with_tab(args, |t| t.steps(args)),
             "scene_seek" => self.seek(id, args),
+            "scene_experiment" => self.with_tab(args, |tab| tab.experiment(args)),
             "tab_fork" => self.tab_fork(args),
             "clock_step" => self.clock_step(args),
             "scene_render" => self.scene_render(args),
@@ -1460,10 +1470,18 @@ impl EngineState {
         } else {
             None
         };
-        let fork = match src.replay(id, &sid, at) {
+        let mut fork = match src.replay(id, &sid, at) {
             Ok(tab) => tab,
             Err(e) => return e,
         };
+        if let Some(css) = args.get("css") {
+            let Some(css) = css.as_str() else {
+                return err("invalid_arguments", "Expected CSS text");
+            };
+            if let Err(e) = fork.record(ReplayEntry::Style(css.to_owned()), &sid) {
+                return e;
+            }
+        }
         let mut status = fork.status();
         status["sceneId"] = json!(sid);
         status["cloneJsMode"] = json!("replay");

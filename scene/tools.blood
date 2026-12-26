@@ -7,7 +7,8 @@ pub fn tools() -> Vec<contract.Tool> {
         contract.Tool { name: "scene_audit", description: "Audit the current SceneFrame for layout overlap, clipping, low contrast, orphan wraps, occlusion and undersized hit targets.", required: [], optional: ["tabId", "checks", "minApca", "minWcag", "minHitPx"] },
         contract.Tool { name: "scene_timeline", description: "List a page of committed Scene operations, including changes without a render. Step zero is the loaded document. Values and expressions stay private.", required: [], optional: ["tabId", "offset", "limit"] },
         contract.Tool { name: "scene_seek", description: "Restore a manual Scene tab to a committed step. Inspect it or fork to edit. Seek to lastStep to resume. Pass timelineId to reject stale requests.", required: ["step"], optional: ["tabId", "timelineId"] },
-        contract.Tool { name: "tab_fork", description: "Replay the current Scene state or an earlier manual step in a new independent tab.", required: ["newTabId"], optional: ["tabId", "cloneJsMode", "step", "timelineId"] },
+        contract.Tool { name: "scene_experiment", description: "Compare 1 to 32 CSS variants on an isolated manual Scene layout. Returns audit counts, lost controls and a zero-based bestIndex or null. Try a candidate with tab_fork css.", required: ["variants"], optional: ["tabId", "checks"] },
+        contract.Tool { name: "tab_fork", description: "Replay the current Scene state or an earlier manual step in a new independent tab.", required: ["newTabId"], optional: ["tabId", "cloneJsMode", "step", "timelineId", "css"] },
         contract.Tool { name: "clock_step", description: "Switch a scene tab between live and manual deterministic clocks, advancing timers, requestAnimationFrame and supported CSS transitions. Supply deltaMs or frames at 60 Hz.", required: ["mode"], optional: ["tabId", "deltaMs", "frames"] },
         contract.Tool { name: "scene_render", description: "Rasterize a SceneFrame on demand to a PNG or a single-use IOSurface handle for media_transcode.", required: [], optional: ["tabId", "sceneId", "output", "format", "marks"] },
     ]
@@ -49,6 +50,10 @@ pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
         if mode == "live" && (a.get_field("deltaMs")?.is_some() || a.get_field("frames")?.is_some()) {
             return "Use mode='manual' when stepping deltaMs or frames"
         }
+    }
+    if a.get_field("css")?.is_some() {
+        let css = a.str_or("css", "")?
+        if css.trim().is_empty() || css.len() > 16384 { return "Expected CSS up to 16 KiB" }
     }
     if a.get_field("cloneJsMode")?.is_some() {
         let js_mode = a.str_or("cloneJsMode", "")?

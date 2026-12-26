@@ -286,7 +286,7 @@ void SceneCall(NSString *name, Object args, Reply done) {
     if (!tab) {
         return DispatchScene(name, args, done);
     }
-    if ([@[@"tab_fork", @"clock_step", @"scene_timeline", @"scene_seek"] containsObject:name]) {
+    if ([@[@"tab_fork", @"clock_step", @"scene_timeline", @"scene_seek", @"scene_experiment"] containsObject:name]) {
         return done(Problem(@"unsupported_backend", [NSString stringWithFormat:@"%@ requires backend='scene'", name]));
     }
     done = Deadline(15,done);

@@ -47,6 +47,18 @@ exit
         assert failed.returncode == 1 and failed.stderr and '12345' not in failed.stdout, failed
 
 
+def experiments(site):
+    (site/'trial.html').write_text('<style>button{width:1800px;height:36px}</style><button id="go">Go</button>')
+    commands = ['compare ["#go{display:none}","#go{width:100px}"]',
+                'try narrow #go{width:100px}', 'query #go', 'use default', 'query #go']
+    result = subprocess.run([CLI,'debug',site/'trial.html'],input='\n'.join(commands)+'\n',
+                            text=True,capture_output=True,timeout=15)
+    assert result.returncode == 0, result
+    data = [json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
+    assert data[0]['results'][0]['lostControls'] == 1 and data[0]['bestIndex'] == 1, data
+    assert [v['nodes'][0]['box']['w'] for v in data[1:]] == [100,1800], data
+
+
 def time_travel(site, env):
     args = dict(url='kit://app/index.html', root=str(site), clock='manual', backend='scene')
     outputs = session([
@@ -65,6 +77,10 @@ def time_travel(site, env):
         ('scene_timeline',dict(limit=0)),
         ('preview_close',{}),
         ('preview_close',dict(tabId='branch')),
+        ('preview_open',args),
+        ('scene_experiment',dict(variants=[f'#go{{width:{n}px}}' for n in range(100,120)])),
+        ('scene_timeline',{}),
+        ('preview_close',{}),
     ], env)
     log=outputs[4]
     assert log['step']==log['lastStep']==3 and 'never-in-timeline' not in json.dumps(log)
@@ -72,6 +88,8 @@ def time_travel(site, env):
     assert outputs[10]['nodes'][0]['name']=='Ready'
     assert outputs[11]['code']==outputs[12]['code']=='invalid_arguments'
     assert outputs[13]['closed']=='default' and outputs[14]['closed']=='branch'
+    assert [r['index'] for r in outputs[16]['results']] == list(range(20)), outputs[16]
+    assert outputs[17]['lastStep']==0 and outputs[18]['closed']=='default'
 
 
 if __name__ == '__main__':
@@ -79,6 +97,7 @@ if __name__ == '__main__':
         site=Path(folder).resolve()
         (site/'index.html').write_text(HTML)
         debug(site)
+        experiments(site)
         time_travel(site, os.environ)
         for engine in ['quickjs','jsc']:
             time_travel(site, dict(os.environ,DORMER_SCENE_WORKER=str(CLI.with_name('dormer-worker')),
