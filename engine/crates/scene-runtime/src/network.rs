@@ -20,12 +20,12 @@ pub(super) fn fixture(routes: &Value, scene: bool) -> Result<Script, Value> {
             return Err(invalid());
         }
         let url = route["url"].as_str().ok_or_else(invalid)?;
-        if url.len() > 8192
-            || url.trim().is_empty()
-            || url.chars().any(char::is_control)
+        if url.chars().any(char::is_control)
+            || url.starts_with("//")
             || !["/", "kit://app/", "http://", "https://"]
                 .iter()
                 .any(|prefix| url.starts_with(prefix))
+            || scene_js::resolve_url(url, Some("kit://app/")).is_none()
             || route.get("method").is_some_and(|m| {
                 !matches!(
                     m.as_str(),

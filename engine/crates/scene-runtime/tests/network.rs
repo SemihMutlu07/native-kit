@@ -129,6 +129,9 @@ fn invalid_fixtures_do_not_open_a_tab() {
     let mut e = EngineState::new();
     for routes in [
         json!({}),
+        json!([{"url":"https://"}]),
+        json!([{"url":"http://[bad]"}]),
+        json!([{"url":"//"}]),
         json!([{"url":"/x","delayMs":-1}]),
         json!([{"url":"/x","status":204,"body":"bad"}]),
         json!([{"url":"/x","offline":true,"status":200}]),

@@ -77,8 +77,8 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
     if (!pages.count) return done(Problem(@"invalid_arguments", @"Expected a local HTML file or folder containing HTML pages"));
     NSMutableDictionary *options = [@{@"pages":pages, @"deep":args[@"deep"] ?: @NO} mutableCopy];
     [options addEntriesFromDictionary:mode];
-    options[@"single"] = @(!directory);
-    options[@"networkMocked"] = @(args[@"network"] != nil);
+    options[@"single"] = @((BOOL)!directory);
+    options[@"networkMocked"] = @((BOOL)(args[@"network"] != nil));
     options[@"minimize"] = args[@"minimize"] ?: @NO;
     if (args[@"replay"]) {
         NSDictionary *attr = [fs attributesOfItemAtPath:args[@"replay"] error:nil];

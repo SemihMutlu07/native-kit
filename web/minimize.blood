@@ -4,7 +4,7 @@ namespace web
 fn minimize_script() -> str {
     r#"
     async function minimize(issues) {
-        const reduced = [];
+        const reduced = [], examples = new Map();
         const work = issues.slice().sort((a,b) => (a.check==='overflow') - (b.check==='overflow'));
         if (work.length > 8) report.warnings.push('Reduction limited to eight findings');
         for (const original of work.slice(0,8)) {
@@ -30,7 +30,11 @@ fn minimize_script() -> str {
                     if (!probe.found) continue;
                     if (options.save && !['script_error', 'rejection', 'resource'].includes(check)) {
                         const source = reduceLayout(doc, example);
-                        if (source) example.html = await window.webkit.messageHandlers.evidence.postMessage(source);
+                        if (source) {
+                            if (!examples.has(source))
+                                examples.set(source, await window.webkit.messageHandlers.evidence.postMessage(source));
+                            example.html = examples.get(source);
+                        }
                     }
                     reduced.push(example);
                     break;

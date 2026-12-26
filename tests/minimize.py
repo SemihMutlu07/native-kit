@@ -35,6 +35,9 @@ with tempfile.TemporaryDirectory() as directory:
     report = check(page,'--replay',recorded,'--minimize','--save',target)
     reduced = json.loads((target/'repro.json').read_text())
     assert report['minimized'] == reduced['issues']
+    assert reduced['networkMocked'] is False
+    copies = [p.read_bytes() for p in target.glob('repro-*.html')]
+    assert len(copies) == len(set(copies))
     case, = [f for f in report['minimized'] if f['selector']=='#lost']
     assert case['steps']==[trigger['steps'][1]], case
     assert case['widths']==[[390,390]]

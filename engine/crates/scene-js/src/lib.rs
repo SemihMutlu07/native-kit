@@ -189,16 +189,20 @@ const DOM_BOOTSTRAP: &str = concat!(include_str!("url.js"), "\n", include_str!("
 // URL parsing is a pure operation. Resource access goes through the host's
 // independent descriptor-based loader, including after resolving a URL here.
 #[cfg(feature = "quickjs")]
+pub fn resolve_url(input: &str, base: Option<&str>) -> Option<url::Url> {
+    use url::Url;
+    if input.len() > 8192 || base.is_some_and(|s| s.len() > 8192) {
+        return None;
+    }
+    let base = base.map(Url::parse).transpose().ok()?;
+    let url = Url::options().base_url(base.as_ref()).parse(input).ok()?;
+    (url.as_str().len() <= 8192).then_some(url)
+}
+
+#[cfg(feature = "quickjs")]
 fn parse_url(input: String, base: Option<String>) -> Option<String> {
-    use url::{Position, Url};
-    if input.len() > 8192 || base.as_ref().is_some_and(|s| s.len() > 8192) {
-        return None;
-    }
-    let base = base.as_deref().map(Url::parse).transpose().ok()?;
-    let url = Url::options().base_url(base.as_ref()).parse(&input).ok()?;
-    if url.as_str().len() > 8192 {
-        return None;
-    }
+    use url::Position;
+    let url = resolve_url(&input, base.as_deref())?;
     Some(
         json!({
             "href":url.as_str(), "origin":url.origin().ascii_serialization(),
