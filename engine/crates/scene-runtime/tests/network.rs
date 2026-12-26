@@ -89,6 +89,42 @@ fn aborts_rejects_unknown_routes_and_never_consumes_a_preaborted_request() {
 }
 
 #[test]
+fn network_idle_follows_pending_fetches_and_the_quiet_window_across_seek_and_clear() {
+    let mut e = EngineState::new();
+    let options = json!({"url":"about:blank", "clock":"manual", "backend":"scene",
+        "network":[{"url":"/slow","delayMs":600},{"url":"/offline","offline":true,"delayMs":5}]});
+    e.call("preview_open", &options);
+    let wait = json!({"condition":"network_idle"});
+    assert_eq!(e.call("preview_wait_for", &wait)["value"], true);
+    eval(&mut e, "fetch('/slow');fetch('/offline').catch(()=>{})");
+    e.call("preview_trace", &json!({"clear":true}));
+    for (n, delta) in [305, 295, 299, 1].into_iter().enumerate() {
+        e.call("clock_step", &json!({"mode":"manual","deltaMs":delta}));
+        let result = e.call("preview_wait_for", &wait);
+        if n == 3 {
+            assert_eq!(result["value"], true);
+        } else {
+            assert_eq!(result["code"], "timeout", "{n}: {result}");
+        }
+    }
+    e.call("scene_seek", &json!({"step":2}));
+    assert_eq!(e.call("preview_wait_for", &wait)["code"], "timeout");
+    e.call("tab_fork", &json!({"newTabId":"other"}));
+    e.call(
+        "clock_step",
+        &json!({"tabId":"other","mode":"manual","deltaMs":595}),
+    );
+    assert_eq!(
+        e.call(
+            "preview_wait_for",
+            &json!({"condition":"network_idle","tabId":"other"})
+        )["value"],
+        true
+    );
+    assert_eq!(e.call("preview_wait_for", &wait)["code"], "timeout");
+}
+
+#[test]
 fn invalid_fixtures_do_not_open_a_tab() {
     let mut e = EngineState::new();
     for routes in [

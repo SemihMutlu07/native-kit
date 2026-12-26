@@ -84,6 +84,8 @@ struct SceneTab {
     prev_frame: Option<Arc<SceneFrame>>,
     console: Vec<Value>,
     network: Vec<Value>,
+    pending_fetches: usize,
+    idle_at: f64,
     events: Vec<Value>,
     timeline: Timeline,
     needs_reload: bool,
@@ -223,6 +225,8 @@ impl SceneTab {
             prev_frame: None,
             console: Vec::new(),
             network: Vec::new(),
+            pending_fetches: 0,
+            idle_at: 0.0,
             events: Vec::new(),
             timeline: Timeline::default(),
             needs_reload: false,
@@ -413,6 +417,13 @@ impl SceneTab {
         let mut dirty = false;
         for op in &out.ops {
             if op["op"] == "fixture" {
+                // Clearing or evicting trace entries must not change the idle condition.
+                if op["phase"] == "start" {
+                    self.pending_fetches += 1;
+                } else {
+                    self.pending_fetches = self.pending_fetches.saturating_sub(1);
+                    self.idle_at = self.clock_ms + 300.0;
+                }
                 append_bounded(
                     &mut self.network,
                     json!({"type":"fixture","sequence":op["sequence"],
@@ -468,17 +479,28 @@ impl SceneTab {
     }
 
     // Fork executes exactly the same operations against the original document, without filesystem reads.
-    fn apply(&mut self, entry: &ReplayEntry, sid: &str) -> Result<(Value, usize), String> {
+    fn apply(
+        &mut self,
+        entry: &ReplayEntry,
+        sid: &str,
+        replay_until: Option<Instant>,
+    ) -> Result<(Value, usize), String> {
         let mut fired = 0;
         let mut tick_end = 0.0;
         if let ReplayEntry::Tick(mode, end) = entry {
             tick_end = *end;
             // Commit timer mutations where they occur. Only the requested sample
             // runs requestAnimationFrame, even across several timer boundaries.
-            let start = Instant::now();
+            let deadline = replay_until.unwrap_or_else(|| Instant::now() + Duration::from_secs(2));
             while let Some(due) = self.next_timer_ms.filter(|due| *due <= tick_end) {
-                let spent = fired >= 10000 || start.elapsed() > Duration::from_secs(2);
-                if spent && *mode == ClockMode::Live && due > self.clock_ms {
+                let spent = fired >= 10000 || Instant::now() >= deadline;
+                // Only the original turn chooses how much idle time to skip.
+                // A replay must reach the committed clock or fail atomically.
+                if spent
+                    && replay_until.is_none()
+                    && *mode == ClockMode::Live
+                    && due > self.clock_ms
+                {
                     // A long idle gap is not a page failure. Commit the time reached and skip
                     // the rest. Between two timers, a replay fires exactly the same ones.
                     tick_end = (self.clock_ms + due) / 2.0;
@@ -573,7 +595,7 @@ impl SceneTab {
         let prev = self.prev_frame.clone();
         let scroll = (self.scroll_x, self.scroll_y);
         let url = self.visible_url.clone();
-        let result = self.apply(&entry, sid);
+        let result = self.apply(&entry, sid, None);
         if result.is_ok() && self.latest_frame.frame_seq != frame.frame_seq {
             self.prev_frame = Some(frame.clone());
         }
@@ -637,7 +659,8 @@ impl SceneTab {
             "clockMs": self.clock_ms,
             "frameSeq": self.frame_seq,
             "reloadRequired": self.needs_reload,
-            "timelineId":self.timeline.id, "step":self.timeline.cursor, "lastStep":self.timeline.last(),
+            "timelineId":self.timeline.id, "step":self.timeline.current(), "lastStep":self.timeline.last(),
+            "unavailableReason":self.timeline.stopped,
         });
         if let Some(from) = &self.forked_from {
             out.as_object_mut()
@@ -664,7 +687,7 @@ impl Recording {
         if self.index > 0 {
             let now = self.start + f64::from(self.index) * 1000.0 / f64::from(self.fps);
             self.tab
-                .apply(&ReplayEntry::Tick(ClockMode::Manual, now), "record")?;
+                .apply(&ReplayEntry::Tick(ClockMode::Manual, now), "record", None)?;
         }
         if self.tab.js.as_ref().is_some_and(|js| js.uses_os_random()) {
             return Err("System randomness during deterministic capture".into());
@@ -1363,7 +1386,7 @@ impl EngineState {
                 "url" => tab.visible_url.contains(value),
                 "text" => tab.displayed_text().contains(value),
                 "selector" => find_dom_node_by_selector(&tab.dom, value).is_some(),
-                _ => true,
+                _ => tab.pending_fetches == 0 && tab.clock_ms >= tab.idle_at,
             };
             if ok {
                 return json!({"value":true});
@@ -2038,6 +2061,27 @@ mod tests {
                 assert_eq!(r["value"], true, "{r}");
             }
         }
+    }
+
+    #[test]
+    fn a_replayed_live_turn_cannot_silently_drop_pending_timers() {
+        let mut e = EngineState::new();
+        e.call(
+            "preview_open",
+            &json!({"url":"about:blank","clock":"manual"}),
+        );
+        e.call(
+            "preview_evaluate",
+            &json!({"expression":"setTimeout(()=>document.title='Fired',10)"}),
+        );
+        let tab = e.tabs.get_mut("default").unwrap();
+        let tick = ReplayEntry::Tick(ClockMode::Live, 20.0);
+        assert!(tab.apply(&tick, "past", Some(Instant::now())).is_err());
+        assert_eq!(tab.clock_ms, 0.0);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        assert_eq!(tab.apply(&tick, "again", Some(deadline)).unwrap().1, 1);
+        assert_eq!(tab.clock_ms, 20.0);
+        assert_eq!(tab.dom.title(), "Fired");
     }
 
     #[test]

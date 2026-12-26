@@ -2,6 +2,7 @@
 use super::{err, ClockMode, EngineState, ReplayEntry, SceneTab, MAX_REPLAY_BYTES};
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const MAX_STEPS: usize = 16_384;
 
@@ -60,10 +61,14 @@ pub(super) struct Timeline {
     pub(super) id: String,
     points: Vec<Arc<Point>>,
     pub(super) cursor: usize,
-    stopped: Option<&'static str>,
+    pub(super) stopped: Option<&'static str>,
 }
 
 impl Timeline {
+    pub(super) fn current(&self) -> Option<usize> {
+        self.stopped.is_none().then_some(self.cursor)
+    }
+
     pub(super) fn last(&self) -> usize {
         self.points.len().saturating_sub(1)
     }
@@ -148,7 +153,7 @@ impl SceneTab {
             .map(|(n, p)| p.summary(n))
             .collect();
         Ok(
-            json!({"tabId": self.tab_id, "timelineId":t.id, "step":t.stopped.is_none().then_some(t.cursor),
+            json!({"tabId": self.tab_id, "timelineId":t.id, "step":t.current(),
             "lastStep":t.last(),"entries":entries,"hasMore":offset.saturating_add(limit)<t.points.len() as u64,
             "canSeek":t.stopped.is_none() && self.clock_mode == ClockMode::Manual,
             "unavailableReason":t.stopped,"reloadRequired":self.needs_reload}),
@@ -204,10 +209,16 @@ impl SceneTab {
             ));
         }
         let step = at.unwrap_or(t.cursor);
-        let began = std::time::Instant::now();
+        let deadline = Instant::now() + Duration::from_secs(3);
         let mut snapshot = self.assets.borrow().clone();
         snapshot.replaying = true;
-        let failed = |message: String| err("replay_failed", &message);
+        let failed = |message: String| {
+            if Instant::now() >= deadline {
+                err("timeout", "Replay budget exceeded")
+            } else {
+                err("replay_failed", &message)
+            }
+        };
         let mut fork = Self::new(
             id,
             &self.url,
@@ -220,12 +231,12 @@ impl SceneTab {
         for (i, point) in t.points[..=step].iter().enumerate() {
             if let Some(op) = &point.operation {
                 let before = fork.latest_frame.clone();
-                fork.apply(op, sid).map_err(failed)?;
+                fork.apply(op, sid, Some(deadline)).map_err(failed)?;
                 if before.frame_seq != fork.frame_seq {
                     fork.prev_frame = Some(before);
                 }
             }
-            if began.elapsed().as_secs_f64() > 3.0 {
+            if Instant::now() >= deadline {
                 return Err(err("timeout", "Replay budget exceeded"));
             }
             if !point.matches(&fork) || fork.js.as_ref().is_some_and(|js| js.uses_os_random()) {

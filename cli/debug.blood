@@ -5,12 +5,14 @@ fn debug_help() -> str {
 
 Open trusted local HTML in Scene with a manual clock. Omit FILE for a blank page.
 
-  click CSS      type CSS TEXT     eval JS       step MS      frames N
+  click CSS      hover CSS         type CSS TEXT
+  eval JS        step MS           frames N
   show           query CSS         audit         shot PNG     changes
   timeline [N]   back              forward       seek N       end
-  fork NAME      use NAME          save FILE.html
+  fork NAME      use NAME          close NAME    save FILE.html
+  resize W H     scroll PX         trace         motion FRAMES CSS
+  compare ["CSS", "CSS"]           try NAME CSS
   help           exit
-  compare ["CSS", "CSS"]           try NAME CSS    motion FRAMES CSS
 
 Step 0 is the loaded page. Fork a past step to edit it without losing later steps.
 Use dormer session for JSON lines or MCP for agent tools."#
@@ -52,6 +54,21 @@ fn debug_command(tab: str, command: str, arg: str) -> str needs { kit.Native, st
             let pair = arg.split_once(" ") catch { std.NotFound => { return kit.error("Use type SELECTOR TEXT") } }
             kit.call("preview_act", "{$start,\"action\":\"type\",\"locator\":${std.json.encode(pair.before)},\"text\":${std.json.encode(pair.after)}}")
         },
+        "resize" => {
+            let pair = arg.split_once(" ") catch { std.NotFound => { return kit.error("Use resize WIDTH HEIGHT") } }
+            let width = pair.before.parse_u64() ?? 0
+            let height = pair.after.trim().parse_u64() ?? 0
+            kit.call("preview_resize", "{$start,\"width\":$width,\"height\":$height}")
+        },
+        "scroll" => {
+            let pixels = arg.parse_i64() catch { std.Malformed => { return kit.error("Use scroll PIXELS") }, std.Overflow => { return kit.error("Number too large") } }
+            kit.call("preview_act", "{$start,\"action\":\"scroll\",\"deltaY\":$pixels}")
+        },
+        "close" => {
+            if arg.is_empty() || arg == "default" { return kit.error("Close a named fork or use exit") }
+            kit.call("preview_close", "{\"tabId\":$text}")
+        },
+        "trace" => kit.call("preview_trace", "{$start}"),
         "eval" => kit.call("preview_evaluate", "{$start,\"expression\":$text}"),
         "step" | "frames" | "seek" | "timeline" => {
             let n = if command == "timeline" && arg.is_empty() { 0u64 } else {
@@ -64,6 +81,7 @@ fn debug_command(tab: str, command: str, arg: str) -> str needs { kit.Native, st
         },
         "back" | "forward" | "end" => {
             let status = std.json.Cursor.new(kit.call("preview_status", "{$start}"))
+            if (status.opt_str("unavailableReason") ?? .None) is .Some(reason) { return kit.error(reason) }
             let step = status.u64_or("step", 0) ?? 0
             let last = status.u64_or("lastStep", 0) ?? 0
             if command == "back" && step == 0 { return kit.error("Already at the beginning") }
@@ -106,20 +124,22 @@ fn debug_text(command: str, data: std.json.Cursor) -> str fails { std.json.Bad }
         let lines: Vec<str> = []
         let entries = data.field("entries")?
         let cursor = data.u64_or("step", 0) ?? 0
+        let unavailable = data.opt_str("unavailableReason")?
         while entries.next_elem()? is .Some(entry) {
             let n = entry.field("step")?.as_u64()?
             let kind = entry.field("kind")?.as_str()?
             let target = entry.str_or("target", "")?
             let time = entry.field("clockMs")?.as_f64()?
-            let mark = if n == cursor { ">" } else { " " }
+            let mark = if unavailable.is_none() && n == cursor { ">" } else { " " }
             lines.push("$mark $n  ${time}ms  $kind $target")
         }
         if data.bool_or("hasMore", false)? { lines.push("Use timeline N to see later steps.") }
-        if data.opt_str("unavailableReason")? is .Some(reason) { lines.push(reason.clone()) }
+        if unavailable is .Some(reason) { lines.push(reason.clone()) }
         return std.text.join(lines, "\n")
     }
     if data.get_field("lastStep")?.is_some() {
         let tab = data.field("tabId")?.as_str()?
+        if data.opt_str("unavailableReason")? is .Some(reason) { return "$tab  $reason" }
         let n = data.field("step")?.as_u64()?
         let last = data.field("lastStep")?.as_u64()?
         let time = data.field("clockMs")?.as_f64()?
@@ -129,10 +149,7 @@ fn debug_text(command: str, data: std.json.Cursor) -> str fails { std.json.Bad }
 }
 
 fn debug_page(args: Vec<str>) -> u8 needs { kit.Native, std.sys.Fs, std.sys.Stdio } {
-    if args.len() > 4 || args.contains("--help") || args.contains("-h") {
-        if !print_line(debug_help()) { return 1 }
-        return if args.len() > 2 { 2 } else { 0 }
-    }
+    if args.contains("--help") || args.contains("-h") { return if print_line(debug_help()) { 0 } else { 1 } }
     let network = ""
     let path = ""
     let i: u64 = 1
@@ -187,11 +204,15 @@ fn debug_page(args: Vec<str>) -> u8 needs { kit.Native, std.sys.Fs, std.sys.Stdi
             tab = data.str_or("tabId", tab) ?? tab.clone()
             previous = ""
         }
+        if pair.before == "close" && pair.after == tab {
+            tab = "default"
+            previous = ""
+        }
         if pair.before == "changes" {
             previous = if data.bool_or("truncated", true) ?? true { "" } else { data.str_or("sceneId", "") ?? "" }
         }
         let show_status = match pair.before {
-            "click" | "type" | "hover" | "frames" | "step" => true,
+            "click" | "type" | "hover" | "frames" | "step" | "scroll" => true,
             _ => false,
         }
         let output = if show_status { debug_command(tab, "use", tab) } else { result }

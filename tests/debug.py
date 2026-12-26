@@ -41,7 +41,14 @@ exit
     assert [line for line in lines if line in ('Wait', 'Ready')] == ['Ready','Wait','Wait','Ready'], lines
     assert any('click' in line and '#go' in line for line in lines), lines
     assert any('earlier' in line for line in lines), lines
-    for error in ['use missing', 'fork default', 'seek 999', 'back', 'step -2', 'frames 3.5', 'type #field']:
+    repeated = 'resize 390 844\n' + 'fork probe\nclose probe\n' * 35 + 'timeline\nexit\n'
+    reopened = subprocess.run([CLI,'debug'], input=repeated, text=True, capture_output=True, timeout=15)
+    assert reopened.returncode == 0 and 'resize' in reopened.stdout and reopened.stdout.count('"closed":"probe"')==35, reopened
+    random = subprocess.run([CLI, 'debug'], input="eval crypto.getRandomValues(new Uint8Array(1)).length\ntimeline\nback\n",
+                            text=True, capture_output=True, timeout=5)
+    assert random.returncode == 1 and 'randomness' in random.stderr and '> 0' not in random.stdout, random
+    for error in ['use missing', 'fork default', 'seek 999', 'back', 'step -2', 'frames 3.5', 'type #field',
+                  'close default', 'resize 0 90', 'scroll x', 'scroll -9223372036854775809']:
         failed = subprocess.run([CLI, 'debug'], input=error+'\neval 12345\n', text=True,
                                 capture_output=True, timeout=5)
         assert failed.returncode == 1 and failed.stderr and '12345' not in failed.stdout, failed
