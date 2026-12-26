@@ -39,7 +39,14 @@ impl SceneTab {
                 .as_str()
                 .and_then(|key| last.get(key))
                 .map(|r| r.0);
+            let mut offscreen = 0;
             for n in frame.nodes.iter() {
+                if n.interactive
+                    && n.box_rect.area() > 0.0
+                    && (n.box_rect.x < -0.5 || n.box_rect.x + n.box_rect.w > frame.viewport.width + 0.5)
+                {
+                    offscreen += 1;
+                }
                 let Some(r) = n.box_rect.intersection(&n.clip) else {
                     continue;
                 };
@@ -47,6 +54,7 @@ impl SceneTab {
                     return Err(err("operation_failed", "Export exceeds 2048 visible nodes"));
                 }
                 let role = match n.role.as_str() {
+                    _ if super::observe::has_children(frame, n.id) => "",
                     "button" | "link" | "textbox" | "checkbox" | "radio" | "slider"
                     | "combobox" | "heading" | "navigation" | "img" => n.role.as_str(),
                     _ if n.text.is_some() => "text",
@@ -68,7 +76,7 @@ impl SceneTab {
             }
             let gone: Vec<_> = last.values().map(|r| r.0).collect();
             let point = json!({"kind":entry["kind"],"target":target,"time":tab.clock_ms,
-                "size":[tab.viewport.width,tab.viewport.height],"set":set,"gone":gone});
+                "size":[tab.viewport.width,tab.viewport.height],"set":set,"gone":gone,"offscreen":offscreen});
             if bytes.len() > 1 {
                 bytes.push(b',');
             }

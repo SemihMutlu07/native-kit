@@ -44,6 +44,7 @@ output{font:12px ui-monospace,monospace;min-width:78px;text-align:end}
 ol{overflow-y:auto;margin:0;list-style:none;padding:5px}
 li button{width:100%;display:grid;grid-template-columns:34px 1fr auto;align-items:center;text-align:left;border:0;height:34px}
 li span{font:12px ui-monospace,monospace;color:var(--quiet)}
+li button.alert span,#step.alert{color:var(--active);font-weight:600}
 li button[aria-current=step]{background:var(--mark);color:var(--active);font-weight:600}
 @media(max-width:680px){
   main{grid-template-columns:100%;grid-template-rows: minmax(230px, 1fr) minmax(110px,32%)}
@@ -86,6 +87,12 @@ const buttons = frames.map((s,i)=>{
   number.textContent = String(i).padStart(2,'0');
   time.textContent = ms(s.time);
   button.append(number, title(s), time);
+  if(s.offscreen) {
+    button.classList.add('alert');
+    button.title=s.offscreen+(s.offscreen===1?' control':' controls')+' outside the viewport width';
+    button.setAttribute('aria-label','Step '+i+', '+title(s)+', '+button.title+', '+ms(s.time));
+    number.textContent+=' !';
+  }
   button.tabIndex = -1;
   button.onclick = ()=>go(i);
   item.append(button);
@@ -100,7 +107,10 @@ function draw(tag,attrs,label) {
 }
 function show(i) {
   i=Math.max(0,Math.min(last,i));
-  if(index>=0) buttons[index].removeAttribute('aria-current');
+  if(index>=0) {
+    buttons[index].removeAttribute('aria-current');
+    buttons[index].tabIndex=-1;
+  }
   if(i<index){state.clear();index=-1;}
   while(index<i){
     const update=frames[++index];
@@ -122,14 +132,14 @@ function show(i) {
     if(role && width*scale>role.length*7+18 && height*scale>=17)
       draw('text',{x:x+7/scale,y:y+height/2+4/scale,'font-size':fontSize},role);
   }
-  get('step').textContent='Step '+i+' / '+last+' · '+title(step);
+  get('step').classList.toggle('alert',!!step.offscreen);
+  get('step').textContent='Step '+i+' / '+last+' · '+(step.offscreen?step.offscreen+' offscreen':title(step));
   get('viewport').textContent=w+' × '+h;
   document.querySelector('output').textContent=ms(step.time);
   slider.value=i;
-  slider.setAttribute('aria-valuetext','Step '+i+', '+title(step)+', '+ms(step.time));
+  slider.setAttribute('aria-valuetext',buttons[i].getAttribute('aria-label')||'Step '+i+', '+title(step)+', '+ms(step.time));
   buttons[i].setAttribute('aria-current','step');
   buttons[i].scrollIntoView({block:'nearest'});
-  for (const button of list.querySelectorAll('[tabindex="0"]')) button.tabIndex=-1;
   buttons[i].tabIndex=0;
   get('prev').disabled=!i;
   get('next').disabled=i===last;

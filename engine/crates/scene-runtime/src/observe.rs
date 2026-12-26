@@ -1,16 +1,23 @@
 //! Small observations for incremental clients. Node keys survive arena reindexing.
 use super::{err, EngineState, SceneFrame};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+
+// The renderer emits a node immediately before its first visible child.
+pub(super) fn has_children(frame: &SceneFrame, id: usize) -> bool {
+    frame
+        .nodes
+        .get(id + 1)
+        .is_some_and(|child| child.parent == id as isize)
+}
 
 pub(super) fn rows(frame: &SceneFrame) -> Vec<Value> {
-    let parents: HashSet<_> = frame.nodes.iter().map(|n| n.parent).collect();
     frame
         .nodes
         .iter()
         .map(|n| {
             let r = n.box_rect;
-            let name = if parents.contains(&(n.id as isize)) && !n.interactive && n.text.is_none() {
+            let name = if has_children(frame, n.id) && !n.interactive && n.text.is_none() {
                 ""
             } else {
                 &n.name

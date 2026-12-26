@@ -12,9 +12,9 @@ def exercise(folder):
     site.mkdir()
     html=site/'private-address.html'
     html.write_text("""<!doctype html><style>body{margin:0;padding:24px}button{width:140px;height:36px}
-    #private-id{width:220px;height:32px}</style><main><h1>secret text</h1>
+    #private-id{width:220px;height:32px}</style><main><nav><h1>secret text</h1></nav>
     <input id="private-id" type="password" value="password-value">
-    <button id="secret-button" onclick="document.querySelector('h1').style.marginLeft='80px'">Private</button>
+    <button id="secret-button" onclick="document.querySelector('h1').style.marginLeft='80px'; this.style.position='absolute'; this.style.left='1000px'">Private</button>
     <i role="confidential">never exported</i></main>""")
     output = folder/'recording.html'
     commands = [
@@ -43,6 +43,9 @@ def exercise(folder):
     data=json.loads(text.split('<script id="session" type="application/json">')[1].split('</script>')[0])
     assert [s['kind'] for s in data]==['load','type','evaluate','click','clock']
     assert data[-1]['time']==125 and data[3]['set'] and not data[4]['set']
+    assert data[0]['offscreen']==0 and data[3]['offscreen']==1
+    labels=[row[5] for row in data[0]['set']]
+    assert 'heading' in labels and 'navigation' not in labels
     assert 'default-src' in text and '<input type="range"' in text
     print('Redaction, private permissions, step order, prefix export, collision and isolation passed')
 
