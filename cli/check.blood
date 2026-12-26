@@ -86,6 +86,10 @@ fn show_check(result: str, json: bool) -> u8 needs { std.sys.Stdio } {
     }
 }
 
+fn quantity(n: u64, noun: str) -> str {
+    if n == 1 { "1 $noun" } else { "$n ${noun}s" }
+}
+
 fn check_summary(report: std.json.Cursor) -> str fails { std.json.Bad } {
     let lines: Vec<str> = []
     let count: u64 = 0
@@ -145,8 +149,7 @@ fn check_summary(report: std.json.Cursor) -> str fails { std.json.Bad } {
         lines.push("Incomplete: ${reason.as_str()?}")
     }
     let status = report.field("status")?.as_str()?
-    let page_word = if pages == 1 { "page" } else { "pages" }
-    let issue_word = if count == 1 { "issue" } else { "issues" }
-    lines.push("$status  $count $issue_word in $pages $page_word  $layouts layouts, $states states, $actions actions")
+    let totals = std.text.join([quantity(layouts, "layout"), quantity(states, "state"), quantity(actions, "action")], ", ")
+    lines.push("$status  ${quantity(count, "issue")} in ${quantity(pages, "page")}  $totals")
     std.text.join(lines, "\n")
 }

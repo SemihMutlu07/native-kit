@@ -412,7 +412,8 @@ def evidence(page):
     data = (site/'short'/issue['screenshot']).read_bytes()
     w,h = struct.unpack('>II', data[16:24])
     assert w*320 == h*568
-    assert '568' in run(page, '--replay', site/'short/report.json', code=1)
+    output = run(page, '--replay', site/'short/report.json', code=1)
+    assert '568' in output and '1 issue in 1 page  1 layout, 1 state, 0 actions' in output, output
 
 
 if __name__ == '__main__':
