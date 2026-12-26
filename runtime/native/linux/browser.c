@@ -36,6 +36,10 @@ struct Tab {
     int nav_pending;
     Reply *nav_reply;
     char *history_uri;
+    // URI shown when the pending navigation was requested, to tell same-document changes apart.
+    char *nav_from_uri;
+    // Delayed check for a URI change that may be a same-document history traversal.
+    guint nav_settle;
     int width, height;
 };
 
@@ -995,15 +999,43 @@ static void FinishNavigation(Tab *tab) {
     Reply_Send(reply, TabStatus(tab));
 }
 
+static gboolean SameDocument(const char *a, const char *b) {
+    if (!a || !b) return FALSE;
+    size_t la = strcspn(a, "#"), lb = strcspn(b, "#");
+    return la == lb && !strncmp(a, b, la);
+}
+
+static void FinishSameDocument(Tab *tab) {
+    TabEvent(tab, "navigation.finished", TabStatus(tab));
+    FinishNavigation(tab);
+}
+
+// A cross-document load reports LOAD_STARTED within a few milliseconds of its URI change.
+// A same-document history traversal, such as back to a pushState entry, changes the URI
+// and never starts a load, so if nothing started shortly after, the navigation is done.
+static gboolean OnSameDocumentSettle(gpointer data) {
+    Tab *tab = data;
+    tab->nav_settle = 0;
+    if (tab->dead || tab->nav_pending != 1 || !tab->history_uri || !tab->nav_reply) return G_SOURCE_REMOVE;
+    if (g_strcmp0(webkit_web_view_get_uri(tab->web), tab->history_uri) != 0) return G_SOURCE_REMOVE;
+    FinishSameDocument(tab);
+    return G_SOURCE_REMOVE;
+}
+
 // Fragment changes and same-document history traversal do not start a load.
 // Never complete a provisional network navigation just because its URI changed.
+// WebKitGTK reports is_loading true while such a change is delivered.
 static void OnUriChanged(WebKitWebView *view, GParamSpec *spec, gpointer data) {
     (void)spec;
     Tab *tab = data;
-    if (tab->dead || tab->nav_pending != 1 || !tab->history_uri || webkit_web_view_is_loading(view)) return;
-    if (g_strcmp0(webkit_web_view_get_uri(view), tab->history_uri) != 0) return;
-    TabEvent(tab, "navigation.finished", TabStatus(tab));
-    FinishNavigation(tab);
+    if (tab->dead || tab->nav_pending != 1 || !tab->history_uri) return;
+    const char *uri = webkit_web_view_get_uri(view);
+    if (g_strcmp0(uri, tab->history_uri) != 0) return;
+    if (!webkit_web_view_is_loading(view) || SameDocument(tab->nav_from_uri, uri)) {
+        FinishSameDocument(tab);
+        return;
+    }
+    if (!tab->nav_settle) tab->nav_settle = g_timeout_add(150, OnSameDocumentSettle, tab);
 }
 
 static void OnLoadChanged(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
@@ -1012,7 +1044,13 @@ static void OnLoadChanged(WebKitWebView *view, WebKitLoadEvent event, gpointer d
     if (tab->dead) return;
     // Ignore a stopped or superseded load until ours starts. If a stale one starts late and
     // claims the reply, its cancellation in OnLoadFailed hands the claim back.
-    if (event == WEBKIT_LOAD_STARTED && tab->nav_pending == 1) tab->nav_pending = 2;
+    if (event == WEBKIT_LOAD_STARTED && tab->nav_pending == 1) {
+        tab->nav_pending = 2;
+        if (tab->nav_settle) {
+            g_source_remove(tab->nav_settle);
+            tab->nav_settle = 0;
+        }
+    }
     if (event == WEBKIT_LOAD_FINISHED) {
         TabEvent(tab, "navigation.finished", TabStatus(tab));
         if (tab->nav_pending == 2 && tab->nav_reply) FinishNavigation(tab);
@@ -1440,6 +1478,9 @@ static void TabDispose(Tab *tab) {
     g_free(tab->upload_root);
     g_free(tab->download_dir);
     g_free(tab->profile);
+    if (tab->nav_settle) g_source_remove(tab->nav_settle);
+    g_free(tab->history_uri);
+    g_free(tab->nav_from_uri);
     TabUnref(tab);
 }
 
@@ -1536,6 +1577,8 @@ static void OpenStart(OpenCtx *ctx) {
     Reply_Deadline(timed, ctx->timeout);
     tab->nav_pending = 1;
     tab->nav_reply = timed;
+    g_free(tab->nav_from_uri);
+    tab->nav_from_uri = g_strdup(webkit_web_view_get_uri(tab->web));
     webkit_web_view_load_uri(tab->web, ctx->url);
 }
 
@@ -1817,6 +1860,8 @@ static void Navigate(Tab *tab, const char *name, const char *url, double timeout
     Reply_Deadline(ctx->timed, timeout);
     tab->nav_pending = 1;
     tab->nav_reply = ctx->timed;
+    g_free(tab->nav_from_uri);
+    tab->nav_from_uri = g_strdup(webkit_web_view_get_uri(tab->web));
     if (strcmp(name, "preview_back") == 0) webkit_web_view_go_back(tab->web);
     else if (strcmp(name, "preview_forward") == 0) webkit_web_view_go_forward(tab->web);
     else if (strcmp(name, "preview_reload") == 0) webkit_web_view_reload(tab->web);

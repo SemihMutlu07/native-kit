@@ -80,11 +80,19 @@ else
 LIB = libdormer.so
 # Let pkg-config select the distro's multiarch include paths for Blood's C compiler.
 LINUX_DEPS = webkit2gtk-4.1 libavformat libavcodec libavutil libswscale libswresample
-linux-includes := $(shell pkg-config --cflags-only-I $(LINUX_DEPS) | sed 's/-I//g; s/ *$$//; s/  */:/g')
-export CPATH := $(linux-includes)$(if $(CPATH),:$(CPATH))
+linux-includes := $(shell pkg-config --cflags-only-I $(LINUX_DEPS))
+# Blood does not pass CPATH or CFLAGS on to clang, so give it a clang that adds the
+# distro include paths itself. Set BLOOD_CC to use a different compiler.
+LINUX_CC := $(CURDIR)/build/linux-cc
+ifeq ($(origin BLOOD_CC),undefined)
+export BLOOD_CC := $(LINUX_CC)
+endif
 .PHONY: linux-deps
 linux-deps:
 	pkg-config --print-errors --exists $(LINUX_DEPS)
+	mkdir -p build
+	printf '#!/bin/sh\nexec clang %s "$$@"\n' '$(linux-includes)' > $(LINUX_CC)
+	chmod +x $(LINUX_CC)
 all: linux-deps
 LINK = -Ibuild -Lbuild -ldormer -Wl,-rpath,'$$ORIGIN'
 test: adapters check

@@ -129,6 +129,18 @@ pub fn script(name: str) -> str {
             function checkTarget() {
               if (!el || el.isConnected===false || el.matches?.(':disabled')) throw Error('Missing, stale or disabled target');
             }
+            // WebKitGTK moves DOM focus without firing the focus event, so onfocus handlers never run.
+            // Focus as usual, and fire focus ourselves only when the engine did not.
+            function focusElement(target) {
+              let fired = false;
+              const seen = () => { fired = true; };
+              target.addEventListener('focus', seen);
+              target.focus();
+              target.removeEventListener('focus', seen);
+              const root = target.getRootNode();
+              if (!fired && (root.activeElement===target || target.ownerDocument.activeElement===target))
+                target.dispatchEvent(new FocusEvent('focus'));
+            }
             checkTarget();
             if (action==='select_option') {
               if (el.tagName!=='SELECT') throw Error('Expected select');
@@ -156,7 +168,7 @@ pub fn script(name: str) -> str {
                 checkTarget();
                 if (locator) reveal();
               }
-              if (action==='press_key' && locator) el.focus();
+              if (action==='press_key' && locator) focusElement(el);
               checkTarget();
               const r = el===window ? {x:0,y:0,width:innerWidth,height:innerHeight} :
                 boxOf(el,locator && action!=='press_key');
@@ -186,9 +198,9 @@ pub fn script(name: str) -> str {
             }
             if (action==='right_click') el.dispatchEvent(new MouseEvent('contextmenu',{button:2,bubbles:true,cancelable:true}));
             if (action==='scroll') el.scrollBy({left:deltaX,top:deltaY,behavior:'instant'});
-            if (action==='click') { el.scrollIntoView({block:'nearest'}); el.focus(); el.click(); }
+            if (action==='click') { el.scrollIntoView({block:'nearest'}); focusElement(el); el.click(); }
             if (action==='type') {
-              el.focus();
+              focusElement(el);
               checkTarget();
               if (el.isContentEditable) el.textContent = (clear?'':el.textContent)+text;
               else {
