@@ -372,20 +372,55 @@ def media(call, tmp, clip):
         run('ffmpeg','-v','error','-f','lavfi','-i','testsrc2=s=96x64:r=10:d=10',
             '-c:v','libx264','-bf','0','-g','10','-movflags','+faststart',str(full))
         run('ffmpeg','-v','error','-i',str(full),'-c','copy',str(tmp/'full.mkv'))
-        for source, keep in [(full,99),(tmp/'full.mkv',50)]:
+        for source, keep in [(full,50),(full,99),(tmp/'full.mkv',50)]:
             packets = json.loads(run('ffprobe','-v','error','-show_entries','packet=pos','-of','json',str(source)))['packets']
-            short = tmp/('short'+source.suffix)
+            short = tmp/f'short-{keep}{source.suffix}'
             short.write_bytes(source.read_bytes()[:int(packets[keep]['pos'])])
             output = tmp/'incomplete.mp4'
             call('media_transcode',path=str(short),output=str(output),codec='h264',fail=True)
             assert not output.exists()
-        # A gap removes 31 frames without shortening the ten-second timeline.
-        gap, output = tmp/'gap.ts', tmp/'gap.mp4'
-        run('ffmpeg','-v','error','-i',str(full),'-vf',r'select=not(between(n\,30\,60))',
-            '-fps_mode','passthrough','-c:v','libx264','-bf','0',str(gap))
-        encoded(call('media_transcode',path=str(gap),output=str(output),codec='h264'))
-        video = json.loads(run('ffprobe','-v','error','-show_streams','-of','json',str(output)))['streams'][0]
-        assert int(video['nb_frames']) == 69 and abs(float(video['duration'])-10) < .05, video
+        # An edit list hides the first second of a four-second GOP.
+        original, trimmed = tmp/'original.mp4', tmp/'trimmed.mp4'
+        run('ffmpeg','-v','error','-f','lavfi','-i','testsrc2=s=96x64:r=30:d=4',
+            '-c:v','libx264','-g','120','-bf','0',str(original))
+        run('ffmpeg','-v','error','-ss','1','-i',str(original),'-c','copy',str(trimmed))
+        # Matroska duration includes longer audio and delayed video starts.
+        longer, late = tmp/'longer.mkv', tmp/'late.mkv'
+        for source, delay, audio in [(longer,0,4),(late,1,2)]:
+            run('ffmpeg','-v','error','-itsoffset',str(delay),'-f','lavfi','-i','testsrc2=s=96x64:r=10:d=2',
+                '-f','lavfi','-i',f'sine=d={audio}','-fps_mode','passthrough','-c:v','libx264',
+                '-c:a','pcm_s16le',str(source))
+        # Start between keyframes. The decoder must wait for the next GOP.
+        transport, cut = tmp/'full.ts', tmp/'cut.ts'
+        run('ffmpeg','-v','error','-i',str(full),'-c','copy',str(transport))
+        packets = json.loads(run('ffprobe','-v','error','-show_entries','packet=pos','-of','json',str(transport)))['packets']
+        cut.write_bytes(transport.read_bytes()[int(packets[2]['pos']):])
+        # Timestamp gaps and sparse frames still cover the ten-second timeline.
+        gap, sparse = tmp/'gap.ts', tmp/'sparse.ts'
+        for source, select in [(gap,r'not(between(n\,30\,60))'),(sparse,r'not(mod(n\,10))+eq(n\,99)')]:
+            run('ffmpeg','-v','error','-i',str(full),'-vf','select='+select,
+                '-fps_mode','passthrough','-c:v','libx264','-bf','0',str(source))
+        audio_gap = tmp/'audio-gap.mkv'
+        run('ffmpeg','-v','error','-f','lavfi','-i','testsrc2=s=96x64:r=10:d=15',
+            '-f','lavfi','-i','sine=d=15:r=48000','-af',r'aselect=not(between(t\,1\,14))',
+            '-c:v','libx264','-bf','0','-c:a','pcm_s16le',str(audio_gap))
+        # A smaller second segment requires a new scaler with the same output size.
+        small, resize = tmp/'small.ts', tmp/'resize.ts'
+        run('ffmpeg','-v','error','-f','lavfi','-i','testsrc2=s=64x48:r=10:d=2',
+            '-c:v','libx264','-bf','0',str(small))
+        resize.write_bytes(transport.read_bytes()+small.read_bytes())
+        for source, frames, start, duration, audio in [
+            (trimmed,90,0,3,None), (longer,20,0,2,4), (late,20,1,2,2), (cut,90,.8,9,None),
+            (gap,69,0,10,None), (sparse,11,0,10,None), (audio_gap,150,0,15,15), (resize,120,0,12,None)
+        ]:
+            output = tmp/(source.stem+'-out.mp4')
+            encoded(call('media_transcode',path=str(source),output=str(output),codec='h264'))
+            streams = json.loads(run('ffprobe','-v','error','-show_streams','-of','json',str(output)))['streams']
+            video = streams[0]
+            assert int(video['nb_frames']) == frames and abs(float(video['start_time'])-start) < .05, video
+            assert abs(float(video['duration'])-duration) < .05, video
+            if audio is not None:
+                assert abs(float(streams[1]['duration'])-audio) < .05, streams
     print('Media, codecs, CLI and Node-API passed')
 
 

@@ -1933,6 +1933,7 @@ void WebCall(const char *name, JVal *args, const char *script, Reply *done) {
     }
     if (strcmp(name, "preview_resize") == 0) {
         int width = (int)jgetn(args, "width", 0), height = (int)jgetn(args, "height", 0);
+        TabRef(tab);
         tab->width = width;
         tab->height = height;
         if (tab->window) {
@@ -1942,12 +1943,14 @@ void WebCall(const char *name, JVal *args, const char *script, Reply *done) {
             // Give the toolkit one turn to apply the new allocation before capturing.
             for (int i = 0; i < 120; i++) {
                 while (g_main_context_pending(NULL)) g_main_context_iteration(NULL, FALSE);
+                if (tab->dead) break;
                 if (gtk_widget_get_allocated_width(GTK_WIDGET(tab->web)) == width &&
                     gtk_widget_get_allocated_height(GTK_WIDGET(tab->web)) == height) break;
                 g_usleep(3000);
             }
         }
-        Reply_Send(done, TabStatus(tab));
+        Reply_Send(done, tab->dead ? Failure("Tab closed") : TabStatus(tab));
+        TabUnref(tab);
         return;
     }
     if (strcmp(name, "preview_act") == 0) {

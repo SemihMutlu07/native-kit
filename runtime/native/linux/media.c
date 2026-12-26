@@ -4,6 +4,7 @@
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/audio_fifo.h>
+#include <libavutil/avstring.h>
 #include <libavutil/display.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
@@ -487,7 +488,6 @@ typedef struct {
     const char *error;
     AVAudioFifo *fifo;
     int vaapi;
-    int64_t frames, first_pts, last_duration;
 } Sink;
 
 static int WriteReady(Sink *sink) {
@@ -537,22 +537,19 @@ static int EncodeVideo(Sink *sink, AVFrame *decoded) {
         sink->shift += sink->vpts + step - pts;
         pts = sink->vpts + step;
     } else if (sink->vpts != AV_NOPTS_VALUE && pts <= sink->vpts) pts = sink->vpts + 1;
-    if (!sink->frames) sink->first_pts = pts;
-    sink->frames++;
-    sink->last_duration = decoded->duration > 0 ? decoded->duration : step;
     sink->vpts = pts;
+    frame->format = sink->vaapi ? AV_PIX_FMT_NV12 : sink->venc->pix_fmt;
+    if (av_frame_get_buffer(frame, 0) < 0) { sink->error = "Cannot allocate video frame"; return 0; }
+    sink->sws = sws_getCachedContext(sink->sws, decoded->width, decoded->height, decoded->format,
+        frame->width, frame->height, frame->format, SWS_BILINEAR, NULL, NULL, NULL);
+    if (!sink->sws || sws_scale(sink->sws, (const uint8_t *const *)decoded->data, decoded->linesize,
+            0, decoded->height, frame->data, frame->linesize) != frame->height) {
+        sink->error = "Cannot scale video";
+        return 0;
+    }
+    frame->pts = pts;
+    frame->duration = decoded->duration;
     if (sink->vaapi) {
-        frame->format = AV_PIX_FMT_NV12;
-        if (av_frame_get_buffer(frame, 0) < 0) { sink->error = "Cannot allocate video frame"; return 0; }
-        if (!sink->sws) {
-            sink->sws = sws_getContext(decoded->width, decoded->height, decoded->format,
-                sink->venc->width, sink->venc->height, AV_PIX_FMT_NV12, SWS_BILINEAR, NULL, NULL, NULL);
-            if (!sink->sws) { sink->error = "Cannot scale video"; return 0; }
-        }
-        sws_scale(sink->sws, (const uint8_t *const *)decoded->data, decoded->linesize, 0, decoded->height,
-                  frame->data, frame->linesize);
-        frame->pts = pts;
-        frame->duration = decoded->duration;
         AVFrame *hw = av_frame_alloc();
         if (!hw) { sink->error = "Cannot allocate hardware frame"; return 0; }
         int status = av_hwframe_get_buffer(sink->venc->hw_frames_ctx, hw, 0);
@@ -569,17 +566,6 @@ static int EncodeVideo(Sink *sink, AVFrame *decoded) {
         if (sent < 0) { sink->error = "Encoder rejected video frame"; return 0; }
         return WriteReady(sink);
     }
-    frame->format = sink->venc->pix_fmt;
-    if (av_frame_get_buffer(frame, 0) < 0) { sink->error = "Cannot allocate video frame"; return 0; }
-    if (!sink->sws) {
-        sink->sws = sws_getContext(decoded->width, decoded->height, decoded->format,
-            sink->venc->width, sink->venc->height, sink->venc->pix_fmt, SWS_BILINEAR, NULL, NULL, NULL);
-        if (!sink->sws) { sink->error = "Cannot scale video"; return 0; }
-    }
-    sws_scale(sink->sws, (const uint8_t *const *)decoded->data, decoded->linesize, 0, decoded->height,
-              frame->data, frame->linesize);
-    frame->pts = pts;
-    frame->duration = decoded->duration;
     if (avcodec_send_frame(sink->venc, frame) < 0) { sink->error = "Encoder rejected video frame"; return 0; }
     return WriteReady(sink);
 }
@@ -797,6 +783,10 @@ static JVal *TranscodeRun(Video *video, JVal *args, const char *path, const char
             if (avcodec_open2(adec, adecoder, NULL) < 0) { reason = g_strdup("Cannot open audio decoder"); goto failed; }
         }
     }
+    int64_t video_packets = 0;
+    double packet_end = 0;
+    // Matroska declares the end of the longest track. Transport stream durations are estimates.
+    int matroska = av_match_name("matroska", input->iformat->name);
     for (;;) {
         int read = av_read_frame(input, packet);
         if (read < 0) {
@@ -821,7 +811,12 @@ static JVal *TranscodeRun(Video *video, JVal *args, const char *path, const char
             if (adec && !EncodeAudio(&sink, NULL, astream->time_base)) goto failed;
             break;
         }
+        if (matroska && packet->pts != AV_NOPTS_VALUE) {
+            AVStream *stream = input->streams[packet->stream_index];
+            packet_end = fmax(packet_end, ((double)packet->pts + packet->duration) * av_q2d(stream->time_base));
+        }
         if (packet->stream_index == video->video_index) {
+            video_packets++;
             int sent = avcodec_send_packet(vdec, packet);
             if (sent < 0 && sent != AVERROR(EAGAIN)) { reason = g_strdup("Cannot decode video"); av_packet_unref(packet); goto failed; }
             if (sent >= 0)
@@ -854,16 +849,11 @@ static JVal *TranscodeRun(Video *video, JVal *args, const char *path, const char
             if (!WriteReady(&sink)) goto failed;
         }
     }
-    if (!sink.frames || sink.frames < vstream->nb_frames) {
+    // MP4 edit lists can hide samples from the decoder even when all packets were read.
+    if (sink.vpts == AV_NOPTS_VALUE || video_packets < vstream->nb_frames ||
+        (matroska && packet_end + 0.5 < input->duration / (double)AV_TIME_BASE)) {
         reason = g_strdup("Video ended before its declared length");
         goto failed;
-    }
-    if (vstream->nb_frames <= 0) {
-        // Timestamp gaps count toward playback time. Allow for imprecise container durations.
-        double span = (sink.vpts - sink.first_pts + sink.last_duration) * av_q2d(vtime);
-        double declared = vstream->duration > 0 ? vstream->duration * av_q2d(vtime)
-                                               : input->duration / (double)AV_TIME_BASE;
-        if (span + 0.5 < declared) { reason = g_strdup("Video ended before its declared length"); goto failed; }
     }
     if (!FlushEncoder(&sink, sink.venc)) goto failed;
     if (sink.aenc && !FlushEncoder(&sink, sink.aenc)) goto failed;
