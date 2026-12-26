@@ -172,6 +172,26 @@ impl SceneTab {
     }
 
     pub(super) fn replay(&self, id: &str, sid: &str, at: Option<usize>) -> Result<Self, Value> {
+        self.replay_with(id, sid, at, |_, _| Ok(()))
+    }
+
+    pub(super) fn visit_frames(
+        &self,
+        mut visit: impl FnMut(&Self, Value) -> Result<(), Value>,
+    ) -> Result<(), Value> {
+        self.replay_with(&self.tab_id, "export", None, |i, tab| {
+            visit(tab, self.timeline.points[i].summary(i))
+        })?;
+        Ok(())
+    }
+
+    fn replay_with(
+        &self,
+        id: &str,
+        sid: &str,
+        at: Option<usize>,
+        mut visit: impl FnMut(usize, &Self) -> Result<(), Value>,
+    ) -> Result<Self, Value> {
         let t = &self.timeline;
         if let Some(reason) = t.stopped {
             return Err(err("replay_failed", reason));
@@ -213,6 +233,7 @@ impl SceneTab {
                     &format!("Replay diverged at step {i}"),
                 ));
             }
+            visit(i, &fork)?;
         }
         fork.assets.borrow_mut().replaying = false;
         fork.history = self.history.clone();

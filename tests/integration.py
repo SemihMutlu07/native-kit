@@ -432,6 +432,8 @@ def scene_backends(call, root, url):
     assert motion['samples'][3]['box']['w'] == 120, motion
     experiment = call('scene_experiment',tabId='copy',variants=['#go{width:32px}'])
     assert len(experiment['results']) == 1
+    saved = call('scene_export', tabId='copy',output=str(root.parent/'copy.html'))
+    assert saved['steps'] == 1 and saved['geometryOnly']
     log = call('scene_timeline', tabId='copy')
     assert log['step'] == 0 and log['canSeek']
     assert call('scene_seek', tabId='copy', step=0, timelineId=log['timelineId'])['step'] == 0
@@ -507,7 +509,7 @@ def main():
             scene_assets(server.call, root)
             continuous_video(server.call,tmp)
             movie_concurrency(tmp)
-            assert len(server.tools) == 35 and server.used == server.tools, server.tools-server.used
+            assert len(server.tools) == 36 and server.used == server.tools, server.tools-server.used
             print(f'All {len(server.tools)} MCP tools passed')
 
 

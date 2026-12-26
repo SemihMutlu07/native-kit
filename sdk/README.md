@@ -67,6 +67,12 @@ A tab at an earlier step is read-only. Fork to experiment or use `end` to resume
 
 Use a manual Scene clock. WebKit and live steps cannot be rewound. Reloading, navigating or closing ends the timeline. System randomness and exhausted replay budgets disable reconstruction. Timeline summaries omit evaluation source and input values.
 
+### Share a recording
+
+Run `save session.html` in the debugger. Open that file in a browser to inspect the recorded layout, drag the slider, or step with the arrow keys. It plays offline. The file contains clipped box geometry, anonymous numbers, basic roles, action kinds and clock times. It omits source pages, selectors, input values, text and application scripts.
+
+Export includes the current step and its past, up to 2,048 steps, 2,048 visible boxes per step and 8 MiB of data. Playback spaces simultaneous events apart for readability. The clock readout shows the exact sampled time. Use in-process Scene for export.
+
 ### Compare CSS fixes
 
 From a manual tab, compare up to 32 stylesheets at the current time. Each trial uses its own layout and transition state. A candidate qualifies only if its measured issue count drops, the audit is complete, no new issue type appears on a node, and the original controls remain. Ties use input order. Inspect the result, especially for unsupported CSS.
@@ -248,6 +254,7 @@ Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)`
 | `scene_query` | `sceneId`, `tabId`, `frameSeq`, `clockMs`, `clockMode`, `viewport`, `rasterized`, `capability`, flat `nodes` arena |
 | `scene_diff` | `fromSceneId`, `toSceneId`, `capability`, `changed`, `added`, `removed`, `moved`, `resized` (and optional pixel diff on `scene`) |
 | `scene_audit` | `sceneId`, `tabId`, `capability`, `issues`, `truncated`, `skippedChecks` |
+| `scene_export` | `output`, `steps`, `bytes`, `geometryOnly` |
 | `scene_motion` | `fps`, `samples` with times and boxes, `events` with zero-based frame indices, `truncated` |
 | `scene_experiment` | `baseline`, `results` in input order, and zero-based `bestIndex` or `null` |
 | `scene_timeline` | `timelineId`, `step`, `lastStep`, `canSeek`, `entries`, `hasMore`, `unavailableReason`. Pass `offset` and `limit` for pages of up to 200 entries |

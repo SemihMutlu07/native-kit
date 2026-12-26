@@ -8,7 +8,8 @@ Open trusted local HTML in Scene with a manual clock. Omit FILE for a blank page
   click CSS      type CSS TEXT     eval JS       step MS      frames N
   show           query CSS         audit         shot PNG     changes
   timeline [N]   back              forward       seek N       end
-  fork NAME      use NAME          help          exit
+  fork NAME      use NAME          save FILE.html
+  help           exit
   compare ["CSS", "CSS"]           try NAME CSS    motion FRAMES CSS
 
 Step 0 is the loaded page. Fork a past step to edit it without losing later steps.
@@ -83,6 +84,7 @@ fn debug_command(tab: str, command: str, arg: str) -> str needs { kit.Native, st
             kit.call("scene_query", "{$start,\"compact\":true$since}")
         },
         "query" => kit.call("scene_query", "{$start,\"selector\":$text}"),
+        "save" => kit.call("scene_export", "{$start,\"output\":${std.json.encode(absolute(arg))}}"),
         "shot" => kit.call("scene_render", "{$start,\"output\":${std.json.encode(absolute(arg))}}"),
         "audit" => kit.call("scene_audit", "{$start}"),
         _ => kit.error("Unknown command. Type help for commands."),
