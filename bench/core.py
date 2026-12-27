@@ -83,7 +83,7 @@ def footprint(pid):
 
 
 def outside(pid, backend):
-    # Sampled by another process: no activation, no visible window, then the front app and pointer.
+    # Sampled by another process: no activation, no visible window, then the front app, pointer and clipboard count.
     # A Scene session is not an AppKit application, so there is nothing for the probe to sample.
     if backend!='wk' or not PROBE.exists(): return None
     probe = subprocess.run([PROBE,str(pid)],capture_output=True,text=True)
@@ -114,7 +114,8 @@ def tasks(backend, root):
     if before is not None:
         result['interference'] = 'not measured: '+str(before if isinstance(before,str) else after) \
             if isinstance(before,str) or isinstance(after,str) else \
-            dict(hiddenAndInactive=True,frontAppUnchanged=before[0]==after[0],pointerUnchanged=before[1:]==after[1:])
+            dict(hiddenAndInactive=True,frontAppUnchanged=before[0]==after[0],pointerUnchanged=before[1:3]==after[1:3],
+                 clipboardUnchanged=before[3]==after[3])
     if backend=='scene':
         last = session.call('preview_status')['lastStep']
         session.call('scene_seek',step=0)

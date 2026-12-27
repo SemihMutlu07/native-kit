@@ -102,7 +102,7 @@ def browser_v2(server, root, url):
         if start==end:
             break
     else:
-        raise AssertionError('Pointer moved during every action pair')
+        raise AssertionError('Front app, pointer or clipboard changed during every action pair')
     assert evaluate('[hit,pressed]')==[True,['Enter',True,True]]
     act('double_click',locator='#button')
     act('right_click',locator='#button')
