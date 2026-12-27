@@ -33,6 +33,7 @@ const MAX_SCENES: usize = 128;
 const MAX_REPLAY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DOCUMENT_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_CACHED_PNG: usize = 4 * 1024 * 1024;
+const UNRESPONSIVE: &str = "Target is disabled or ignores pointer events";
 const MAX_INLINE_PNG: usize = 24 * 1024 * 1024;
 
 type JsFactory = fn() -> Result<Box<dyn JsEngine>, String>;
@@ -540,8 +541,7 @@ impl SceneTab {
             }
             ReplayEntry::Eval(code) => self.js()?.eval(code, previous_clock)?,
             ReplayEntry::Event(key, kind, detail) => {
-                self.js()?
-                    .dispatch_event(key, kind, detail, previous_clock)?
+                return Ok((self.event(key, kind, detail, sid)?, fired));
             }
             ReplayEntry::Tick(mode, _) => {
                 let out = match self.js.as_mut() {
@@ -595,6 +595,73 @@ impl SceneTab {
             frame.clock_mode = self.clock_mode;
         }
         Ok((out.value, fired + out.timers_fired))
+    }
+
+    /// One event and what the page did about it, committed before the next one is sent.
+    fn dispatch(
+        &mut self,
+        key: &str,
+        kind: &str,
+        detail: &Value,
+        sid: &str,
+    ) -> Result<Value, String> {
+        let now = self.latest_frame.clock_ms;
+        let out = self.js()?.dispatch_event(key, kind, detail, now)?;
+        self.next_timer_ms = out.next_timer_ms;
+        if self.apply_js_output(&out)? {
+            self.relayout(sid)?;
+        }
+        Ok(out.value)
+    }
+
+    /// An action as a browser runs it: focus moves, then the target hears the event. It is all
+    /// one step, so a replay repeats every part. An error in the value means that the page saw
+    /// focus move and took the target away, and the event was not sent.
+    fn event(&mut self, key: &str, kind: &str, detail: &Value, sid: &str) -> Result<Value, String> {
+        let mut detail = detail.clone();
+        if matches!(kind, "click" | "input") {
+            let holder = if kind == "input" {
+                key.to_owned()
+            } else {
+                self.focus_holder(key)
+            };
+            self.dispatch(&holder, "focus", &Value::Null, sid)?;
+            let Some(node) = self.node(key) else {
+                return Ok(err("stale_target", "Missing or stale target"));
+            };
+            if !node.takes_events() {
+                return Ok(err("operation_failed", UNRESPONSIVE));
+            }
+        }
+        if kind == "input" {
+            // A focus handler can clear a field, so its value is read only now.
+            let id = self.by_key[key];
+            let clear = detail.as_object_mut().and_then(|d| d.remove("clear"));
+            let mut value = if clear == Some(json!(true)) {
+                String::new()
+            } else if self.dom.tag_name(id) == Some("textarea") {
+                self.dom.text_content(id)
+            } else {
+                self.dom.attr(id, "value").unwrap_or("").to_owned()
+            };
+            value.push_str(detail["data"].as_str().unwrap_or(""));
+            detail["value"] = json!(value);
+        }
+        self.dispatch(key, kind, &detail, sid)
+    }
+
+    /// What a click on this node gives focus to: itself or the nearest control around it.
+    /// Nothing means the body.
+    fn focus_holder(&self, key: &str) -> String {
+        let nodes = &self.latest_frame.nodes;
+        let mut at = self.node(key);
+        while let Some(node) = at.filter(|n| n.tag != "body") {
+            if node.focusable {
+                return node.node_key.clone();
+            }
+            at = usize::try_from(node.parent).ok().map(|p| &nodes[p]);
+        }
+        String::new()
     }
 
     fn record(&mut self, entry: ReplayEntry, sid: &str) -> Result<(Value, usize), Value> {
@@ -1309,11 +1376,8 @@ impl EngineState {
             let steps = self.reveal(id, &key)?;
             return Ok(json!({"target":target,"scrolled":steps}));
         }
-        if node.disabled || !node.pointer_events {
-            return Err(err(
-                "operation_failed",
-                "Target is disabled or ignores pointer events",
-            ));
+        if !node.takes_events() {
+            return Err(err("operation_failed", UNRESPONSIVE));
         }
         let &did = tab.by_key.get(&key).ok_or_else(missing)?;
         let kind = match action {
@@ -1343,16 +1407,8 @@ impl EngineState {
             let Some(text) = args["text"].as_str() else {
                 return Err(err("invalid_arguments", "Missing text"));
             };
-            let mut value = if args["clear"] == true {
-                String::new()
-            } else if node.tag == "textarea" {
-                tab.dom.text_content(did)
-            } else {
-                tab.dom.attr(did, "value").unwrap_or("").to_owned()
-            };
-            value.push_str(text);
-            detail["value"] = Value::String(value);
             detail["data"] = json!(text);
+            detail["clear"] = json!(args["clear"] == true);
         }
         // A target in view stays where it is. One found by x and y is in view already.
         let steps = if args.get("locator").is_some() && node.is_clipped() {
@@ -1362,8 +1418,13 @@ impl EngineState {
         };
         self.check_reachable(id, &key, args)
             .and_then(|()| {
-                self.mutate(id, ReplayEntry::Event(key, kind, detail))
-                    .map_err(broken)
+                let entry = ReplayEntry::Event(key, kind, detail);
+                let (mut answer, _) = self.mutate(id, entry).map_err(broken)?;
+                if answer.get("error").is_some() {
+                    answer["outcome"] = json!("failed");
+                    return Err(answer);
+                }
+                Ok(())
             })
             .map_err(|e| begun(e, steps))?;
         let mut out = json!({"target":target});

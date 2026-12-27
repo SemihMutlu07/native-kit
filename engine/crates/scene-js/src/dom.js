@@ -455,6 +455,31 @@
     event.cancelBubble = event.stopped = false;
     return !event.defaultPrevented;
   }
+  // The element with focus, and nothing while that is the body.
+  let active = null;
+  // Read from the tree itself. A page can put its own isConnected on an element.
+  const onPage = node => {
+    while (node.parentNode) node = node.parentNode;
+    return node === document;
+  };
+  // In a browser's order. A handler can move focus again, and then the rest of this move is off.
+  function moveFocus(next) {
+    const last = active;
+    if (next === last) return;
+    const tell = (target, relatedTarget, ...types) => {
+      for (const type of types) {
+        const event = new Event(type, {bubbles: type.startsWith('focus') && type !== 'focus'});
+        event.relatedTarget = relatedTarget;
+        dispatchEvent.call(target, event);
+        if (target === next && active !== next) return;
+      }
+    };
+    active = null;
+    if (last) tell(last, next, 'blur', 'focusout');
+    if (!next || active || !onPage(next)) return;
+    active = next;
+    tell(next, last, 'focus', 'focusin');
+  }
   function fire(target, type, detail) {
     const event = new CustomEvent(type, {detail, bubbles: true, cancelable: true});
     event.isTrusted = !!detail?.isTrusted;
@@ -511,6 +536,7 @@
       if (ids && fields.attributeName === 'id') addId(target);
     } else if (fields.addedNodes?.some(isElement) || fields.removedNodes?.some(isElement)) {
       touch(true);
+      if (active && fields.removedNodes && !onPage(active)) active = null;
       if (ids && fields.addedNodes && target.isConnected) descendants(fields.addedNodes.filter(isElement)).forEach(addId);
     }
     let notified;
@@ -948,7 +974,7 @@
       for (let node = this; node; node = node.parentElement) if (found.has(node)) return node;
       return null;
     }
-    focus() { document.activeElement = this; }
+    focus() { if (onPage(this)) moveFocus(this); }
     click() { fire(this, 'click', {isTrusted:false}); }
   }
 
@@ -1091,6 +1117,7 @@
       if (title) title.textContent = value;
     }
     get readyState() { return ready; }
+    get activeElement() { return active || this.body; }
     get body() { return only('body'); }
     get head() { return only('head'); }
     get documentElement() { return only('html'); }
@@ -1219,8 +1246,10 @@
       console.error(error);
     }
   };
+  // Focus goes to the element with this key, or to the body for an empty one.
   globalThis.__dormerDispatch = (key, type, detail) => {
     const target = globalThis.__dormerNodes.find(n => n.key === key);
+    if (type === 'focus') return moveFocus(target || null);
     if (!target) throw Error('Stale event target');
     if (type === 'input') target.value = detail.value;
     fire(target, type, detail);

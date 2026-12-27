@@ -288,18 +288,20 @@ pub struct SceneNode {
     pub fixed: bool,
 }
 
-impl SceneNode {
-    /// No part of it is in view.
-    pub fn is_clipped(&self) -> bool {
-        self.box_rect.intersection(&self.clip).is_none()
-    }
-}
-
 fn pointer_default() -> bool {
     true
 }
 
 impl SceneNode {
+    /// No part of it is in view.
+    pub fn is_clipped(&self) -> bool {
+        self.box_rect.intersection(&self.clip).is_none()
+    }
+
+    pub fn takes_events(&self) -> bool {
+        !self.disabled && self.pointer_events
+    }
+
     fn source_for(&self, props: &[&str]) -> Option<StyleRef> {
         props
             .iter()

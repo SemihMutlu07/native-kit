@@ -1769,3 +1769,168 @@ fn only_an_action_that_could_run_scrolls() {
         assert_eq!(turns(&mut e, &["return window.hit"]), Value::Null);
     }
 }
+
+/// Every event of these kinds, in order, with where focus was at the time.
+const EVENTS: &str = "window.log = []; for (const type of ['click', 'input', 'change', 'blur', 'focusout', 'focus', 'focusin']) \
+    document.addEventListener(type, e => { if (e.target.id) log.push(type + ':' + e.target.id + '@' + (document.activeElement.id || 'body')) }, true)";
+
+#[test]
+fn a_click_and_typing_move_focus_in_a_browsers_order() {
+    let mut e =
+        page_with("<input id=a><input id=b><button id=c><i id=in>Go</i></button><p id=p>Text</p>");
+    turns(&mut e, &[EVENTS]);
+    assert_eq!(
+        turns(&mut e, &["return document.activeElement === document.body"]),
+        true
+    );
+    for (args, seen) in [
+        (
+            json!({"action":"click","locator":"#a"}),
+            json!(["focus:a@a", "focusin:a@a", "click:a@a"]),
+        ),
+        // Focus stays, so nothing tells of it.
+        (
+            json!({"action":"click","locator":"#a"}),
+            json!(["click:a@a"]),
+        ),
+        (json!({"action":"hover","locator":"#b"}), json!([])),
+        (
+            json!({"action":"type","locator":"#b","text":"x"}),
+            json!([
+                "blur:a@body",
+                "focusout:a@body",
+                "focus:b@b",
+                "focusin:b@b",
+                "input:b@b",
+                "change:b@b"
+            ]),
+        ),
+        // The control around the target takes focus.
+        (
+            json!({"action":"click","locator":"#in"}),
+            json!([
+                "blur:b@body",
+                "focusout:b@body",
+                "focus:c@c",
+                "focusin:c@c",
+                "click:in@c"
+            ]),
+        ),
+        (
+            json!({"action":"click","locator":"#p"}),
+            json!(["blur:c@body", "focusout:c@body", "click:p@body"]),
+        ),
+        (
+            json!({"action":"click","locator":"#p"}),
+            json!(["click:p@body"]),
+        ),
+    ] {
+        turns(&mut e, &["log.length = 0"]);
+        let r = act(&mut e, args.clone());
+        assert_eq!(r["value"], true, "{r}");
+        assert_eq!(turns(&mut e, &["return log"]), seen, "{args}");
+    }
+    act(&mut e, json!({"action":"click","locator":"#b"}));
+    assert_replays(&mut e, "[document.activeElement.id, log]");
+    // An element that leaves takes focus with it, and gets none back by returning.
+    let gone = "const b = document.getElementById('b'); b.remove(); const at = document.activeElement.localName;
+        document.body.append(b); return [at, document.activeElement.localName]";
+    assert_eq!(turns(&mut e, &[gone]), json!(["body", "body"]));
+}
+
+#[test]
+fn a_page_can_redirect_focus_and_hears_where_it_goes() {
+    let mut e = page_with("<input id=a><input id=b><input id=c value=old>");
+    turns(
+        &mut e,
+        &[
+            EVENTS,
+            "const el = id => document.getElementById(id);
+             el('a').addEventListener('blur', e => { log.push('to ' + e.relatedTarget?.id); el('c').focus() }, {once:true});
+             el('c').addEventListener('focus', e => { log.push('from ' + e.relatedTarget?.id); e.target.value = '' })",
+        ],
+    );
+    act(&mut e, json!({"action":"click","locator":"#a"}));
+    turns(&mut e, &["log.length = 0"]);
+    act(&mut e, json!({"action":"click","locator":"#b"}));
+    assert_eq!(
+        turns(&mut e, &["return log"]),
+        json!([
+            "blur:a@body",
+            "to b",
+            "focus:c@c",
+            "from undefined",
+            "focusin:c@c",
+            "focusout:a@c",
+            "click:b@c"
+        ])
+    );
+    // Typing adds to what the field holds once focus is there.
+    turns(&mut e, &["document.getElementById('c').value = 'hint'"]);
+    act(&mut e, json!({"action":"click","locator":"#a"}));
+    act(&mut e, json!({"action":"type","locator":"#c","text":"new"}));
+    assert_eq!(
+        turns(&mut e, &["return document.getElementById('c').value"]),
+        "new"
+    );
+    assert_replays(
+        &mut e,
+        "[document.activeElement.id, document.getElementById('c').value, log]",
+    );
+}
+
+#[test]
+fn a_target_lost_to_a_focus_handler_is_not_clicked() {
+    let swap = "document.getElementById('b').replaceWith(Object.assign(document.createElement('button'), {id:'b', textContent:'Go'}))";
+    for (on, change, code) in [
+        ("focus:b", swap.to_owned(), "stale_target"),
+        ("blur:a", swap.to_owned(), "stale_target"),
+        (
+            "focusout:a",
+            "document.getElementById('b').remove()".into(),
+            "stale_target",
+        ),
+        // A framework often renders in a microtask after the handler.
+        (
+            "focus:b",
+            format!("Promise.resolve().then(() => {{ {swap} }})"),
+            "stale_target",
+        ),
+        (
+            "focus:b",
+            "document.getElementById('b').disabled = true".into(),
+            "operation_failed",
+        ),
+    ] {
+        for args in [
+            json!({"action":"click","locator":"#b"}),
+            json!({"action":"click","locator":"scene-node=#b","expect":{"condition":"selector","value":"#b"}}),
+        ] {
+            let mut e = page_with("<input id=a><button id=b>Go</button>");
+            act(&mut e, json!({"action":"click","locator":"#a"}));
+            let (kind, id) = on.split_once(':').unwrap();
+            let arm = format!(
+                "document.getElementById('{id}').addEventListener('{kind}', () => {{ {change} }})"
+            );
+            turns(&mut e, &[HITS, &arm, "window.hit = null"]);
+            let before = last_step(&mut e);
+            let r = act(&mut e, args.clone());
+            assert_eq!(r["code"], code, "{on} {change}: {r}");
+            assert_eq!(r["outcome"], "failed", "{on} {change}: {r}");
+            assert!(r["value"].is_null(), "{r}");
+            assert_eq!(kinds(&mut e, before), ["click"]);
+            assert_eq!(turns(&mut e, &["return window.hit"]), Value::Null);
+            assert_replays(
+                &mut e,
+                "[document.activeElement.id, document.body.outerHTML]",
+            );
+        }
+    }
+    // A target that only moved is still the target.
+    let mut e = page_with("<div id=d></div><button id=b>Go</button>");
+    let arm = "document.getElementById('b').addEventListener('focusin', e => document.getElementById('d').append(e.target))";
+    turns(&mut e, &[HITS, arm]);
+    let r = act(&mut e, json!({"action":"click","locator":"#b"}));
+    assert_eq!(r["outcome"], "dispatched", "{r}");
+    assert_eq!(turns(&mut e, &["return window.hit"]), "Go");
+}
