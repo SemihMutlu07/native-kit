@@ -1315,18 +1315,6 @@ impl EngineState {
                 "Target is disabled or ignores pointer events",
             ));
         }
-        if node.box_rect.intersection(&node.clip).is_none() {
-            return Err(err("operation_failed", "Clipped target"));
-        }
-        if let Some(blocker) = args
-            .get("locator")
-            .and_then(|_| tab.latest_frame.interaction_blocker(node.id))
-        {
-            return Err(err(
-                "occluded_target",
-                &format!("Target {key} is occluded by node {blocker}"),
-            ));
-        }
         let &did = tab.by_key.get(&key).ok_or_else(missing)?;
         let kind = match action {
             "click" => "click",
@@ -1366,9 +1354,41 @@ impl EngineState {
             detail["value"] = Value::String(value);
             detail["data"] = json!(text);
         }
-        self.mutate(id, ReplayEntry::Event(key, kind, detail))
-            .map_err(broken)?;
-        Ok(json!({"target":target}))
+        // A target in view stays where it is. One found by x and y is in view already.
+        let steps = if args.get("locator").is_some() && node.is_clipped() {
+            self.reveal(id, &key)?
+        } else {
+            0
+        };
+        self.check_reachable(id, &key, args)
+            .and_then(|()| {
+                self.mutate(id, ReplayEntry::Event(key, kind, detail))
+                    .map_err(broken)
+            })
+            .map_err(|e| begun(e, steps))?;
+        let mut out = json!({"target":target});
+        if steps > 0 {
+            out["scrolled"] = json!(steps);
+        }
+        Ok(out)
+    }
+
+    fn check_reachable(&self, id: &str, key: &str, args: &Value) -> Result<(), Value> {
+        let tab = &self.tabs[id];
+        let node = tab.node(key).ok_or_else(|| missing_target(args))?;
+        if node.is_clipped() {
+            return Err(err("operation_failed", "Clipped target"));
+        }
+        match args
+            .get("locator")
+            .and_then(|_| tab.latest_frame.interaction_blocker(node.id))
+        {
+            Some(blocker) => Err(err(
+                "occluded_target",
+                &format!("Target {key} is occluded by node {blocker}"),
+            )),
+            None => Ok(()),
+        }
     }
 
     /// Scroll a target into view as `scrollIntoView({block:'nearest'})` would: each

@@ -797,7 +797,6 @@ fn scrolling_a_target_into_view_moves_each_scroller_then_the_page() {
     );
     let click = json!({"action":"click","locator":"#go"});
     let show = json!({"action":"scroll","locator":"#go"});
-    assert_eq!(e.call("preview_act", &click)["error"], "Clipped target");
     let hidden = e.call("scene_query", &json!({}))["contentHash"].clone();
     let shown = e.call("preview_act", &show);
     assert_eq!(shown["scrolled"], 2, "{shown}");
@@ -1660,5 +1659,113 @@ fn an_expected_result_is_verified_without_a_second_click() {
             }
             assert_eq!(turns(&mut e, &["return n"]), 1, "{clock} {value}");
         }
+    }
+}
+
+/// The state after the last step, with what a script reads, is the same when history rebuilds it
+/// and in a fork.
+fn assert_replays(e: &mut EngineState, read: &str) {
+    let state = |e: &mut EngineState, tab: &str| {
+        let code = json!({"tabId":tab,"expression":read});
+        let r = e.call("preview_evaluate", &code);
+        assert!(r["error"].is_null(), "{r}");
+        let frame = e.call("scene_query", &json!({"tabId":tab,"maxNodes":5000}));
+        (
+            r["value"].clone(),
+            frame["contentHash"].clone(),
+            frame["nodes"].clone(),
+        )
+    };
+    let start = |e: &mut EngineState| {
+        let r = e.call("scene_seek", &json!({"step":0}));
+        assert!(r["error"].is_null(), "{r}");
+        e.call("scene_query", &json!({}))["contentHash"].clone()
+    };
+    let end = state(e, "default");
+    let last = last_step(e);
+    let first = start(e);
+    let r = e.call("scene_seek", &json!({"step":last}));
+    assert!(r["error"].is_null(), "{r}");
+    assert_eq!(state(e, "default"), end);
+    assert_eq!(start(e), first);
+    let r = e.call("tab_fork", &json!({"newTabId":"replayed","step":last}));
+    assert!(r["error"].is_null(), "{r}");
+    assert_eq!(state(e, "replayed"), end);
+    e.call("preview_close", &json!({"tabId":"replayed"}));
+    // The read above added a step after `last`.
+    e.call("scene_seek", &json!({"step":last + 1}));
+}
+
+fn kinds(e: &mut EngineState, from: u64) -> Vec<String> {
+    let log = e.call("scene_timeline", &json!({"offset":from + 1,"limit":200}));
+    let steps = log["entries"].as_array().unwrap().iter();
+    steps
+        .map(|s| s["kind"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn an_action_scrolls_its_target_into_view_first() {
+    let page = "<div style='height:2000px'></div>\
+         <div id=list style='height:100px;overflow:auto'><div style='height:600px'></div>\
+         <button id=go>Go</button><input id=t></div>";
+    for (args, kind) in [
+        (json!({"action":"click","locator":"#go"}), "click"),
+        (
+            json!({"action":"hover","locator":"scene-node=#go"}),
+            "hover",
+        ),
+        (json!({"action":"type","locator":"#t","text":"x"}), "type"),
+    ] {
+        let mut e = page_with(page);
+        turns(
+            &mut e,
+            &["window.n = 0; for (const t of ['click', 'mousemove', 'input']) document.addEventListener(t, () => n++)"],
+        );
+        let before = last_step(&mut e);
+        let r = act(&mut e, args);
+        assert_eq!(r["value"], true, "{r}");
+        assert_eq!(r["scrolled"], 2, "{r}");
+        assert_eq!(kinds(&mut e, before), ["scroll", "scroll", kind]);
+        assert_replays(&mut e, "n");
+        assert_eq!(turns(&mut e, &["return n"]), 1);
+    }
+    // In view now, so the same click scrolls nothing and does not say it did.
+    let mut e = page_with(page);
+    let click = json!({"action":"click","locator":"#go"});
+    act(&mut e, click.clone());
+    let r = act(&mut e, click);
+    assert_eq!(r["value"], true, "{r}");
+    assert!(r["scrolled"].is_null(), "{r}");
+}
+
+#[test]
+fn only_an_action_that_could_run_scrolls() {
+    let low = "<div style='height:2000px'></div><button id=off disabled>Off</button><button id=go>Go</button>";
+    for args in [
+        json!({"action":"click","locator":"#off"}),
+        json!({"action":"press_key","locator":"#go"}),
+        json!({"action":"type","locator":"#go","text":"x"}),
+        json!({"action":"click","x":20,"y":2010}),
+    ] {
+        let mut e = page_with(low);
+        let before = last_step(&mut e);
+        let r = act(&mut e, args.clone());
+        assert_eq!(r["outcome"], "rejected", "{args}: {r}");
+        assert!(r["scrolled"].is_null(), "{args}: {r}");
+        assert_eq!(last_step(&mut e), before, "{args}");
+    }
+    // The page moved before these were refused, so the answer does not say nothing happened.
+    for (page, code) in [
+        ("<div style='height:2000px'></div><div style='height:50px;overflow:clip'><div style='height:90px'></div><button id=go>Go</button></div>", "operation_failed"),
+        ("<div style='height:2000px'></div><button id=go>Go</button><div style='position:fixed;left:0;top:0;width:2000px;height:2000px'></div>", "occluded_target"),
+    ] {
+        let mut e = page_with(page);
+        turns(&mut e, &[HITS, "window.hit = null"]);
+        let r = act(&mut e, json!({"action":"click","locator":"#go"}));
+        assert_eq!(r["code"], code, "{r}");
+        assert_eq!(r["outcome"], "failed", "{r}");
+        assert_eq!(r["scrolled"], 1, "{r}");
+        assert_eq!(turns(&mut e, &["return window.hit"]), Value::Null);
     }
 }
