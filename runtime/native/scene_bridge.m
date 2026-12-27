@@ -167,11 +167,12 @@ static NSString *const WKSceneScript = @
     "    if (node.closest('[aria-hidden=true], [inert]')) return null;"
     "    const cs = getComputedStyle(el);"
     "    if (cs.visibility !== 'visible' || cs.display === 'none' || Number(cs.opacity) === 0) return null;"
-    "    const tag = clip(node.localName), focusable = node.tabIndex >= 0;"
+    // A disabled control cannot be used or focused, as in Scene.
+    "    const tag = clip(node.localName), disabled = node.matches(':disabled'), focusable = !disabled && node.tabIndex >= 0;"
     "    const role = clip(node.getAttribute('role')) || (tag==='input' ? inputRoles[node.type]||'textbox' : roles[tag]) || 'generic';"
-    "    const interactive = focusable || node.isContentEditable || node.hasAttribute('onclick') ||"
-    "      ['button','link','textbox','radio','checkbox','combobox','slider'].includes(role);"
-    "    return {tag, role, box:{x:r.x,y:r.y,w:r.width,h:r.height}, interactive, disabled:node.matches(':disabled'), focusable};"
+    "    const interactive = !disabled && (focusable || node.isContentEditable || node.hasAttribute('onclick') ||"
+    "      ['button','link','textbox','radio','checkbox','combobox','slider'].includes(role));"
+    "    return {tag, role, box:{x:r.x,y:r.y,w:r.width,h:r.height}, interactive, disabled, focusable};"
     "  };"
     // A hidden label still names its target, but its text would include the value of a text area.
     "  const words = el => {"

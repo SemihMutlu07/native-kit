@@ -116,6 +116,11 @@ def names(call, backend):
     for tag, role in [('article','article'),('nav','navigation'),('main','main'),('li','listitem'),('h3','heading'),('section','generic')]:
         body(call,f'<{tag} id=t>Text</{tag}>')
         assert node(call,'#t')['role']==role, (backend,tag)
+    # A disabled control cannot be used or focused, whatever its role.
+    for markup in ['<button id=t disabled>Off</button>','<fieldset disabled><input id=t value=x></fieldset>']:
+        body(call,markup)
+        found = node(call,'#t')
+        assert (found['interactive'],found['focusable'],found['disabled'])==(False,False,True), (backend,markup,found)
     # A value typed or set in a field is never part of a name.
     if backend=='wk':
         for style in ('','display:none'):
