@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 
 CLI = Path(os.environ.get('DORMER_CLI', 'build/dormer')).resolve()
 
@@ -182,6 +183,40 @@ def states(call):
     call('preview_close')
 
 
+def documents(call, root):
+    """Every observation names its document. The ID lasts as long as the document does."""
+    (Path(root)/'index.html').write_text('<button>Go</button>')
+    call('preview_open',url='kit://app/index.html',root=str(root),backend='wk')
+    first = call('scene_query',compact=True)
+    ident = first['documentId']
+    assert ident and ident in first['nodes'][0]['nodeKey']
+    run(call,"document.body.append('text')")
+    narrow = call('scene_query',selector='button')
+    for frame in (narrow,call('scene_query'),call('scene_query',sinceSceneId=first['sceneId'])):
+        assert frame['documentId']==ident, frame
+    # A filtered or truncated walk cannot show that anything left.
+    call('scene_query',sinceSceneId=narrow['sceneId'],fail=True)
+    run(call,"document.body.insertAdjacentHTML('beforeend','<i>x</i>'.repeat(600))")
+    short = call('scene_query',compact=True)
+    assert short['truncated'] and short['documentId']==ident
+    call('scene_query',sinceSceneId=short['sceneId'],fail=True)
+    seen = [ident]
+    for load, args in [('preview_reload',{}),('preview_navigate',dict(url='kit://app/index.html?again'))]:
+        before = call('scene_query',compact=True)
+        call(load,**args)
+        assert call('scene_query',sinceSceneId=before['sceneId'],fail=True)['code']=='unknown_scene'
+        now = call('scene_query',compact=True)
+        assert now['documentId'] not in seen, seen
+        assert not {n['nodeKey'] for n in now['nodes']} & {n['nodeKey'] for n in before['nodes']}
+        seen.append(now['documentId'])
+    # WebKit can show the document it left again, ID and all. Either way the keys belong to that ID.
+    call('preview_back')
+    back = call('scene_query',compact=True)
+    assert back['documentId']!=seen[2], seen
+    assert all(back['documentId'] in n['nodeKey'] for n in back['nodes'])
+    call('preview_close')
+
+
 def hostile(call):
     """The scripts run in a private content world. A page must not reach what they hold, and a child
     named like a DOM member must not mislead them: forms, documents and windows expose those names there too."""
@@ -257,5 +292,7 @@ if __name__=='__main__':
             names(call,engine)
     with session() as call:
         states(call)
+        with tempfile.TemporaryDirectory() as root:
+            documents(call,Path(root).resolve())
         hostile(call)
     print('WebKit keeps its state out of reach of the page')

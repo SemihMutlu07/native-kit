@@ -308,13 +308,13 @@ static NSArray *CompactRows(Object frame) {
 static Object ObserveWK(Object frame, Object before, NSUInteger limit) {
     NSArray *rows = CompactRows(frame);
     NSMutableDictionary *out = [@{@"tabId":frame[@"tabId"], @"sceneId":frame[@"sceneId"],
-        @"capability":@"wk_approx", @"viewport":frame[@"viewport"]} mutableCopy];
+        @"documentId":frame[@"documentId"], @"capability":@"wk_approx", @"viewport":frame[@"viewport"]} mutableCopy];
     if (!before) {
         out[@"nodes"] = [rows subarrayWithRange:NSMakeRange(0,MIN(limit,rows.count))];
-        out[@"truncated"] = @((BOOL)(rows.count > limit || !frame[@"documentId"]));
+        out[@"truncated"] = @((BOOL)(rows.count > limit || !frame[@"complete"]));
         return out;
     }
-    if (![before[@"tabId"] isEqual:frame[@"tabId"]] || ![before[@"documentId"] isEqual:frame[@"documentId"]])
+    if (!before[@"complete"] || !frame[@"complete"] || ![before[@"tabId"] isEqual:frame[@"tabId"]] || ![before[@"documentId"] isEqual:frame[@"documentId"]])
         return Problem(@"unknown_scene",@"Expected a complete observation from this document");
     NSArray *oldRows = CompactRows(before);
     NSMutableDictionary *byKey = [NSMutableDictionary dictionary];
@@ -364,15 +364,16 @@ static void QueryWK(DMRTab *tab, Object args, BOOL audit, Reply done) {
             @"viewport": value[@"viewport"],
             @"rasterized": @NO,
             @"capability": @"wk_approx",
+            @"documentId": value[@"documentId"],
             @"nodes": value[@"nodes"],
         };
-        // Keep the document identity private. A filtered or partial walk
-        // cannot prove that an element was removed from a later frame.
+        // A filtered or partial walk cannot prove that an element was
+        // removed from a later frame. Only a complete one is the base of a patch.
         NSMutableDictionary *saved = [frame mutableCopy];
         saved[@"labelled"] = [NSSet setWithArray:value[@"labelled"]];
         if (![value[@"truncated"] boolValue] && !args[@"role"] && !args[@"selector"] &&
             !args[@"text"] && !args[@"rect"] && ![args[@"interactiveOnly"] boolValue])
-            saved[@"documentId"] = value[@"documentId"];
+            saved[@"complete"] = @YES;
         Object result = compact ? ObserveWK(saved,before,limit) : frame;
         if (result[@"error"]) return done(result);
         RememberScene(saved);
