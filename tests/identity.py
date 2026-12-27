@@ -1,9 +1,4 @@
-"""Milestone 1 acceptance cases for identity and observation. Both backends pass them all.
-
-    python3 -B tests/future.py           every case must pass
-    python3 -B tests/future.py --known   exits 0 only while the failures are exactly KNOWN, now none
-
-Measured on 2026-12-27:
+"""Identity and observation cases every backend has to pass.
 
 replaced  A reference to a node that was replaced is refused, and the patch removes one key
           and adds another.
@@ -21,7 +16,6 @@ import subprocess
 import sys
 
 CLI = Path(os.environ.get('DORMER_CLI', 'build/dormer')).resolve()
-KNOWN = set()
 
 
 def replaced(call, page):
@@ -130,12 +124,9 @@ def run(backend):
 
 
 if __name__=='__main__':
-    failed = set()
+    failed = 0
     for backend in ['scene','wk']:
         for case, problem in run(backend).items():
             print(f"{backend:5} {case:8} {'FAIL  '+problem if problem else 'pass'}")
-            if problem: failed.add((backend,case))
-    if '--known' in sys.argv[1:]:
-        assert failed==KNOWN, f'Known failures changed. Update KNOWN and the notes above: {sorted(failed^KNOWN)}'
-        print('Observation baseline unchanged:',len(failed),'known failures')
-    else: sys.exit(1 if failed else 0)
+            failed += bool(problem)
+    sys.exit(1 if failed else 0)
