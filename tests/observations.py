@@ -221,6 +221,34 @@ def states(call):
     call('preview_close')
 
 
+def scripted(call, backend):
+    """State a script sets through a property reads the same on both engines."""
+    call('preview_open',**options(backend))
+    for markup, change, role, state in [
+        ('<button id=t aria-expanded=false>x</button>',"t.ariaExpanded='true'",'button',dict(expanded=True)),
+        ('<button id=t>x</button>',"t.ariaPressed='mixed'",'button',dict(pressed='mixed')),
+        ('<button id=t aria-pressed=true>x</button>','t.ariaPressed=null','button',None),
+        ('<div id=t>x</div>',"t.role='tab';t.ariaSelected='true'",'tab',dict(selected=True)),
+        ('<div id=t role=tab>x</div>','t.role=null','generic',None),
+        ('<div id=t>x</div>',"t.ariaLabel='Named'",'generic',None),
+        ('<input id=t type=checkbox>','t.checked=true','checkbox',dict(checked=True)),
+        ('<input id=t>',"t.value='private'",'textbox',dict(filled=True)),
+        ('<select id=t><option value="">a</option><option value=2>b</option></select>',"t.value='2'",'combobox',dict(filled=True)),
+        ('<select id=t><option value="">a</option><option value=2>b</option></select>','t.selectedIndex=1','combobox',dict(filled=True)),
+        ('<select id=t><option value="">a</option><option value=2 selected>b</option></select>','t.selectedIndex=0','combobox',dict(filled=False)),
+        ('<select id=t><option value=1>a</option><option value=2 selected>b</option></select>',"t.value=''",'combobox',dict(filled=False)),
+    ]:
+        body(call,markup)
+        run(call,"const t=document.getElementById('t');"+change)
+        found = node(call,'#t')
+        assert (found['role'],found.get('state'))==(role,state), (backend,markup,change,found['role'],found.get('state'))
+        if 'ariaLabel' in change: assert found['name']=='Named', (backend,found['name'])
+        # What the script reads back is what it wrote.
+        if 'selectedIndex' in change or 'value' in change:
+            assert run(call,"const t=document.getElementById('t');return [t.value,t.selectedIndex??null]")[0]==('private' if 'private' in change else '2' if "'2'" in change or '=1' in change else ''), (backend,change)
+    call('preview_close')
+
+
 def documents(call, root):
     """Every observation names its document. The ID lasts as long as the document does."""
     (Path(root)/'index.html').write_text('<button>Go</button>')
@@ -503,6 +531,7 @@ if __name__=='__main__':
         check(engine)
         with session() as call:
             names(call,engine)
+            scripted(call,engine)
     with session() as call:
         states(call)
         with tempfile.TemporaryDirectory() as root:

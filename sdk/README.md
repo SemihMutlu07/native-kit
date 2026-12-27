@@ -147,7 +147,7 @@ Selectors, text and positions are locators: they describe where to look, and the
 Limits to know:
 
 - `sceneId` compares what a row says. A list that reuses an element for another item is caught when the row reads differently. Two items that read the same, such as two `Delete` buttons, are not told apart.
-- Scene reads state from markup. State that only script holds, such as `indeterminate`, `selectedIndex` or an ARIA property set without its attribute, is left out. WebKit reads the live property.
+- Scene keeps state as attributes. A script that sets `checked`, `value`, `selectedIndex`, `role` or an ARIA property such as `ariaExpanded` is seen on both engines. `indeterminate` is seen only in WebKit, where it reads as `"mixed"`. Scene's click does not yet toggle a checkbox or a radio button.
 - A field is named by its label, placeholder or title, never by what it holds, and a text area's text is no part of a parent's name. An input button says its `value`. Scene used to name an unlabelled field by its value. The snapshot's `dom` is the page's markup: Scene keeps typed text as the `value` attribute, so it shows there, except in a password field.
 - In Scene an element taken out of the page and put back gets a new key. In WebKit it keeps its key. `preview_back` in WebKit can bring back the earlier document with its `documentId` and keys.
 - In WebKit `sceneId` needs a `scene-node=` locator. Scene also takes it with `aria-ref=`. Observations do not cover frames or shadow roots, so use snapshot references there.

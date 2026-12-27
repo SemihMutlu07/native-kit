@@ -869,6 +869,8 @@
     }
     set value(value) {
       if (this.localName === 'textarea') this.textContent = value;
+      // A select takes only a value one of its options has. Any other leaves it with no choice.
+      else if (this.localName === 'select') this.setAttribute('value', choices(this).some(n => n.value === String(value)) ? value : '');
       else this.setAttribute('value', value);
     }
     get relList() {
@@ -980,6 +982,22 @@
   mirror('htmlFor', ...text, 'label output');
   mirror('href', ...link, 'a link area base');
   mirror('src', ...link, 'img script iframe input source video audio embed track');
+  // A select keeps a choice made by script as its value attribute, where the engine reads it.
+  const choices = select => descendants(select.children).filter(n => n.localName === 'option');
+  mirror('selectedIndex', el => choices(el).findIndex((option, index, all) => el.attrs.value != null
+    ? option.value === el.attrs.value : option.hasAttribute('selected') || !all.some(n => n.hasAttribute('selected')) && !index),
+    (el, name, index) => { el.value = choices(el)[index]?.value ?? ''; }, 'select');
+  // ARIA written as a property is the attribute, as in a browser. Null takes it away.
+  const aria = 'Atomic AutoComplete Busy Checked ColCount ColIndex ColSpan Current Description Disabled Expanded HasPopup Hidden ' +
+    'Invalid KeyShortcuts Label Level Live Modal MultiLine MultiSelectable Orientation Placeholder PosInSet Pressed ReadOnly Relevant ' +
+    'Required RoleDescription RowCount RowIndex RowSpan Selected SetSize Sort ValueMax ValueMin ValueNow ValueText';
+  for (const [prop, name] of [['role', 'role'], ...aria.split(' ').map(word => ['aria' + word, 'aria-' + word.toLowerCase()])]) {
+    Object.defineProperty(Element.prototype, prop, {
+      configurable: true,
+      get() { return this.getAttribute(name); },
+      set(value) { value == null ? this.removeAttribute(name) : this.setAttribute(name, value); },
+    });
+  }
 
   class HTMLCanvasElement extends Element {
     // Scene has no canvas drawing contexts. Let feature detection take its fallback.
