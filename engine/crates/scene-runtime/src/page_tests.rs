@@ -1271,6 +1271,52 @@ fn a_document_id_lasts_as_long_as_the_document() {
 }
 
 #[test]
+fn a_row_given_to_another_item_makes_its_button_stale() {
+    let row = |n| {
+        format!("<div><span id=s{n}>Item {n}</span><p><button id=b{n}>Delete</button><button id=c{n}>Delete</button></p></div>")
+    };
+    let mut e = page_with(&format!(
+        "<h1 id=h>List</h1>{}{}<button id=only>Add</button>",
+        row(1),
+        row(2)
+    ));
+    let seen = e.call("scene_query", &json!({"compact":true}))["sceneId"].clone();
+    let act = |e: &mut EngineState, id: &str| {
+        e.call(
+            "preview_act",
+            &json!({"action":"click","locator":format!("scene-node=#{id}"),"sceneId":seen}),
+        )
+    };
+    let set = |e: &mut EngineState, id: &str, text: &str| {
+        turns(
+            e,
+            &[&format!(
+                "document.getElementById('{id}').textContent = '{text}'"
+            )],
+        );
+    };
+    // Text outside the row, and in the other row, leaves the reference good.
+    set(&mut e, "h", "Lists");
+    set(&mut e, "s2", "Item 8");
+    assert_eq!(act(&mut e, "b1")["value"], true);
+    // Nothing else reads like Add, so only its own row is compared.
+    assert_eq!(act(&mut e, "only")["value"], true);
+    set(&mut e, "s1", "Item 9");
+    let stale = act(&mut e, "b1");
+    assert_eq!(stale["code"], "stale_target", "{stale}");
+    assert_eq!(
+        stale["error"],
+        "Target's surroundings have changed since that observation"
+    );
+    // The two buttons of a row read alike. What they share is the row, and it has changed.
+    assert_eq!(act(&mut e, "c1")["code"], "stale_target");
+    assert_eq!(act(&mut e, "b2")["code"], "stale_target");
+    set(&mut e, "s1", "Item 1");
+    set(&mut e, "s2", "Item 2");
+    assert_eq!(act(&mut e, "c1")["value"], true);
+}
+
+#[test]
 fn an_action_can_name_the_observation_it_came_from() {
     let mut e = page_with(
         "<ul><li id=item><button id=b aria-pressed=false>Archive A</button></li></ul><p>Text</p>",

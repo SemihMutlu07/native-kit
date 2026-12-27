@@ -176,6 +176,10 @@ pub fn script(name: str) -> str {
               const shown = options.sceneId && !missing && scene.look(el);
               if (kind && (missing || (options.sceneId && !shown))) refuse('stale_target','Missing or stale target');
               if (shown && !scene.same(el,shown,observed.node,focused)) refuse('stale_target','Target has changed since that observation');
+              // A list that hands a row to another item leaves its button reading as before.
+              const holder = shown && observed.holder && scene.elements.get(observed.holder.nodeKey)?.deref();
+              if (shown && observed.holder && !(holder && safe(holder).contains(el) && scene.nameOf(holder).name===observed.holder.name))
+                refuse('stale_target',"Target's surroundings have changed since that observation");
               if (missing || safe(el).matches(':disabled')) refuse('operation_failed','Missing, stale or disabled target');
             }
             // WebKitGTK moves DOM focus without firing the focus event, so onfocus handlers never run.

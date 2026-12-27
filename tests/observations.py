@@ -369,6 +369,13 @@ def observed(call, root):
         return r.get('error')
     def change(script): run(call,"const b=document.getElementById('b');"+script)
     changed = 'Target has changed since that observation'
+    # A walk that left nodes out cannot say what else read like the target, so it is no base to act on.
+    # A compact query walks the whole page whatever its row limit, so it stays a base.
+    act(since=call('scene_query',compact=True,maxNodes=1)['sceneId'])
+    for partial in (dict(interactiveOnly=True),dict(role='button'),dict(selector='#b'),dict(text='Archive'),dict(maxNodes=1)):
+        part = call('scene_query',**partial)
+        assert keys['#b'] in json.dumps(part) or 'maxNodes' in partial, partial
+        assert 'without filters' in act('invalid_arguments',since=part['sceneId']), partial
     for native in (False,True):
         change("document.body.prepend('Above',document.createElement('hr'))")
         act(native=native)

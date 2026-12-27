@@ -122,6 +122,28 @@ static void RememberScene(Object frame) {
     }
 }
 
+// The widest part of the page that holds the node and no more nodes that read like it than its
+// parent does. In a list that is the row, which tells the button of one row from the next.
+// A node that reads like no other has none. Scene's surroundings() is the same rule.
+static Object Surroundings(NSArray *nodes, Object target) {
+    Object (^parent)(Object) = ^Object(Object node) {
+        NSInteger at = [node[@"parent"] integerValue];
+        return at >= 0 && at < [node[@"id"] integerValue] && at < (NSInteger)nodes.count ? nodes[at] : nil;
+    };
+    NSMutableDictionary *alike = [NSMutableDictionary dictionary];
+    for (Object node in nodes) {
+        if (![node[@"tag"] isEqual:target[@"tag"]] || ![node[@"role"] isEqual:target[@"role"]] ||
+            ![node[@"name"] isEqual:target[@"name"]]) continue;
+        for (Object at = parent(node); at; at = parent(at)) alike[at[@"id"]] = @([alike[at[@"id"]] integerValue] + 1);
+    }
+    Object near = parent(target), holder = nil;
+    for (Object at = near; at; at = parent(at)) {
+        if (![alike[at[@"id"]] isEqual:alike[near[@"id"]]]) return holder;
+        holder = at;
+    }
+    return nil;
+}
+
 // What the observation in sceneId recorded about the target, or why it cannot be used.
 // The page script compares it with the element in the turn that acts.
 Object WKObservedTarget(DMRTab *tab, Object args) {
@@ -130,9 +152,16 @@ Object WKObservedTarget(DMRTab *tab, Object args) {
     Object frame = wkScenes[args[@"sceneId"]];
     if (![frame[@"tabId"] isEqual:tab.key])
         return Problem(@"stale_target", @"Observation has expired or belongs to another document");
+    // A walk that left nodes out cannot say what else read like the target.
+    if (!frame[@"complete"])
+        return Problem(@"invalid_arguments", @"On WebKit sceneId requires an observation taken without filters and not cut short");
     NSString *key = [args[@"locator"] substringFromIndex:11];
     for (Object node in frame[@"nodes"])
-        if ([node[@"nodeKey"] isEqual:key]) return @{@"documentId":frame[@"documentId"], @"node":node};
+        if ([node[@"nodeKey"] isEqual:key]) {
+            Object holder = Surroundings(frame[@"nodes"], node);
+            return @{@"documentId":frame[@"documentId"], @"node":node,
+                @"holder":holder ? @{@"nodeKey":holder[@"nodeKey"], @"name":holder[@"name"]} : NSNull.null};
+        }
     return Problem(@"stale_target", @"Target was not in that observation");
 }
 

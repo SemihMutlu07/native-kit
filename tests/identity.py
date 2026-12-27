@@ -6,6 +6,7 @@ state     aria-expanded reaches the patch. contentChanged is Scene's alone: WebK
           render hash to compare.
 label     The compact row keeps the name a page gave its nav.
 reused    One node is given another item. Its sceneId reference answers stale_target.
+recycled  A row is given another item and its button reads the same. The reference is still stale.
 moved     A scene-node= reference stays with its node when the order changes.
 document  A reload brings a new documentId and new keys. No old reference or patch crosses it.
 """
@@ -76,6 +77,26 @@ def reused(call, page):
     if acted.get('code')!='stale_target': return f'expected stale_target, got {acted}'
 
 
+def recycled(call, page):
+    build = """document.body.innerHTML=[1,2,3].map(n=>'<div class="row"><span>Item '+n+'</span><div><button>Delete</button></div></div>').join('');
+               for (const b of document.querySelectorAll('button')) b.onclick=()=>{window.hit=b.closest('.row').firstChild.textContent}"""
+    page(build)
+    before = call('scene_query',compact=True)
+    key = [row['nodeKey'] for row in before['nodes'] if row['name']=='Delete'][1]
+    # Another row changing is no reason to refuse this one.
+    page("document.querySelectorAll('span')[2].textContent='Item 8'")
+    acted, hit = click(call,key,sceneId=before['sceneId'])
+    if hit!='Item 2': return f"unchanged row refused: {acted.get('error')}"
+    # The list gives the row to another item. The button reads as it did.
+    page("document.querySelectorAll('span')[1].textContent='Item 9'")
+    acted, hit = click(call,key,sceneId=before['sceneId'])
+    if hit: return f'the reference to Delete for Item 2 dispatched to {hit}'
+    if acted.get('code')!='stale_target': return f'expected stale_target, got {acted}'
+    # A new observation of the row is good again.
+    acted, hit = click(call,key,sceneId=call('scene_query',compact=True)['sceneId'])
+    if hit!='Item 9': return f"fresh reference refused: {acted.get('error')}"
+
+
 def moved(call, page):
     page("""document.body.innerHTML='<button>One</button><button>Two</button><button>Three</button>';
             for (const b of document.body.children) b.onclick=()=>{window.hit=b.textContent}""")
@@ -117,7 +138,7 @@ def run(backend):
         options = dict(backend=backend,url='about:blank',width=600,height=400)
         if backend=='scene': options['clock']='manual'
         assert 'error' not in call('preview_open',**options)
-        results = {case.__name__: case(call,page) for case in (replaced,state,label,reused,moved,document)}
+        results = {case.__name__: case(call,page) for case in (replaced,state,label,reused,recycled,moved,document)}
         process.stdin.close()
         assert process.wait(timeout=8)==0
     return results

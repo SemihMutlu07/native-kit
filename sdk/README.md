@@ -146,11 +146,11 @@ Selectors, text and positions are locators: they describe where to look, and the
 
 Limits to know:
 
-- `sceneId` compares what a row says. A list that reuses an element for another item is caught when the row reads differently. Two items that read the same, such as two `Delete` buttons, are not told apart.
+- `sceneId` compares what was read. When other elements read like the target, such as a `Delete` button in every row, it also compares the widest part of the page that belongs to this target alone, which in a list is its row. A list that gives the row to another item makes the reference stale. A target that reads like nothing else is compared by its own row only, so a single `Delete` button under a heading that changes is not caught.
 - Scene keeps state as attributes. A script that sets `checked`, `value`, `selectedIndex`, `role` or an ARIA property such as `ariaExpanded` is seen on both engines. `indeterminate` is seen only in WebKit, where it reads as `"mixed"`. Scene's click does not yet toggle a checkbox or a radio button.
 - A field is named by its label, placeholder or title, never by what it holds, and a text area's text is no part of a parent's name. An input button says its `value`. Scene used to name an unlabelled field by its value. The snapshot's `dom` is the page's markup: Scene keeps typed text as the `value` attribute, so it shows there, except in a password field.
 - In Scene an element taken out of the page and put back gets a new key. In WebKit it keeps its key. `preview_back` in WebKit can bring back the earlier document with its `documentId` and keys.
-- In WebKit `sceneId` needs a `scene-node=` locator. Scene also takes it with `aria-ref=`. Observations do not cover frames or shadow roots, so use snapshot references there.
+- In WebKit `sceneId` needs a `scene-node=` locator and an observation taken without filters and not cut short by the walk. Any other answers `invalid_arguments`. Scene also takes it with `aria-ref=`. Observations do not cover frames or shadow roots, so use snapshot references there.
 - With `native:true`, an offscreen tab, `press_key` or `upload_file`, WebKit checks the target in the turn that computes the point. The page can still run before the native event arrives.
 - A stale `aria-ref=` or `scene-node=` reference used to answer `operation_failed` in Scene and `javascript` in WebKit. Both now answer `stale_target`.
 - Linux has no scene tools. It rejects `sceneId`, and a `scene-node=` locator is always stale there.
