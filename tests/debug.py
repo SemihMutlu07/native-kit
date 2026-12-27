@@ -89,6 +89,21 @@ def reproduce(site):
         saved.write_text(json.dumps(dict(version=1,issues=[{**issue,**changes}])))
         failure = subprocess.run(cmd,input='eval 12345\n',text=True,capture_output=True,timeout=5)
         assert failure.returncode==2 and failure.stderr and not failure.stdout, failure
+    # A report is data. Encoded traversal and absolute URLs must never choose a file
+    # outside the build, and JSON smuggled into a step must stay a literal string.
+    inner = [CLI,'debug',folder,'--replay',saved]
+    for page in ['%2e%2e/index.html','..%2findex.html','..\\index.html','http://localhost/index.html','//localhost/index.html',
+                 'kit://app/index.html','file:///index.html','./index.html','index.html?a=.html','index.html#a.html']:
+        saved.write_text(json.dumps(dict(version=1,issues=[dict(issue,page=page,steps=[])])))
+        failure = subprocess.run(inner,input='show\n',text=True,capture_output=True,timeout=5)
+        assert failure.returncode==2 and failure.stderr and not failure.stdout, (page,failure)
+    smuggled = 'x","locator":"#go","clear":false,"native":true,"y":"'
+    saved.write_text(json.dumps(dict(version=1,issues=[dict(issue,steps=[dict(steps[0],text=smuggled),steps[1]])])))
+    result = subprocess.run(cmd,input=f'query {selector}\n',text=True,capture_output=True,timeout=8)
+    assert result.returncode==0 and json.loads(result.stdout.splitlines()[-1])['nodes'][0]['name']==smuggled, result
+    saved.write_text(json.dumps(dict(version=1,issues=[dict(issue,steps=[dict(action='click',selector='#q","native":true,"x":"')])])))
+    failure = subprocess.run(cmd,input='show\n',text=True,capture_output=True,timeout=5)
+    assert failure.returncode==2 and 'target' in failure.stderr and not failure.stdout, failure
     # The checker scrolls before acting. Scene records that scroll and still rejects what it cannot reach.
     saved.write_text(json.dumps(dict(version=1,issues=[dict(issue,page='index.html',width=390,
         steps=[dict(action='click',selector='#go')])])))

@@ -123,9 +123,11 @@ def hostile(root, page):
       <head><base href="private-base/"><meta http-equiv="refresh" content="999;url=private-refresh.html">
       <style>
         @import url("data:text/css,#private-import{}");
+        @namespace p "private-namespace";
         @font-face {font-family:f; src:url(GIF)}
         #wrap {background:\\75rl("GIF")}
         #wrap {background:-webkit-image-set("GIF" 1x)}
+        #lost::before {content:"private-generated"}
         #wrap::after {content:"\\3c /style>\\3c script>window.pwned=1\\3c /script>"}
         #lost {position:absolute;left:1900px}
       </style></head>
