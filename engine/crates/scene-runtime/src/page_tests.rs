@@ -1208,3 +1208,44 @@ fn typing_fills_a_field() {
     assert_eq!(e.call("preview_act", &typed)["value"], true);
     assert_eq!(node(&mut e, "#t")["state"], json!({"filled":true}));
 }
+
+#[test]
+fn a_document_id_lasts_as_long_as_the_document() {
+    let (mut site, _) = Site::open("document", &[("index.html", "<button id=b>Go</button>")]);
+    let e = &mut site.1;
+    let id = |e: &mut EngineState, args: Value| {
+        let id = e.call("scene_query", &args)["documentId"].clone();
+        assert!(id.as_str().is_some_and(|id| !id.is_empty()), "{args}");
+        id
+    };
+    let first = id(e, json!({}));
+    let old = e.call("scene_query", &json!({"compact":true}))["sceneId"].clone();
+    turns(e, &["document.body.prepend('text')"]);
+    assert_eq!(id(e, json!({"compact":true})), first);
+    assert_eq!(id(e, json!({"sinceSceneId":old})), first);
+    assert!(e.call("scene_seek", &json!({"step":0}))["error"].is_null());
+    assert_eq!(id(e, json!({})), first);
+    e.call("scene_seek", &json!({"step":1}));
+
+    assert!(e.call("tab_fork", &json!({"newTabId":"copy"}))["error"].is_null());
+    let mut seen = vec![first, id(e, json!({"tabId":"copy"}))];
+    let stale = json!({"tabId":"copy","sinceSceneId":old});
+    assert_eq!(e.call("scene_query", &stale)["code"], "unknown_scene");
+    for (load, args) in [
+        ("preview_reload", json!({})),
+        (
+            "preview_navigate",
+            json!({"url":"kit://app/index.html?again"}),
+        ),
+        ("preview_back", json!({})),
+    ] {
+        let old = e.call("scene_query", &json!({}))["sceneId"].clone();
+        assert!(e.call(load, &args)["error"].is_null(), "{load}");
+        let patch = e.call("scene_query", &json!({"sinceSceneId":old}));
+        assert_eq!(patch["code"], "unknown_scene", "{load}");
+        seen.push(id(e, json!({})));
+    }
+    for (i, id) in seen.iter().enumerate() {
+        assert!(!seen[..i].contains(id), "{seen:?}");
+    }
+}

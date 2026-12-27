@@ -62,6 +62,7 @@ impl Point {
 
 #[derive(Default)]
 pub(super) struct Timeline {
+    /// One per loaded document and tab. A seek keeps it. A load or a fork makes a new one.
     pub(super) id: String,
     points: Vec<Arc<Point>>,
     pub(super) cursor: usize,

@@ -1551,7 +1551,11 @@ impl EngineState {
                     "Compact observations require an unfiltered query",
                 );
             }
-            return self.observation(&frame, args, max_nodes);
+            let mut out = self.observation(&frame, args, max_nodes);
+            if out.get("error").is_none() {
+                out["documentId"] = json!(tab.timeline.id);
+            }
+            return out;
         }
         let rect_f = args.get("rect").and_then(|r| {
             Some(Rect {
@@ -1584,7 +1588,9 @@ impl EngineState {
             })
             .take(max_nodes)
             .collect();
-        frame.to_wire_json(&matched)
+        let mut out = frame.to_wire_json(&matched);
+        out["documentId"] = json!(tab.timeline.id);
+        out
     }
 
     fn scene_diff(&mut self, args: &Value) -> Value {
