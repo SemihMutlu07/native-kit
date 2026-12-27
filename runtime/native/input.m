@@ -81,6 +81,9 @@ void Input(DMRTab *tab, Object args, NSString *script, Reply done) {
     }
     options[@"native"] = @(native);
     PageScript(tab,script,options,YES,^(Object result) {
+        Object value = result[@"value"];
+        // The script returns an expected refusal, with its code, as the value.
+        if ([value isKindOfClass:NSDictionary.class] && value[@"error"]) return done(value);
         if (!native || result[@"error"]) return done(result);
         if (NSProcessInfo.processInfo.systemUptime >= expiry) return done(Problem(@"timeout",@"Input timed out"));
         if (key) return done(Key(tab,args));
@@ -97,12 +100,12 @@ void Input(DMRTab *tab, Object args, NSString *script, Reply done) {
                 tab.upload = nil;
                 done(status);
             });
-            Object status = Pointer(tab,args,result[@"value"]);
+            Object status = Pointer(tab,args,value);
             if (status[@"error"]) tab.uploadReply(status);
             return;
         }
-        Object status = Pointer(tab,args,result[@"value"]);
-        if (status[@"error"] || ![result[@"value"][@"waitForMouseUp"] boolValue]) return done(status);
+        Object status = Pointer(tab,args,value);
+        if (status[@"error"] || ![value[@"waitForMouseUp"] boolValue]) return done(status);
         // WebKit can queue mouseUp behind a round trip to the renderer. A
         // navigation can also replace the isolated world during the click.
         PageScript(tab,@"return await globalThis.dormerMouseUp",@{},YES,^(Object acknowledgement) {

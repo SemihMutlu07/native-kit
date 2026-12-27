@@ -39,6 +39,16 @@ fn with_boxes(body: str) -> str {
     "${boxes}${body}"
 }
 
+/// An expected refusal comes back as a value, so that its code reaches the caller.
+fn with_refusals(body: str) -> str {
+    "const refuse = (code,message) => { throw Object.assign(Error(message),{code}); };
+    try {${body}}
+    catch (e) {
+      if (e?.code==='stale_target' || e?.code==='operation_failed') return {error:e.message,code:e.code};
+      throw e;
+    }"
+}
+
 /// The automation scripts run in a private content world. Only the console hook,
 /// explicit evaluation and local app event delivery run with page globals.
 pub fn script(name: str) -> str {
@@ -126,23 +136,30 @@ pub fn script(name: str) -> str {
             return {visibleText:(page.body?.innerText||'').slice(0,20000),
               dom:page.documentElement.outerHTML.slice(0,64000),interactiveElements,accessibilityTree};
         "#),
-        "preview_act" => with_boxes(r#"
+        "preview_act" => with_refusals(with_boxes(r#"
             const {locator,x,y,action,text,clear,deltaX=0,deltaY=0} = options;
             // Nothing here compares the target with that observation yet, so do not act as if it did.
             if (options.sceneId) throw Error('sceneId requires backend=scene');
-            const ref = locator?.startsWith('aria-ref=') ? globalThis[Symbol.for('dormer.refs')]?.get(locator.slice(9)) : null;
-            const resolve = () => locator?.startsWith('aria-ref=') ? ref :
+            // A reference names one element that an earlier call returned. Linux has no scene keys, so there
+            // each scene-node= is stale.
+            const [,kind,held] = /^(aria-ref|scene-node)=(.*)$/s.exec(locator??'') || [];
+            const scene = globalThis[Symbol.for('dormer.scene')];
+            const referred = kind==='aria-ref' ? globalThis[Symbol.for('dormer.refs')]?.get(held) : scene?.elements.get(held)?.deref();
+            const resolve = () => kind ? referred :
               locator ? safe(document).querySelector(locator) : x!=null ? safe(document).elementFromPoint(x,y) :
               action==='scroll' ? window : safe(document).activeElement;
             // WebKit can queue this script behind page work. Only spend the time left at dispatch.
             const end = performance.now() + (options.deadlineMs - Date.now());
             let el = resolve();
-            while (!el && !locator?.startsWith('aria-ref=') && performance.now()<end-150) {
+            while (!el && !kind && performance.now()<end-150) {
               await new Promise(done=>setTimeout(done,30)); el = resolve();
             }
             function checkTarget() {
               if (performance.now()>=end) throw Error('Input timed out');
-              if (!el || (el!==window && (!safe(el).isConnected || safe(el).matches(':disabled')))) throw Error('Missing, stale or disabled target');
+              if (el===window) return;
+              const missing = !el || !safe(el).isConnected;
+              if (missing && kind) refuse('stale_target','Missing or stale target');
+              if (missing || safe(el).matches(':disabled')) refuse('operation_failed','Missing, stale or disabled target');
             }
             // WebKitGTK moves DOM focus without firing the focus event, so onfocus handlers never run.
             // Focus as usual, and fire focus ourselves only when the engine did not.
@@ -251,7 +268,7 @@ pub fn script(name: str) -> str {
               node.dispatchEvent(new Event('change',{bubbles:true}));
             }
             return true;
-        "#),
+        "#)),
         "preview_send" => r#"return dispatchEvent(new CustomEvent('native-message',{detail:options.message}));"#,
         "preview_trace" => r#"
             const events = performance.getEntriesByType('resource').slice(-200).map(e=>({

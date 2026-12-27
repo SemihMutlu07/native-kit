@@ -217,6 +217,61 @@ def documents(call, root):
     call('preview_close')
 
 
+def references(call, root):
+    """scene-node= and aria-ref= reach one element. When it is gone the code says so, on every action."""
+    (Path(root)/'index.html').write_text('<button>Go</button>')
+    call('preview_open',url='kit://app/index.html',root=str(root),backend='wk')
+    def act(locator, code=None, **args):
+        run(call,"window.hit=null;document.body.onclick=e=>{window.hit=e.target.textContent}")
+        r = call('preview_act',fail=code is not None,**dict(dict(action='click',locator=locator),**args))
+        hit = run(call,'return window.hit')
+        assert r.get('code')==code and (hit is None or code is None), (locator,r,hit)
+        return r['error'] if code else hit
+    def key(selector='#b'): return 'scene-node='+node(call,selector)['nodeKey']
+    def ref(): return call('preview_snapshot')['interactiveElements'][0]['locator']
+    gone = 'Missing or stale target'
+    for native in (False,True):
+        for refer in (key,ref):
+            body(call,'<button id=b>One</button><button>Two</button><button>Three</button>')
+            old = refer()
+            assert act(old,native=native)=='One'
+            for change in ["document.body.append(b)","b.id='c'","document.body.prepend(document.createElement('hr'))"]:
+                run(call,"const b=document.querySelector('#b,#c');"+change)
+                assert act(old,native=native)=='One', change
+            run(call,"const n=document.createElement('button');n.id='b';n.textContent='New';document.querySelector('#c').replaceWith(n)")
+            for action in ('click','double_click','right_click','hover','type','scroll','press_key','select_option','upload_file'):
+                args = dict(text='x',key='Enter',value='x',path='x')
+                assert act(old,'stale_target',action=action,native=native,**args)==gone, action
+            old = refer()
+            call('preview_reload')
+            assert act(old,'stale_target')==gone
+    # A key outlives a collection, and the store does not keep an element alive to do it.
+    body(call,'<button id=b>One</button>')
+    old = key()
+    run(call,"window.w=new WeakRef(document.body.appendChild(document.createElement('b')));w.deref().textContent='x'")
+    call('scene_query')
+    run(call,"document.body.lastChild.remove()")
+    for _ in range(40):
+        run(call,"for(let i=0;i<200;i++) new Array(100000).fill({})")
+        if run(call,'return !window.w.deref()'): break
+    else: raise AssertionError('A detached element was kept alive')
+    assert act(old)=='One'
+    # Never observed, malformed, or another tab's.
+    call('preview_open',tabId='other',url='about:blank',backend='wk')
+    call('preview_evaluate',tabId='other',expression="document.body.innerHTML='<button>Go</button>'")
+    other = call('scene_query',tabId='other',selector='button')['nodes'][0]['nodeKey']
+    for held in (other,'','0','wk:0','constructor','size',old[11:]+'0',old[11:]+' '):
+        assert act('scene-node='+held,'stale_target')==gone, held
+    for held in ('','0','constructor','e1-0'):
+        assert act('aria-ref='+held,'stale_target')==gone, held
+    call('preview_close',tabId='other')
+    # A selector is resolved afresh, so it is never stale. Nor is a disabled target.
+    act('#none','operation_failed',timeoutMs=300)
+    body(call,'<button id=b disabled>One</button>')
+    for locator in (key(),ref(),'#b'): act(locator,'operation_failed')
+    call('preview_close')
+
+
 def hostile(call):
     """The scripts run in a private content world. A page must not reach what they hold, and a child
     named like a DOM member must not mislead them: forms, documents and windows expose those names there too."""
@@ -269,6 +324,10 @@ def hostile(call):
         call('preview_act',action='click',locator='#f',native=native)
         call('preview_act',action='click',locator=ref,native=native)
     assert run(call,'return window.hit')==4
+    run(call,'window.gone=document.forms.f;gone.remove()')
+    for locator in (ref,'scene-node='+form['nodeKey']):
+        assert call('preview_act',action='click',locator=locator,fail=True)['code']=='stale_target'
+    assert run(call,'return window.hit')==4
     call('preview_reload')
     # A tag or a role is a plain word, even when an object has a member of that name.
     body(call,'<constructor>One</constructor><p role=constructor>Two</p>')
@@ -294,5 +353,6 @@ if __name__=='__main__':
         states(call)
         with tempfile.TemporaryDirectory() as root:
             documents(call,Path(root).resolve())
+            references(call,Path(root).resolve())
         hostile(call)
     print('WebKit keeps its state out of reach of the page')
