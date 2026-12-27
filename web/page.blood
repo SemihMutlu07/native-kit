@@ -325,6 +325,21 @@ pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
         let target = a.str_or("locator", "")?
         if !target.starts_with("scene-node=") && !target.starts_with("aria-ref=") { return "sceneId requires a scene-node= or aria-ref= locator" }
     }
+    // What the page should show once the action has landed: one preview_wait_for condition.
+    if a.get_field("expect")? is .Some(expect) {
+        let fields = expect
+        let seen: Vec<str> = []
+        while fields.next_field()? is .Some(f) {
+            let key = f.key_str()?
+            if seen.contains(key) || (key != "condition" && key != "value" && key != "timeoutMs") { return "Unexpected or duplicate field in expect: $key" }
+            seen.push(key.clone())
+        }
+        let condition = expect.str_or("condition", "")?
+        if condition != "selector" && condition != "text" && condition != "url" && condition != "network_idle" { return "expect takes a preview_wait_for condition" }
+        if condition != "network_idle" && expect.str_or("value", "")?.is_empty() { return "expect requires a value" }
+        let wait = expect.u64_or("timeoutMs", 15000)?
+        if wait < 100 || wait > 60000 { return "Use expect.timeoutMs in 100..60000" }
+    }
     let action = a.str_or("action", "none")?
     match action {
         "none" => if a.get_field("action")?.is_some() { "Invalid action" } else { "" },
