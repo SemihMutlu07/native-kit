@@ -13,24 +13,41 @@ fn settle_replay() -> str needs { kit.Native } fails { std.json.Bad } {
     }
 }
 
+// CSS "nearest" alignment: move the least that brings a box into view, and
+// leave one that already spans the viewport.
 fn nearest(start: f64, size: f64, extent: f64) -> f64 {
-    if start < 0.0 || size > extent { return start }
-    if start + size > extent { return start + size - extent }
-    0.0
+    let end = start + size
+    if (start >= 0.0) == (end <= extent) { return 0.0 }
+    // One edge is outside. A box that fits aligns that edge, a larger one the other.
+    if (start < 0.0) == (size <= extent) { return start }
+    end - extent
+}
+
+struct Scrolled {
+    reply: str,
+    x: f64,
+    y: f64,
 }
 
 // The checker scrolls a control into view before using it. Record the same
 // scroll as its own step, then let Scene judge clipping and cover as usual.
-fn reveal(locator: str) -> str needs { kit.Native } fails { std.json.Bad } {
+// Replay starts at the origin and nothing else scrolls, so x and y are exact.
+fn reveal(locator: str, x: f64, y: f64) -> Scrolled needs { kit.Native } fails { std.json.Bad } {
+    let still = Scrolled { reply: "{}", x: x, y: y }
     let found = std.json.Cursor.new(kit.call("scene_query", "{\"selector\":$locator}"))
-    let .Some(nodes) = found.get_field("nodes")? else { return "{}" }
-    let .Some(node) = nodes.next_elem()? else { return "{}" }
+    let .Some(nodes) = found.get_field("nodes")? else { return still }
+    let .Some(node) = nodes.next_elem()? else { return still }
     let area = node.field("box")?
     let view = found.field("viewport")?
-    let dx = nearest(area.field("x")?.as_f64()?, area.field("w")?.as_f64()?, view.field("width")?.as_f64()?)
-    let dy = nearest(area.field("y")?.as_f64()?, area.field("h")?.as_f64()?, view.field("height")?.as_f64()?)
-    if dx == 0.0 && dy == 0.0 { return "{}" }
-    kit.call("preview_act", "{\"action\":\"scroll\",\"deltaX\":$dx,\"deltaY\":$dy}")
+    // A page cannot scroll before its origin.
+    let left = x + nearest(area.field("x")?.as_f64()?, area.field("w")?.as_f64()?, view.field("width")?.as_f64()?)
+    let top = y + nearest(area.field("y")?.as_f64()?, area.field("h")?.as_f64()?, view.field("height")?.as_f64()?)
+    if left < 0.0 { left = 0.0 }
+    if top < 0.0 { top = 0.0 }
+    if left == x && top == y { return still }
+    let dx = left - x
+    let dy = top - y
+    Scrolled { reply: kit.call("preview_act", "{\"action\":\"scroll\",\"deltaX\":$dx,\"deltaY\":$dy}"), x: left, y: top }
 }
 
 // Treat reports as data. Validate the complete path before opening any page.
@@ -79,10 +96,14 @@ fn debug_replay(path: str, network: str, source: str, index: u64) -> str needs {
     if std.json.Cursor.new(state).get_field("error")?.is_some() { return state }
     state = settle_replay()?
     let i: u64 = 0
+    let x: f64 = 0.0
+    let y: f64 = 0.0
     for action in actions {
         if std.json.Cursor.new(state).get_field("error")?.is_some() { return state }
-        let moved = reveal(targets[i])?
-        if std.json.Cursor.new(moved).get_field("error")?.is_some() { return moved }
+        let moved = reveal(targets[i], x, y)?
+        if std.json.Cursor.new(moved.reply).get_field("error")?.is_some() { return moved.reply }
+        x = moved.x
+        y = moved.y
         i += 1
         let response = kit.call("preview_act", action)
         let failed = std.json.Cursor.new(response)

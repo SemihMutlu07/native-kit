@@ -117,6 +117,12 @@ def reproduce(site):
     assert result.returncode==0 and [l.split()[-1] for l in lines[1:6]]==['load','clock','scroll','#go','clock'], result
     first, second = [json.loads(line) for line in lines if line.startswith('{')]
     assert all(first[k]==second[k] for k in ('contentHash','nodes','clockMs')) and first['nodes'][0]['name']=='Done' and first['nodes'][0]['box']['y']==826, first
+    # Like the browser's nearest alignment, a control that already spans the viewport or
+    # starts before the page origin needs no scroll, so none is recorded.
+    for style in ['top:-100px;height:2000px','top:-10px;height:40px','left:-10px;width:60px']:
+        result = below(f'<button id="go" style="position:absolute;{style}" onclick="this.textContent=`Done`">Go</button>')
+        lines = result.stdout.splitlines()
+        assert result.returncode==0 and [l.split()[-1] for l in lines[1:5]]==['load','clock','#go','clock'], (style,result)
     for markup, reason in [
             (spacer+button+'<div style="position:fixed;inset:0;background:#fff"></div>','occluded'),
             ('<button id="go" style="position:fixed;top:2000px">Go</button>','could not scroll'),
