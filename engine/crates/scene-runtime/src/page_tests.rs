@@ -1240,10 +1240,30 @@ fn a_document_id_lasts_as_long_as_the_document() {
         ("preview_back", json!({})),
     ] {
         let old = e.call("scene_query", &json!({}))["sceneId"].clone();
+        let key = node(e, "#b")["nodeKey"].as_str().unwrap().to_owned();
         assert!(e.call(load, &args)["error"].is_null(), "{load}");
         let patch = e.call("scene_query", &json!({"sinceSceneId":old}));
         assert_eq!(patch["code"], "unknown_scene", "{load}");
         seen.push(id(e, json!({})));
+        // The same page loaded again has the same button. The old reference must not reach it.
+        let click = json!({"action":"click","locator":format!("scene-node={key}")});
+        assert_eq!(
+            e.call("preview_act", &click)["code"],
+            "stale_target",
+            "{load}"
+        );
+        assert_ne!(node(e, "#b")["nodeKey"], key, "{load}");
+        // The locator a page author would write still finds it, and history rebuilds its key.
+        let key = node(e, "#b")["nodeKey"].clone();
+        assert_eq!(
+            e.call("preview_act", &json!({"action":"click","locator":"#b"}))["value"],
+            true
+        );
+        assert!(
+            e.call("scene_seek", &json!({"step":0}))["error"].is_null(),
+            "{load}"
+        );
+        assert_eq!(node(e, "#b")["nodeKey"], key, "{load}");
     }
     for (i, id) in seen.iter().enumerate() {
         assert!(!seen[..i].contains(id), "{seen:?}");

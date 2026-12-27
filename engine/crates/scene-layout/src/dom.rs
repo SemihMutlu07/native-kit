@@ -575,6 +575,19 @@ impl DomArena {
         self.keys = OnceLock::from(keys);
     }
 
+    /// Carry on from the document this one replaces in its tab. Without that the same page
+    /// loaded again would issue the same keys, and a reference to the old document would
+    /// reach an unrelated node in the new one.
+    pub fn follow(&mut self, earlier: &DomArena) {
+        for node in &mut self.nodes {
+            node.serial += earlier.serial;
+            node.key.clear();
+        }
+        self.serial += earlier.serial;
+        self.issued = earlier.issued.clone();
+        self.issue_keys();
+    }
+
     fn claim(&mut self, key: &str) -> bool {
         let mut hasher = DefaultHasher::new();
         key.hash(&mut hasher);

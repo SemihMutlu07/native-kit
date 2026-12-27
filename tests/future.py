@@ -100,9 +100,12 @@ def document(call, page):
     assert 'error' not in call('preview_reload')
     page(build)
     after = call('scene_query',compact=True)
-    # A readable key can recur in the new document, so the observation has to tell them apart.
-    acted, hit = click(call,key_of(before,'Go'),sceneId=before['sceneId'])
-    if hit or 'error' not in acted: return 'a reference outlived its document'
+    # The new document has the same button. A reference to the old one must not reach it,
+    # with or without the observation it came from.
+    for extra in [dict(sceneId=before['sceneId']), {}]:
+        acted, hit = click(call,key_of(before,'Go'),**extra)
+        if hit or 'error' not in acted: return 'a reference outlived its document'
+    if key_of(after,'Go')==key_of(before,'Go'): return 'the new document reissued a key'
     if call('scene_query',sinceSceneId=before['sceneId']).get('code')!='unknown_scene':
         return 'a patch crossed two documents'
     ids = [frame.get('documentId') for frame in (before,again,after)]

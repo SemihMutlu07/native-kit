@@ -1121,6 +1121,10 @@ impl EngineState {
             Ok(dom) => dom,
             Err(e) => return err("navigation_failed", e),
         };
+        // A tab that loads again continues its keys, so an old reference stays stale.
+        if let Some(old) = self.tabs.get(id) {
+            dom.follow(&old.dom);
+        }
         if let Some(api) = detect_unsupported_api(&dom) {
             if auto {
                 return json!({"fallback":true, "reason":"missing_api", "detail":api, "origin":"kit://app"});
