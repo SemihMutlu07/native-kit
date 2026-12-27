@@ -1881,6 +1881,37 @@ fn a_page_can_redirect_focus_and_hears_where_it_goes() {
 }
 
 #[test]
+fn a_radio_checked_by_script_takes_the_choice_from_its_group() {
+    let mut e = page_with(
+        "<input id=r1 type=radio name=g checked><input id=r2 type=RADIO name=g><input id=o type=radio name=other checked>\
+         <input id=c type=checkbox name=g checked><form><input id=r3 type=radio name=g checked></form>",
+    );
+    let read = "return ['r1','r2','o','c','r3'].map(id => document.getElementById(id).checked)";
+    turns(&mut e, &["document.getElementById('r2').checked = true"]);
+    assert_eq!(
+        turns(&mut e, &[read]),
+        json!([false, true, true, true, true])
+    );
+    assert_eq!(node(&mut e, "#r1")["state"], json!({"checked":false}));
+    assert_eq!(node(&mut e, "#r2")["state"], json!({"checked":true}));
+    // Unchecking one gives the choice to no other.
+    turns(&mut e, &["document.getElementById('r2').checked = false"]);
+    assert_eq!(
+        turns(&mut e, &[read]),
+        json!([false, false, true, true, true])
+    );
+    // A page object named like a DOM member decides nothing.
+    turns(
+        &mut e,
+        &["const r = document.getElementById('r1'); r.closest = () => null; r.checked = true"],
+    );
+    assert_eq!(
+        turns(&mut e, &[read]),
+        json!([true, false, true, true, true])
+    );
+}
+
+#[test]
 fn a_target_that_focus_gave_to_another_item_is_not_clicked() {
     let page = "<input id=a><button id=b>Archive A</button>";
     let relabel = "document.getElementById('b').addEventListener('focus', e => { e.target.textContent = 'Archive B' })";

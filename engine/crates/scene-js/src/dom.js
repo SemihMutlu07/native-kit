@@ -1011,7 +1011,18 @@
   mirror('id title lang dir', ...text);
   mirror('hidden', ...flag);
   mirror('disabled', ...flag, controls + ' link');
-  mirror('checked required readOnly multiple', ...flag, 'input select textarea');
+  // A radio checked by script takes the choice from the rest of its group, as in a browser.
+  const radio = el => el.localName === 'input' && String(el.attrs.type).toLowerCase() === 'radio';
+  const owner = el => { while (el.parentNode && el.localName !== 'form') el = el.parentNode; return el; };
+  mirror('checked', flag[0], (el, name, on) => {
+    el.toggleAttribute(name, !!on);
+    if (!on || !radio(el) || !el.attrs.name) return;
+    const group = owner(el.parentNode || el);
+    for (const other of descendants(group.children)) {
+      if (other !== el && radio(other) && other.attrs.name === el.attrs.name && owner(other.parentNode) === group) other.removeAttribute(name);
+    }
+  }, 'input');
+  mirror('required readOnly multiple', ...flag, 'input select textarea');
   mirror('selected', ...flag, 'option');
   mirror('open', ...flag, 'details dialog');
   mirror('type name placeholder', ...text, controls + ' form a link script style meta iframe img ol');
