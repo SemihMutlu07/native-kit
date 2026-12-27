@@ -650,10 +650,7 @@ impl JsEngine for QuickJsEngine {
         detail: &Value,
         clock_ms: f64,
     ) -> Result<JsEvalOutput, String> {
-        let code = format!(
-            "__dormerDispatch(...{}); true",
-            json!([key, event_type, detail])
-        );
+        let code = format!("__dormerDispatch(...{})", json!([key, event_type, detail]));
         self.execute(&code, clock_ms, false, None)
     }
 }

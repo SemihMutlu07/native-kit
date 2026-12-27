@@ -480,12 +480,24 @@
     active = next;
     tell(next, last, 'focus', 'focusin');
   }
+  // The engine names the controls that a click checks and unchecks. This goes past any property the
+  // page put on them, and no observer hears of it, as in a browser. It is one change to commit,
+  // however large a radio group is.
+  function check(on, off) {
+    const checked = new Set(on), cleared = new Set(off);
+    for (const el of globalThis.__dormerNodes) {
+      if (checked.has(el.domId)) el.attrs.checked = '';
+      else if (cleared.has(el.domId)) delete el.attrs.checked;
+    }
+    touch(false);
+    globalThis.__dormerOps.push({op:'check', on, off});
+  }
   function fire(target, type, detail) {
     const event = new CustomEvent(type, {detail, bubbles: true, cancelable: true});
     event.isTrusted = !!detail?.isTrusted;
     event.data = detail?.data;
     event.button = 0;
-    return target.dispatchEvent(event);
+    return dispatchEvent.call(target, event);
   }
 
   globalThis.queueMicrotask = callback => { Promise.resolve().then(callback); };
@@ -1251,9 +1263,16 @@
     const target = globalThis.__dormerNodes.find(n => n.key === key);
     if (type === 'focus') return moveFocus(target || null);
     if (!target) throw Error('Stale event target');
+    const {choice, ...shown} = detail;
     if (type === 'input') target.value = detail.value;
-    fire(target, type, detail);
-    if (type === 'input') fire(target, 'change', {isTrusted:detail.isTrusted});
+    // The page hears the click with the new state in place, and can still call it off.
+    if (choice) check(choice.on, choice.off);
+    const kept = fire(target, type, shown);
+    if (choice && !kept) check(choice.off, choice.on);
+    const chosen = choice && kept && onPage(target);
+    if (chosen) fire(target, 'input', {isTrusted:detail.isTrusted});
+    if (chosen || type === 'input') fire(target, 'change', {isTrusted:detail.isTrusted});
+    return kept;
   };
 
   globalThis.__dormerTick = (nowMs, frame = true) => {

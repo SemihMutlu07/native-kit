@@ -8,7 +8,8 @@ fn page_with(html: &str) -> EngineState {
         &json!({"url":"about:blank","clock":"manual"}),
     );
     let setup = format!("document.body.innerHTML = {}", json!(html));
-    assert!(e.call("preview_evaluate", &json!({"expression":setup}))["error"].is_null());
+    let r = e.call("preview_evaluate", &json!({"expression":setup}));
+    assert!(r["error"].is_null(), "{r}");
     e
 }
 
@@ -1933,4 +1934,211 @@ fn a_target_lost_to_a_focus_handler_is_not_clicked() {
     let r = act(&mut e, json!({"action":"click","locator":"#b"}));
     assert_eq!(r["outcome"], "dispatched", "{r}");
     assert_eq!(turns(&mut e, &["return window.hit"]), "Go");
+}
+
+/// Which of these are checked: as a script reads them, then as their rows say.
+fn checks(e: &mut EngineState, ids: &[&str]) -> Vec<bool> {
+    let mut found = Vec::new();
+    for id in ids {
+        let read = format!("return document.getElementById('{id}').checked");
+        let on = turns(e, &[&read]).as_bool().unwrap();
+        let row = node(e, &format!("#{id}"));
+        assert_eq!(row["state"], json!({"checked":on}), "{id}");
+        found.push(on);
+    }
+    found
+}
+
+/// Click, and return what the page heard besides focus.
+fn heard(e: &mut EngineState, selector: &str) -> Value {
+    turns(e, &["window.log = []"]);
+    let r = act(e, json!({"action":"click","locator":selector}));
+    assert_eq!(r["outcome"], "dispatched", "{selector}: {r}");
+    turns(e, &["return log"])
+}
+
+const CHOICES: &str = "for (const type of ['click', 'input', 'change']) \
+    document.addEventListener(type, e => { log.push(type + ':' + e.target.id + (e.target.checked ? '+' : '')) })";
+
+#[test]
+fn a_click_checks_a_checkbox_unless_the_page_prevents_it() {
+    let mut e = page_with(
+        "<input id=c type=checkbox><input id=odd type=checkbox><input id=no type=checkbox checked>\
+         <input id=gone type=checkbox><fieldset disabled><input id=off type=checkbox></fieldset>",
+    );
+    turns(
+        &mut e,
+        &[
+            CHOICES,
+            "const el = id => document.getElementById(id);
+             Object.defineProperty(el('odd'), 'checked', {get: () => false, set() {}});
+             el('odd').preventDefault = () => { throw Error('not yours') };
+             el('odd').dispatchEvent = () => false;
+             el('no').addEventListener('click', e => { log.push('saw ' + e.target.checked); e.preventDefault() });
+             el('gone').addEventListener('click', e => e.target.remove())",
+        ],
+    );
+    // The page sees the new state while it hears the click, as in a browser.
+    assert_eq!(
+        heard(&mut e, "#c"),
+        json!(["click:c+", "input:c+", "change:c+"])
+    );
+    assert_eq!(checks(&mut e, &["c"]), [true]);
+    assert_eq!(
+        heard(&mut e, "#c"),
+        json!(["click:c", "input:c", "change:c"])
+    );
+    assert_eq!(checks(&mut e, &["c"]), [false]);
+    // The page can fool its own script, not the engine.
+    assert_eq!(
+        heard(&mut e, "#odd"),
+        json!(["click:odd", "input:odd", "change:odd"])
+    );
+    assert_eq!(node(&mut e, "#odd")["state"], json!({"checked":true}));
+    assert_eq!(heard(&mut e, "#no"), json!(["saw false", "click:no"]));
+    assert_eq!(checks(&mut e, &["no"]), [true]);
+    // It left the page while it heard the click, so there is no change to tell of.
+    assert_eq!(heard(&mut e, "#gone"), json!(["click:gone+"]));
+    let r = act(&mut e, json!({"action":"click","locator":"#off"}));
+    assert_eq!(r["outcome"], "rejected", "{r}");
+    assert_eq!(checks(&mut e, &["off"]), [false]);
+    heard(&mut e, "#c");
+    assert_replays(
+        &mut e,
+        "[[...document.querySelectorAll('input')].map(n => n.checked), document.activeElement.id]",
+    );
+}
+
+#[test]
+fn a_click_moves_a_radio_choice_within_its_group() {
+    let radio = |id: &str, more: &str| format!("<input type=radio id={id} {more}>");
+    let page = [
+        radio("a1", "name=g checked"),
+        radio("a2", "name=g"),
+        radio("other", "name=h checked"),
+        radio("n1", "checked"),
+        radio("n2", ""),
+        "<form id=f>".into(),
+        radio("f1", "name=g checked"),
+        radio("f2", "name=g"),
+        "</form><form>".into(),
+        radio("k1", "name=g checked"),
+        "</form>".into(),
+        // Outside the form it belongs to.
+        radio("f3", "name=g form=f"),
+    ]
+    .concat();
+    let ids = ["a1", "a2", "other", "n1", "n2", "f1", "f2", "k1", "f3"];
+    let mut e = page_with(&page);
+    turns(&mut e, &[CHOICES, "window.log = []"]);
+    let mut on = vec!["a1", "other", "n1", "f1", "k1"];
+    for (click, off) in [
+        ("a2", Some("a1")),
+        ("a2", None),
+        ("n2", None),
+        ("f3", Some("f1")),
+        ("f2", Some("f3")),
+        ("a1", Some("a2")),
+    ] {
+        let was = on.contains(&click);
+        let seen = heard(&mut e, &format!("#{click}"));
+        if was {
+            assert_eq!(seen, json!([format!("click:{click}+")]));
+        } else {
+            let all = ["click", "input", "change"].map(|t| format!("{t}:{click}+"));
+            assert_eq!(seen, json!(all));
+            on.push(click);
+        }
+        on.retain(|id| Some(*id) != off);
+        let expected: Vec<_> = ids.iter().map(|id| on.contains(id)).collect();
+        assert_eq!(checks(&mut e, &ids), expected, "{click}");
+    }
+    assert_replays(
+        &mut e,
+        "[[...document.querySelectorAll('input')].map(n => n.checked), document.activeElement.id]",
+    );
+}
+
+#[test]
+fn a_prevented_radio_click_gives_the_choice_back() {
+    let mut e = page_with("<input type=radio name=g id=a checked><input type=radio name=g id=b>");
+    turns(&mut e, &[CHOICES, "document.getElementById('b').addEventListener('click', e => { log.push(document.getElementById('a').checked); e.preventDefault() })"]);
+    assert_eq!(heard(&mut e, "#b"), json!([false, "click:b+"]));
+    assert_eq!(checks(&mut e, &["a", "b"]), [true, false]);
+    assert_replays(&mut e, "document.getElementById('a').checked");
+}
+
+#[test]
+fn a_large_group_gives_way_to_one_choice() {
+    let many = "<input type=radio name=g checked hidden>".repeat(300);
+    let mut e = page_with(&format!("<input type=radio name=g id=a>{many}"));
+    for _ in 0..2 {
+        let r = act(&mut e, json!({"action":"click","locator":"#a"}));
+        assert_eq!(r["outcome"], "dispatched", "{r}");
+        assert_eq!(checks(&mut e, &["a"]), [true]);
+        let left = "return document.querySelectorAll('[checked]').length";
+        assert_eq!(turns(&mut e, &[left]), 1);
+    }
+}
+
+#[test]
+fn a_click_on_a_label_clicks_its_control_once() {
+    let mut e = page_with(
+        "<label id=l for=c>Agree</label><input id=c type=checkbox>\
+         <label id=w><b id=t>Wrapped</b> <input id=d type=checkbox> <a id=link href='#x'>Terms</a></label>\
+         <label id=h>Hidden <input id=hc type=checkbox style='display:none'></label>\
+         <label id=o for=off>Off</label><input id=off type=checkbox disabled>\
+         <label id=n for=name>Name</label><input id=name>\
+         <label id=no for=c>Prevented</label>\
+         <label id=self for=self>Self</label><label id=two for=self>Two</label><label id=lost for=none>Lost</label>\
+         <p id=near>Near</p>",
+    );
+    turns(
+        &mut e,
+        &[
+            CHOICES,
+            "document.getElementById('no').addEventListener('click', e => e.preventDefault());
+             const make = (tag, id, ...inside) => { const n = document.createElement(tag); n.id = id; n.append(...inside); return n };
+             const box = make('input', 'deep'); box.type = 'checkbox';
+             document.body.append(make('label', 'outer', 'Outer ', make('label', 'inner', 'Inner '), box))",
+        ],
+    );
+    let toggled = |label: &str, id: &str| {
+        json!([
+            format!("click:{label}"),
+            format!("click:{id}+"),
+            format!("input:{id}+"),
+            format!("change:{id}+")
+        ])
+    };
+    assert_eq!(heard(&mut e, "#l"), toggled("l", "c"));
+    assert_eq!(checks(&mut e, &["c"]), [true]);
+    // The click on the control passes the label on its way up, and is not followed again.
+    assert_eq!(heard(&mut e, "#t"), toggled("t", "d"));
+    assert_eq!(checks(&mut e, &["d"]), [true]);
+    assert_eq!(
+        heard(&mut e, "#d"),
+        json!(["click:d", "input:d", "change:d"])
+    );
+    assert_eq!(heard(&mut e, "#h"), toggled("h", "hc"));
+    assert_eq!(heard(&mut e, "#outer"), toggled("outer", "deep"));
+    assert_eq!(heard(&mut e, "#n"), json!(["click:n", "click:name"]));
+    let at = "return document.activeElement.id";
+    assert_eq!(turns(&mut e, &[at]), "name");
+    // A link in a label is its own target. The rest have no control to click, or may not.
+    for id in ["link", "o", "no", "self", "two", "lost", "inner", "near"] {
+        assert_eq!(
+            heard(&mut e, &format!("#{id}")),
+            json!([format!("click:{id}")])
+        );
+    }
+    assert_eq!(
+        checks(&mut e, &["c", "d", "off", "deep"]),
+        [true, false, false, true]
+    );
+    heard(&mut e, "#l");
+    assert_replays(
+        &mut e,
+        "[[...document.querySelectorAll('input')].map(n => n.checked), document.activeElement.id]",
+    );
 }

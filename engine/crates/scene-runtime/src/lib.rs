@@ -451,6 +451,17 @@ impl SceneTab {
                 self.visible_url = value.to_owned();
                 continue;
             }
+            if kind == "check" {
+                let dom = Arc::make_mut(&mut self.dom);
+                let nodes = |field: &str| op[field].as_array().into_iter().flatten();
+                for id in nodes("on").filter_map(Value::as_u64) {
+                    dom.set_attr(id as usize, "checked", "");
+                }
+                for id in nodes("off").filter_map(Value::as_u64) {
+                    dom.remove_attr(id as usize, "checked");
+                }
+                continue;
+            }
             // Keys were read before this commit. A node moved by it keeps its ID until the end.
             let Some(&id) = self.by_key.get(op["key"].as_str().unwrap_or("")) else {
                 continue;
@@ -647,7 +658,43 @@ impl SceneTab {
             value.push_str(detail["data"].as_str().unwrap_or(""));
             detail["value"] = json!(value);
         }
-        self.dispatch(key, kind, &detail, sid)
+        if kind != "click" {
+            return self.dispatch(key, kind, &detail, sid);
+        }
+        let label = self.dom.clicked_label(self.by_key[key]);
+        let label = label.map(|id| self.dom.node_key(id));
+        if self.click(key, &detail, sid)? {
+            if let Some(control) = label.and_then(|label| self.labelled(&label)) {
+                if self.node(&control).is_some_and(|n| n.focusable) {
+                    self.dispatch(&control, "focus", &Value::Null, sid)?;
+                }
+                // Focus can take the control away. The click on it is never followed further.
+                if self.is_enabled(&control) {
+                    self.click(&control, &detail, sid)?;
+                }
+            }
+        }
+        Ok(Value::Null)
+    }
+
+    /// Send a click, with the choice it makes. False if the page prevented it.
+    fn click(&mut self, key: &str, detail: &Value, sid: &str) -> Result<bool, String> {
+        let mut detail = detail.clone();
+        if let Some((on, off)) = self.dom.choice(self.by_key[key]) {
+            detail["choice"] = json!({"on":on,"off":off});
+        }
+        Ok(self.dispatch(key, "click", &detail, sid)? == true)
+    }
+
+    /// The control that a click on this label also clicks. It need not be visible.
+    fn labelled(&self, label: &str) -> Option<String> {
+        let control = self.dom.labelled_control(*self.by_key.get(label)?)?;
+        Some(self.dom.node_key(control)).filter(|key| self.is_enabled(key))
+    }
+
+    fn is_enabled(&self, key: &str) -> bool {
+        let id = self.by_key.get(key);
+        id.is_some_and(|&id| !self.dom.is_disabled(id))
     }
 
     /// What a click on this node gives focus to: itself or the nearest control around it.
