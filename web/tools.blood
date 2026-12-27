@@ -7,6 +7,12 @@ pub fn tools(macos: bool) -> Vec<contract.Tool> {
         options.push("network")
         opening = "$opening Use scene for trusted local fixtures, auto for fallback telemetry. A manual clock requires Scene. Network fixtures require an explicit manual Scene tab and never make HTTP requests."
     } else { opening = "$opening auto reports a fallback to wk." }
+    let acting: Vec<str> = ["tabId", "locator", "x", "y", "text", "clear", "deltaX", "deltaY", "timeoutMs", "native", "key", "modifiers", "path", "value"]
+    let action = "Target a CSS locator, aria-ref= ID or x/y. Type takes text and optional clear. Scroll by deltaX/deltaY, or pass only a locator to bring it into view. Key chords use key and modifiers. Select by value. Upload relative to uploadRoot."
+    if macos {
+        acting.push("sceneId")
+        action = "$action With a scene-node= or aria-ref= locator, sceneId rejects a target that has changed since that observation."
+    }
     let list = [
         contract.Tool { name: "preview_open", description: move opening, required: ["url"], optional: move options },
         contract.Tool { name: "preview_status", description: "Return the tab's URL, title, loading state and viewport.", required: [], optional: ["tabId"] },
@@ -14,7 +20,7 @@ pub fn tools(macos: bool) -> Vec<contract.Tool> {
         contract.Tool { name: "preview_resize", description: "Resize a tab in CSS pixels.", required: ["width", "height"], optional: ["tabId"] },
         contract.Tool { name: "preview_navigate", description: "Navigate an existing tab and wait for load.", required: ["url"], optional: ["tabId", "timeoutMs"] },
         contract.Tool { name: "preview_evaluate", description: "Evaluate a JavaScript expression and await its JSON result.", required: ["expression"], optional: ["tabId", "timeoutMs"] },
-        contract.Tool { name: "preview_act", description: "Target a CSS locator, aria-ref= ID or x/y. Type takes text and optional clear. Scroll by deltaX/deltaY, or pass only a locator to bring it into view. Key chords use key and modifiers. Select by value. Upload relative to uploadRoot.", required: ["action"], optional: ["tabId", "locator", "x", "y", "text", "clear", "deltaX", "deltaY", "timeoutMs", "native", "key", "modifiers", "path", "value"] },
+        contract.Tool { name: "preview_act", description: move action, required: ["action"], optional: move acting },
         contract.Tool { name: "preview_snapshot", description: "Read DOM, accessibility tree and diagnostics. includeImage adds a PNG. save writes output.", required: [], optional: ["tabId", "includeImage", "marks", "save", "output"] },
         contract.Tool { name: "preview_capture", description: "Take a viewport PNG, inline or to an exclusive output path.", required: [], optional: ["tabId", "output"] },
         contract.Tool { name: "preview_trace", description: "Read recent console messages and resource timing entries.", required: [], optional: ["tabId", "clear"] },

@@ -119,6 +119,8 @@ pub fn script(name: str) -> str {
         "#),
         "preview_act" => with_boxes(r#"
             const {locator,x,y,action,text,clear,deltaX=0,deltaY=0} = options;
+            // Nothing here compares the target with that observation yet, so do not act as if it did.
+            if (options.sceneId) throw Error('sceneId requires backend=scene');
             const ref = locator?.startsWith('aria-ref=') ? globalThis.refs?.get(locator.slice(9)) : null;
             const resolve = () => locator?.startsWith('aria-ref=') ? ref :
               locator ? document.querySelector(locator) : x!=null ? document.elementFromPoint(x,y) :
@@ -269,6 +271,12 @@ pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
     let point = a.get_field("x")?.is_some()
     let locator = a.get_field("locator")?.is_some()
     if point != a.get_field("y")?.is_some() || (point && locator) { return "Pass a locator or both x and y" }
+    if a.get_field("sceneId")?.is_some() {
+        let scene = a.str_or("sceneId", "")?
+        if scene.is_empty() || scene.len() > 128 { return "Invalid sceneId" }
+        let target = a.str_or("locator", "")?
+        if !target.starts_with("scene-node=") && !target.starts_with("aria-ref=") { return "sceneId requires a scene-node= or aria-ref= locator" }
+    }
     let action = a.str_or("action", "none")?
     match action {
         "none" => if a.get_field("action")?.is_some() { "Invalid action" } else { "" },

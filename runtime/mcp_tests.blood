@@ -38,6 +38,7 @@ test "protocol rejects unsupported routes and ambiguous scene operations" {
             "preview_open" => [r#"{"url":"about:blank","backend":"other"}"#, r#"{"url":"about:blank","clock":"paused"}"#,
                                r#"{"url":"about:blank","network":[]}"#, r#"{"url":"about:blank","backend":"scene","network":[]}"#],
             "scene_query" => [r#"{"compact":true,"role":"button"}"#, r#"{"sinceSceneId":"s","selector":"button"}"#],
+            "preview_act" => [r#"{"action":"click","sceneId":"s","locator":"button"}"#, r#"{"action":"click","sceneId":7,"locator":"aria-ref=a"}"#],
             "scene_motion" => [r#"{"selector":"body","frameCount":601}"#,r#"{"selector":"body","fps":0}"#],
             "scene_experiment" => [r#"{"variants":[]}"#, r#"{"variants":[""]}"#, r#"{"variants":[42]}"#],
             "scene_timeline" => [r#"{"limit":201}"#, r#"{"offset":-1}"#],
@@ -115,6 +116,10 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
                 assert !registry.validate(item, std.json.Cursor.new(bad))?.is_empty()
             }
         }
+        if item.tool.name == "preview_act" {
+            assert !registry.validate(item, std.json.Cursor.new(r#"{"action":"click","locator":"aria-ref=e1-0","sceneId":"sc_1"}"#))?.is_empty()
+            assert registry.validate(item, std.json.Cursor.new(r#"{"action":"click","locator":"aria-ref=e1-0"}"#))?.is_empty()
+        }
         if item.tool.name == "preview_open" {
             let fields = std.json.Cursor.new(schema).field("inputSchema")?.field("properties")?
             assert (std.text.from_utf8_slice(fields.field("backend")?.field("enum")?.raw()?) ?? "") == r#"["auto","wk"]"#
@@ -147,6 +152,7 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
         r#"{"output":"/tmp/out.mp4","codec":"h264","sceneTabId":"demo","frameCount":2}"#,
         r#"{"output":"/tmp/out.mp4","codec":"h264","path":"/tmp/in.mp4","fps":30}"#,
         r#"{"output":"/tmp/out.mp4","codec":"h264","path":"/tmp/in.mp4","frameCount":2}"#,
+        r#"{"action":"click","locator":"aria-ref=e1-0","sceneId":"sc_1"}"#,
     ] {
         assert registry.platform_unsupported(false, std.json.Cursor.new(args))?.contains("the macOS Scene engine")
         assert registry.platform_unsupported(true, std.json.Cursor.new(args))?.is_empty()

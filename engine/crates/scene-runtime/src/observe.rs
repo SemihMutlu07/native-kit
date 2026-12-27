@@ -82,6 +82,39 @@ pub(super) fn delta(previous: &[Value], current: &[Value], limit: usize) -> Valu
 }
 
 impl EngineState {
+    /// A page can put another item in a node it keeps. Before acting on a reference, check that
+    /// the node still reads as it did in the observation the caller chose it from. The box may
+    /// move. The whole name counts, even where a compact row leaves it to the children.
+    pub(super) fn check_target(
+        &self,
+        now: &SceneFrame,
+        seen: &str,
+        key: &str,
+    ) -> Result<(), Value> {
+        let stale = |message| Err(err("stale_target", message));
+        // A load or a close drops its tab's frames, so this one is from the same document.
+        let Some(old) = self.frame(seen).filter(|f| f.tab_id == now.tab_id) else {
+            return stale("Observation has expired or belongs to another document");
+        };
+        let Some(before) = old.nodes.iter().find(|n| n.node_key == key) else {
+            return stale("Target was not in that observation");
+        };
+        let Some(after) = now.nodes.iter().find(|n| n.node_key == key) else {
+            return stale("Missing or stale target");
+        };
+        let same = before.tag == after.tag
+            && before.role == after.role
+            && before.name == after.name
+            && before.interactive == after.interactive
+            && before.disabled == after.disabled
+            && before.state == after.state;
+        if same {
+            Ok(())
+        } else {
+            stale("Target has changed since that observation")
+        }
+    }
+
     pub(super) fn observation(&self, frame: &SceneFrame, args: &Value, limit: usize) -> Value {
         let mut result = if let Some(id) = args.get("sinceSceneId").and_then(Value::as_str) {
             let Some(old) = self.frame(id).filter(|f| f.tab_id == frame.tab_id) else {

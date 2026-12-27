@@ -836,7 +836,7 @@ impl EngineState {
                 | "preview_back"
                 | "preview_forward"
                 | "preview_reload"
-        ) && args.get("sceneId").is_none()
+        ) && (name == "preview_act" || args.get("sceneId").is_none())
             && args.get("step").is_none()
         {
             if let Some(tab) = self
@@ -1233,6 +1233,17 @@ impl EngineState {
                 "Native events require backend='wk'",
             );
         }
+        if let Some(seen) = args.get("sceneId") {
+            let (Some(seen), Some(key)) = (seen.as_str(), live_reference(args)) else {
+                return err(
+                    "invalid_arguments",
+                    "sceneId requires a scene-node= or aria-ref= locator",
+                );
+            };
+            if let Err(e) = self.check_target(&tab.latest_frame, seen, key) {
+                return e;
+            }
+        }
         // A locator with no distance asks for that element to be brought into view.
         if action == "scroll"
             && args.get("locator").is_some()
@@ -1250,10 +1261,10 @@ impl EngineState {
             ReplayEntry::Scroll(x, y)
         } else {
             let Some(key) = resolve_target_key(&tab.dom, &tab.latest_frame, args) else {
-                return err("operation_failed", "Missing or stale target");
+                return missing_target(args);
             };
             let Some(node) = tab.latest_frame.nodes.iter().find(|n| n.node_key == key) else {
-                return err("operation_failed", "Missing or stale target");
+                return missing_target(args);
             };
             if node.disabled || !node.pointer_events {
                 return err(
@@ -1274,7 +1285,7 @@ impl EngineState {
                 );
             }
             let Some(&did) = tab.by_key.get(&key) else {
-                return err("operation_failed", "Stale target");
+                return missing_target(args);
             };
             let kind = match action {
                 "click" => "click",
@@ -1333,7 +1344,7 @@ impl EngineState {
             .as_ref()
             .and_then(|key| frame.nodes.iter().find(|n| &n.node_key == key))
         else {
-            return err("operation_failed", "Missing or stale target");
+            return missing_target(args);
         };
         let key = node.node_key.clone();
         // A fixed box does not move with the page or with anything outside it.
@@ -2081,14 +2092,27 @@ fn nearest(start: f32, size: f32, extent: f32) -> f32 {
     }
 }
 
+/// The node key in a reference locator. A CSS locator is resolved afresh on every call.
+fn live_reference(args: &Value) -> Option<&str> {
+    let locator = args.get("locator")?.as_str()?;
+    locator
+        .strip_prefix("scene-node=")
+        .or_else(|| locator.strip_prefix("aria-ref="))
+}
+
+fn missing_target(args: &Value) -> Value {
+    let code = match live_reference(args) {
+        Some(_) => "stale_target",
+        None => "operation_failed",
+    };
+    err(code, "Missing or stale target")
+}
+
 fn resolve_target_key(dom: &DomArena, frame: &SceneFrame, args: &Value) -> Option<String> {
+    if let Some(key) = live_reference(args) {
+        return Some(key.to_owned());
+    }
     if let Some(loc) = args.get("locator").and_then(|v| v.as_str()) {
-        if let Some(k) = loc
-            .strip_prefix("scene-node=")
-            .or_else(|| loc.strip_prefix("aria-ref="))
-        {
-            return Some(k.to_string());
-        }
         return find_dom_node_by_selector(dom, loc).map(|did| dom.node_key(did));
     }
     if let (Some(x), Some(y)) = (
