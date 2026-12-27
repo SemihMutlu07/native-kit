@@ -230,6 +230,8 @@ def references(call, root):
     def key(selector='#b'): return 'scene-node='+node(call,selector)['nodeKey']
     def ref(): return call('preview_snapshot')['interactiveElements'][0]['locator']
     gone = 'Missing or stale target'
+    # Nothing has been observed yet. Linux has no scene_query, so there it stays that way.
+    for locator in ('scene-node=wk:0:0','aria-ref=e1-0'): assert act(locator,'stale_target')==gone
     for native in (False,True):
         for refer in (key,ref):
             body(call,'<button id=b>One</button><button>Two</button><button>Three</button>')
