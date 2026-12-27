@@ -1,8 +1,8 @@
 {
- "utc": "2026-12-27T14:32:22Z",
+ "utc": "2026-12-27T17:51:56Z",
  "trials": 5,
- "cli_sha256": "a2cd0f72ca546b03b1c6e454abba7650fb88d0ae4a0879970ac97d75da7bec47",
- "commit": "02ceba5b977f2f8e7f218eaae941e209c4619820",
+ "cli_sha256": "6da84fefc4ac1b2b4dcafcd00ed4dda1df2c0108d74e942b56130ebd333a2fa7",
+ "commit": "4d668a305e1b09c8ce83b7b9c65cb182907da2a7",
  "scene": {
   "tasks": {
    "click": {
@@ -37,73 +37,73 @@
    },
    "replaced": {
     "expected": "rejected",
-    "outcome": "wrong target",
-    "correct": false
+    "outcome": "rejected",
+    "correct": true
    }
   },
   "sameOutcomesEveryTrial": true,
   "payloadBytes": {
    "article": {
     "snapshot": 7329,
-    "full": 11631,
-    "compact": 2960,
-    "patch": 423
+    "full": 11656,
+    "compact": 2985,
+    "patch": 448
    },
    "cards": {
     "snapshot": 7605,
-    "full": 14021,
-    "compact": 3166,
-    "patch": 424
+    "full": 14046,
+    "compact": 3191,
+    "patch": 449
    },
    "form": {
     "snapshot": 9714,
-    "full": 15852,
-    "compact": 3909,
-    "patch": 424
+    "full": 16026,
+    "compact": 4083,
+    "patch": 449
    },
    "nav": {
     "snapshot": 6965,
-    "full": 10107,
-    "compact": 2562,
-    "patch": 423
+    "full": 10132,
+    "compact": 2587,
+    "patch": 448
    },
    "report": {
     "snapshot": 9990,
-    "full": 20745,
-    "compact": 5489,
-    "patch": 424
+    "full": 20770,
+    "compact": 5514,
+    "patch": 449
    },
    "settings": {
     "snapshot": 9808,
-    "full": 16082,
-    "compact": 4232,
-    "patch": 423
+    "full": 16107,
+    "compact": 4257,
+    "patch": 448
    },
    "table": {
     "snapshot": 6334,
-    "full": 15315,
-    "compact": 3527,
-    "patch": 424
+    "full": 15340,
+    "compact": 3552,
+    "patch": 449
    },
    "todo": {
     "snapshot": 7153,
-    "full": 11441,
-    "compact": 2969,
-    "patch": 424
+    "full": 11466,
+    "compact": 2994,
+    "patch": 449
    }
   },
   "medianMs": {
-   "clock_step": 0.44,
-   "preview_act": 0.09,
+   "clock_step": 0.43,
+   "preview_act": 0.07,
    "preview_close": 0.25,
-   "preview_evaluate": 0.1,
-   "preview_open": 3.94,
+   "preview_evaluate": 0.09,
+   "preview_open": 4.32,
    "preview_snapshot": 0.14,
-   "preview_status": 0.17,
-   "scene_query": 0.09,
-   "scene_seek": 2.25
+   "preview_status": 0.13,
+   "scene_query": 0.08,
+   "scene_seek": 2.35
   },
-  "hostPeakBytes": 5767792,
+  "hostPeakBytes": 6013552,
   "sameHashesEveryTrial": true,
   "seekRestoresHash": true
  },
@@ -148,64 +148,64 @@
   "sameOutcomesEveryTrial": true,
   "payloadBytes": {
    "article": {
-    "snapshot": 5233,
-    "full": 6837,
-    "compact": 3810,
-    "patch": 536
+    "snapshot": 5635,
+    "full": 6843,
+    "compact": 3833,
+    "patch": 587
    },
    "cards": {
-    "snapshot": 4874,
-    "full": 7827,
-    "compact": 3937,
-    "patch": 524
+    "snapshot": 4861,
+    "full": 7784,
+    "compact": 3972,
+    "patch": 578
    },
    "form": {
     "snapshot": 7068,
-    "full": 9195,
-    "compact": 5018,
-    "patch": 536
+    "full": 9315,
+    "compact": 5197,
+    "patch": 591
    },
    "nav": {
-    "snapshot": 6499,
-    "full": 6189,
-    "compact": 3328,
-    "patch": 525
+    "snapshot": 6514,
+    "full": 6212,
+    "compact": 3386,
+    "patch": 583
    },
    "report": {
     "snapshot": 6353,
-    "full": 12491,
-    "compact": 6822,
-    "patch": 528
+    "full": 12481,
+    "compact": 6879,
+    "patch": 585
    },
    "settings": {
-    "snapshot": 6316,
-    "full": 9986,
-    "compact": 4942,
-    "patch": 533
+    "snapshot": 6327,
+    "full": 9929,
+    "compact": 4943,
+    "patch": 584
    },
    "table": {
     "snapshot": 2714,
-    "full": 8746,
-    "compact": 4615,
-    "patch": 531
+    "full": 8759,
+    "compact": 4700,
+    "patch": 593
    },
    "todo": {
-    "snapshot": 5481,
-    "full": 7353,
-    "compact": 3886,
-    "patch": 526
+    "snapshot": 5470,
+    "full": 7334,
+    "compact": 3921,
+    "patch": 580
    }
   },
   "medianMs": {
-   "preview_act": 1.27,
-   "preview_close": 1.98,
-   "preview_evaluate": 0.31,
-   "preview_open": 60.43,
-   "preview_snapshot": 1.32,
-   "preview_wait_for": 124.06,
-   "scene_query": 1.59
+   "preview_act": 0.45,
+   "preview_close": 1.55,
+   "preview_evaluate": 0.26,
+   "preview_open": 58.09,
+   "preview_snapshot": 1.57,
+   "preview_wait_for": 123.18,
+   "scene_query": 1.4
   },
-  "hostPeakBytes": 20382824,
+  "hostPeakBytes": 20464768,
   "interference": [
    {
     "hiddenAndInactive": true,

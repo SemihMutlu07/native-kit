@@ -132,9 +132,28 @@ Run `motion 60 #menu` in the debugger or call `scene_motion` with a selector tha
 
 Call `scene_query` with `{"compact":true}` to get small rows keyed by `nodeKey`. Send `{"sinceSceneId":"…"}` with the returned ID next time. Apply `removed` keys, insert `added` rows and merge `changed` fields. Use the new `sceneId` for the next call. In the debugger type `changes` twice with an action in between.
 
-Boxes are `[x,y,width,height]`. The projection covers roles, labels, interaction, disabled state and geometry. Scene also sets `contentChanged` for other render changes. Use a full query for style provenance. Keep these queries unfiltered. On `truncated` or an expired ID, take a new compact snapshot and increase `maxNodes` if needed.
+Boxes are `[x,y,width,height]`. The projection covers roles, names, interaction, disabled state, control state and geometry. A compact row keeps a name the page wrote for that element, such as `aria-label` on a `nav`, and leaves text gathered from its children to their rows. Scene also sets `contentChanged` for other render changes. Use a full query for style provenance. Keep these queries unfiltered. On `truncated` or an expired ID, take a new compact snapshot and increase `maxNodes` if needed.
 
-Three gaps remain, and `make test-future` tracks them. Scene builds `nodeKey` from the HTML id or position, so a replaced element can keep its key and a `scene-node=` locator can reach the replacement. WebKit references reject a replaced element. Rows carry no ARIA state, so a change such as `aria-expanded` gives an empty patch on both backends. Compact rows drop the label of a parent that is not interactive, such as a named `nav`. Use a full query for that label.
+`state` holds what a control says about itself: `expanded`, `pressed`, `checked` and `selected` as `true`, `false` or `"mixed"` where ARIA allows it, and `filled` for a field. It is absent when the element states nothing. `filled` says whether a field holds something, not what. A state change puts the row in `changed` with its whole new `state`, and `state: {}` means the last key went away.
+
+### Act on the element you saw
+
+A `nodeKey` belongs to one living element. It moves with the element when the order changes. An element that replaces it gets another key, even with the same id, text and position. Every `scene_query` result carries a `documentId` that changes on each load, including a reload of the same page, and no key or `sceneId` from an earlier document works in a later one.
+
+Pass `locator:"scene-node=<nodeKey>"` to `preview_act` to act on that element and no other. Add the `sceneId` of the observation the key came from, and the action is refused unless the element still has the tag, role, name, state, `interactive` and `disabled` that observation recorded. Its box may have moved. A refused reference answers with code `stale_target` and nothing is dispatched. Take a new observation and choose again. A CSS locator that matches nothing answers `operation_failed`.
+
+Selectors, text and positions are locators: they describe where to look, and they can find a different element later. Keep them for scripts that run again. Use `scene-node=` and `sceneId` while acting on what an observation showed.
+
+Limits to know:
+
+- `sceneId` compares what a row says. A list that reuses an element for another item is caught when the row reads differently. Two items that read the same, such as two `Delete` buttons, are not told apart.
+- Scene reads state from markup. State that only script holds, such as `indeterminate`, `selectedIndex` or an ARIA property set without its attribute, is left out. WebKit reads the live property.
+- A password is never returned. In Scene the name of a field without a label is its current value, and a parent's gathered name includes it. WebKit names such a field by its placeholder or title and returns no typed value.
+- In Scene an element taken out of the page and put back gets a new key. In WebKit it keeps its key. `preview_back` in WebKit can bring back the earlier document with its `documentId` and keys.
+- In WebKit `sceneId` needs a `scene-node=` locator. Scene also takes it with `aria-ref=`. Observations do not cover frames or shadow roots, so use snapshot references there.
+- With `native:true`, an offscreen tab, `press_key` or `upload_file`, WebKit checks the target in the turn that computes the point. The page can still run before the native event arrives.
+- A stale `aria-ref=` or `scene-node=` reference used to answer `operation_failed` in Scene and `javascript` in WebKit. Both now answer `stale_target`.
+- Linux has no scene tools. It rejects `sceneId`, and a `scene-node=` locator is always stale there.
 
 ## Discover and run
 
@@ -157,7 +176,7 @@ Send `{"v":2,"id":7,"name":"preview_status","arguments":{"tabId":"demo"}}`. Read
 ### Browser actions
 
 - By default the view is detached. For background input use `offscreen:true` to attach it to a transparent window. `open:true` requests a visible window instead. Desktop hosts own their activation policy and attached views.
-- Take `preview_snapshot` with `marks:true` for an annotated PNG and `interactiveElements`. Each entry has a CSS `box`, a `mark` and a `ref`. Pass `locator:"aria-ref=e1"` using the returned ref, a CSS selector or a coordinate pair to `preview_act`. Refresh references after layout changes.
+- Take `preview_snapshot` with `marks:true` for an annotated PNG and `interactiveElements`. Each entry has a CSS `box`, a `mark` and a `ref`. Pass `locator:"aria-ref=e1"` using the returned ref, a CSS selector or a coordinate pair to `preview_act`. Refresh references after layout changes. A reference whose element has gone answers `stale_target`.
 - Background clicks, double clicks, key presses and wheel events use the responder chain. `native:true` also creates a backing window for a detached view. `type`, `select_option`, `right_click` and default `hover` use DOM events. `press_key` accepts Enter, Tab, Space, Escape or ArrowLeft/Right/Up/Down and `modifiers` such as `Shift+Command`.
 - `preview_wait_for` takes `condition` of `selector`, `text`, `url` with `value`, or `network_idle` for a 300 ms quiet interval based on the main document, fetch/XHR and resource timing. Use `timeoutMs` from 100 to 60000. `safari:true` sets a desktop Safari UA. `blockAssets:true` blocks images, fonts, media and a small set of ad/tracker URL patterns.
 - With `popups:true`, permitted GET links targeting a new window open a separate tab. Read `popup.opened` from `preview_events` on the parent. Pass an absolute `downloadDirectory` to save downloads under generated names. Read `download.finished` for the path. For `upload_file`, configure `uploadRoot` and `lockOrigin:true` or a local root, then provide a file input locator and a single regular filename up to 16 MiB. Close the tab to release staged copies.
