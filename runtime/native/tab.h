@@ -19,6 +19,7 @@ void CheckPages(Object args, NSString *script, Reply done);
 @property(strong) NSMutableArray *events;
 @property(copy) NSString *backend, *clockMode;
 @property(copy) Reply navigation, uploadReply;
+@property(copy) dispatch_block_t committed;
 @property(strong) NSURL *upload;
 @property(copy) NSString *uploadRoot, *downloadDirectory;
 @property(strong) NSMutableDictionary *downloads;

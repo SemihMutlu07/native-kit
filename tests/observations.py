@@ -725,6 +725,18 @@ def recycled(call, act, rows, keys, text):
     act('Delete',sceneId=seen['sceneId'])
 
 
+def waits(call, root):
+    """A wait goes on in the document that a navigation brings."""
+    (Path(root)/'index.html').write_text('<a id=a href=next.html>Go</a>')
+    (Path(root)/'next.html').write_text('<p>Second</p>')
+    call('preview_open',url='kit://app/index.html',root=str(root),backend='wk')
+    for _ in range(12):
+        call('preview_act',action='click',locator='#a')
+        call('preview_wait_for',condition='text',value='Second',timeoutMs=1500)
+        call('preview_navigate',url='kit://app/index.html')
+    call('preview_close')
+
+
 if __name__=='__main__':
     for engine in ['scene','wk']:
         check(engine)
@@ -739,6 +751,7 @@ if __name__=='__main__':
             observed(call,Path(root).resolve())
             srcdoc(call,Path(root).resolve())
             inside(call,Path(root).resolve())
+            waits(call,Path(root).resolve())
         hostile(call)
         walled(call)
     print('WebKit keeps its state out of reach of the page')

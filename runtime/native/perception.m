@@ -14,11 +14,19 @@ void PageScript(DMRTab *tab, NSString *body, Object args, BOOL isolated, Reply d
 
 static void WaitFor(DMRTab *tab, Object args, NSString *script, double expiry, Reply done) {
     if (NSProcessInfo.processInfo.systemUptime >= expiry) return done(Problem(@"timeout",@"Condition timed out"));
+    __block BOOL asked = YES;
+    dispatch_block_t again = ^{
+        if (asked) WaitFor(tab,args,script,expiry,done);
+        asked = NO;
+    };
+    // WebKit can drop the answer of a document that another replaces. Ask the new one.
+    tab.committed = again;
     PageScript(tab,script,args,NO,^(Object result) {
-        if (result[@"error"] || [result[@"value"] boolValue]) return done(result);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,40*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
-            WaitFor(tab,args,script,expiry,done);
-        });
+        if (!asked) return;
+        if (!result[@"error"] && ![result[@"value"] boolValue])
+            return dispatch_after(dispatch_time(DISPATCH_TIME_NOW,40*NSEC_PER_MSEC),dispatch_get_main_queue(),again);
+        asked = NO;
+        done(result);
     });
 }
 

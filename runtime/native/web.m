@@ -157,6 +157,7 @@ DMRTab *DMRTabForKey(NSString *key) { return tabs[key ?: @"default"]; }
         @"backend":_backend ?: @"wk", @"clockMode":_clockMode ?: @"live"};
 }
 - (void)dispose {
+    _committed = nil;
     ForgetWKScenes(_key);
     DMRCancelTransfers(self);
     [_web stopLoading];

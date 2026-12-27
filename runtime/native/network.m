@@ -53,6 +53,9 @@ BOOL Permitted(NSURL *url, NSURL *origin, BOOL local) {
         done(result);
     });
 }
+- (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)nav {
+    if (self.committed) self.committed();
+}
 - (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)nav {
     [self event:@"navigation.finished" data:self.status];
     if (!self.pending || self.pending != nav) return;
