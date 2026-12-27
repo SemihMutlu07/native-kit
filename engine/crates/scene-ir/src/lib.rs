@@ -248,6 +248,9 @@ pub struct SceneNode {
     pub tag: String,
     pub role: String,
     pub name: String,
+    /// The page wrote the name itself. It was not gathered from descendants.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub labelled: bool,
     pub box_rect: Rect,
     pub clip: Rect,
     #[serde(rename = "paintOrder")]
@@ -1332,6 +1335,7 @@ mod tests {
                 "generic".into()
             },
             name: key.into(),
+            labelled: false,
             box_rect: rect,
             clip: Rect {
                 x: 0.0,

@@ -1091,3 +1091,30 @@ fn replay_reissues_the_same_keys() {
     assert_eq!(state(&mut e, "default"), state(&mut e, "copy"));
     assert!(!tip.0.contains(&key(&mut e, "#b")));
 }
+
+fn row(frame: &Value, field: &str, key: &str) -> Value {
+    let rows = frame[field].as_array().unwrap();
+    let found = rows.iter().find(|n| n["nodeKey"] == key).cloned();
+    found.unwrap_or(Value::Null)
+}
+
+#[test]
+fn compact_rows_keep_a_name_the_page_wrote() {
+    let mut e = page_with(
+        "<nav id=nav aria-label=Primary><a href='#x'>Home</a></nav>\
+         <section id=section aria-labelledby=title><h2 id=title><b>Team</b></h2></section>\
+         <label for=save>Keep it</label><button id=save disabled><i>Save</i></button>\
+         <ul id=list aria-label=' '><li>One</li></ul><div id=plain><p>Text</p></div>",
+    );
+    let frame = e.call("scene_query", &json!({"compact":true}));
+    for (key, name) in [
+        ("#nav", "Primary"),
+        ("#section", "Team"),
+        ("#save", "Keep it"),
+        // Gathered from descendants, whose own rows carry it.
+        ("#list", ""),
+        ("#plain", ""),
+    ] {
+        assert_eq!(row(&frame, "nodes", key)["name"], name, "{key}");
+    }
+}

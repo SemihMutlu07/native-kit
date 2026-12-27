@@ -17,7 +17,9 @@ pub(super) fn rows(frame: &SceneFrame) -> Vec<Value> {
         .iter()
         .map(|n| {
             let r = n.box_rect;
-            let name = if has_children(frame, n.id) && !n.interactive && n.text.is_none() {
+            // Text gathered from descendants is already in their own rows.
+            let gathered = has_children(frame, n.id) && n.text.is_none() && !n.labelled;
+            let name = if gathered && !n.interactive {
                 ""
             } else {
                 &n.name

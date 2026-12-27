@@ -1491,8 +1491,9 @@ fn emit_node(
     });
     let (role, interactive, focusable) = element_role(dom, id);
     let interactive = interactive && !style.disabled;
-    let label = dom
-        .accessible_label(id)
+    let written = dom.accessible_label(id);
+    let labelled = written.is_some();
+    let label = written
         .or_else(|| {
             if !direct_text.trim().is_empty() {
                 Some(direct_text.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -1525,6 +1526,7 @@ fn emit_node(
         tag,
         role,
         name: label.chars().take(256).collect(),
+        labelled,
         box_rect: rect,
         clip,
         paint_order: scene_id,
