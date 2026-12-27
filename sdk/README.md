@@ -144,16 +144,41 @@ Pass `locator:"scene-node=<nodeKey>"` to `preview_act` to act on that element an
 
 Selectors, text and positions are locators: they describe where to look, and they can find a different element later. Keep them for scripts that run again. Use `scene-node=` and `sceneId` while acting on what an observation showed.
 
+### Know how far an action got
+
+Every `preview_act` answer carries `outcome`. Read it before sending anything again.
+
+| `outcome` | What happened | Send it again? |
+| --- | --- | --- |
+| `rejected` | Nothing was sent to the page. | Yes, once the cause is fixed. |
+| `failed` | The action began. The page may have seen focus move or a scroll, but the action's own event was not sent. | Yes, after a new observation. |
+| `dispatched` | The event was sent. No `expect` was given. | Only if the page shows it did nothing. |
+| `verified` | The event was sent and the condition in `expect` then held. | No. |
+| `timeout` | The event was sent and the condition did not hold in time. | Look at the page first. |
+| `ambiguous` | The event was handed over and nothing says whether it arrived. | Look at the page first. |
+
+A success also carries `target` with the `tag`, `role` and `name` of the element acted on, and its `nodeKey` where the engine has one. Compare it with what you meant to act on. A page scroll has no `target`.
+
+Pass `expect` to have the action checked: `{"condition":"text","value":"Saved","timeoutMs":2000}`. It takes one `preview_wait_for` condition, and `timeoutMs` from 100 to 60000 starts after the event is sent. The event is sent once. A condition that already holds before the action answers `operation_failed` with `rejected`, because seeing it again would prove nothing. `network_idle` is the exception: it is waited for and not compared. Conditions read the top document, so text inside a frame or a shadow root does not count. In Scene with a manual clock the condition is read at the current frame, so a result that needs a timer answers `timeout`. Step the clock and use `preview_wait_for`.
+
+A pointer action needs its target on top at the point it acts on. A target under another element answers `occluded_target` with `rejected` on both engines. A target replaced while the action was under way, for example by a focus handler, answers `stale_target` with `failed`. With a `sceneId`, a target whose tag, role or name changed when focus moved is refused the same way. Its state may change, as when focus opens a menu button.
+
+Both engines bring a target into view before a click, a double click, a right click, a hover or typing. In Scene a click or typing moves focus first, with `blur`, `focusout`, `focus` and `focusin`. A click then checks a checkbox, moves a radio choice or follows a label to its control, with `input` and `change`, and a handler that cancels the click undoes it.
+
+`ambiguous` comes from WebKit's native input, which answers nothing: an event the page script did not see arrive within 150 ms, a click whose `mouseup` landed off the target, a point inside a frame, an upload whose file chooser never opened, or a script answer lost to a navigation. A Scene worker lost after the call was handed over answers `ambiguous` too.
+
 Limits to know:
 
 - `sceneId` compares what was read. When other elements read like the target, such as a `Delete` button in every row, it also compares the widest part of the page that belongs to this target alone, which in a list is its row. A list that gives the row to another item makes the reference stale. A target that reads like nothing else is compared by its own row only, so a single `Delete` button under a heading that changes is not caught.
-- Scene keeps state as attributes. A script that sets `checked`, `value`, `selectedIndex`, `role` or an ARIA property such as `ariaExpanded` is seen on both engines. `indeterminate` is seen only in WebKit, where it reads as `"mixed"`. Scene's click does not yet toggle a checkbox or a radio button.
+- Scene keeps state as attributes. A script that sets `checked`, `value`, `selectedIndex`, `role` or an ARIA property such as `ariaExpanded` is seen on both engines. `indeterminate` is seen only in WebKit, where it reads as `"mixed"`.
 - A field is named by its label, placeholder or title, never by what it holds, and a text area's text is no part of a parent's name. An input button says its `value`. Scene used to name an unlabelled field by its value. The snapshot's `dom` is the page's markup: Scene keeps typed text as the `value` attribute, so it shows there, except in a password field.
 - In Scene an element taken out of the page and put back gets a new key. In WebKit it keeps its key. `preview_back` in WebKit can bring back the earlier document with its `documentId` and keys.
-- In WebKit `sceneId` needs a `scene-node=` locator and an observation taken without filters and not cut short by the walk. Any other answers `invalid_arguments`. Scene also takes it with `aria-ref=`. Observations do not cover frames or shadow roots, so use snapshot references there.
-- With `native:true`, an offscreen tab, `press_key` or `upload_file`, WebKit checks the target in the turn that computes the point. The page can still run before the native event arrives.
+- In WebKit `sceneId` needs a `scene-node=` locator and an observation taken without filters and not cut short by the walk. Any other answers `invalid_arguments`. Scene also takes it with `aria-ref=`.
+- A WebKit observation walks open shadow roots and frames of the page's own origin, and `scene-node=` acts there. It stops at 20,000 elements or 16 levels and then sets `truncated`. Closed roots and frames of another origin are left out without it. Scene has neither frames nor shadow roots.
+- With `native:true`, an offscreen tab, `press_key` or `upload_file`, WebKit checks the target in the turn that computes the point. The page can still run before the native event arrives. The answer says `dispatched` only when the page script saw the event, and `ambiguous` otherwise.
+- In Scene only a click and typing move focus. A script's `el.click()` does not toggle a checkbox. A click does not submit a form or follow a link. `:focus` and `:checked` rules are not applied. A handler that throws during the click answers `failed`, and the tab asks for a reload.
 - A stale `aria-ref=` or `scene-node=` reference used to answer `operation_failed` in Scene and `javascript` in WebKit. Both now answer `stale_target`.
-- Linux has no scene tools. It rejects `sceneId`, and a `scene-node=` locator is always stale there.
+- Linux has no scene tools. It rejects `sceneId` and `expect`, and a `scene-node=` locator is always stale there. Its answers carry `outcome` for refusals and for actions the page script sends, without `target`. Native input there answers as before.
 
 ## Discover and run
 
@@ -310,7 +335,8 @@ Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)`
 | `preview_compare` | Check report with `comparison: true`, changed `properties`, style `values` or `before` and `after` boxes |
 | `preview_check` | `status`, `pages`, `layouts`, `states`, `actions`, `limited`, `warnings`, `incomplete` and grouped `issues` with selectors, widths and steps |
 | `preview_open`, `preview_navigate`, `preview_resize`, `preview_status` | `tabId`, `url`, `title`, `loading`, `viewport`, `visible`, `backend`, `clockMode`, Scene `reloadRequired` |
-| `preview_act`, `preview_evaluate`, `preview_send` | `value` containing the JSON result |
+| `preview_act` | `value`, `outcome`, `target` and, for native input, `dispatch`. An error carries `error`, `code` and `outcome` |
+| `preview_evaluate`, `preview_send` | `value` containing the JSON result |
 | `preview_snapshot` | Status, `dom`, `accessibilityTree`, `interactiveElements`, `consoleEntries`, `networkEntries`, optional PNG. `save` without `output` writes a temporary PNG and returns `screenshotPath` |
 | `preview_capture`, `film_frames` | `text` and `screenshot` with base64 `data`, `mimeType`, `width`, `height`. With `output`, read `screenshotPath`, `width`, `height` |
 | `preview_trace`, `preview_cookies`, `preview_receive` | Trace returns `consoleEntries` and `networkEntries`. Cookies returns `cookies`. Receive drains `messages` |

@@ -1,7 +1,4 @@
-"""Milestone 2 acceptance cases for the life of an action. They fail until it is built.
-
-    python3 -B tests/future.py           every case must pass
-    python3 -B tests/future.py --known   exits 0 only while the failures are exactly KNOWN
+"""The life of an action, the same on Scene and WebKit.
 
 Every preview_act answer says how far the action got:
 
@@ -32,7 +29,6 @@ import subprocess
 import sys
 
 CLI = Path(os.environ.get('DORMER_CLI', 'build/dormer')).resolve()
-KNOWN = set()
 LOG = """window.hits=[];
 for (const type of ['click','change','focus','blur']) document.addEventListener(type,e=>{
   if (e.target.id) hits.push(type+':'+e.target.id) },true);"""
@@ -172,12 +168,9 @@ def run(backend):
 
 
 if __name__=='__main__':
-    failed = set()
+    failed = False
     for backend in ['scene','wk']:
         for case, problem in run(backend).items():
             print(f"{backend:5} {case:8} {'FAIL  '+str(problem)[:150] if problem else 'pass'}")
-            if problem: failed.add((backend,case))
-    if '--known' in sys.argv[1:]:
-        assert failed==KNOWN, f'Known failures changed. Update KNOWN and the notes above: {sorted(failed^KNOWN)}'
-        print('Interaction baseline unchanged:',len(failed),'known failures')
-    else: sys.exit(1 if failed else 0)
+            failed |= bool(problem)
+    sys.exit(1 if failed else 0)
