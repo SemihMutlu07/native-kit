@@ -127,10 +127,19 @@ def reproduce(site):
             (spacer+button+'<div style="position:fixed;inset:0;background:#fff"></div>','occluded'),
             ('<button id="go" style="position:fixed;top:2000px">Go</button>','could not scroll'),
             ('<button id="go" style="position:absolute;left:-500px">Go</button>','could not scroll'),
-            ('<div style="height:100px;overflow:hidden">'+spacer+button+'</div>','could not scroll'),
-            ('<div style="height:200px;overflow:auto">'+spacer+button+'</div>','nested')]:
+            ('<div style="height:100px;overflow:clip">'+spacer+button+'</div>','could not scroll')]:
         failure = below(markup,'eval 12345\n')
         assert failure.returncode==2 and reason in failure.stderr and not failure.stdout, (markup,failure)
+    # A control inside a box that scrolls needs the box scrolled, then the page. A script can
+    # scroll hidden overflow too. Each scroll is its own step, and history rebuilds both.
+    for overflow in ['auto','hidden']:
+        result = below(spacer+f'<div id="list" style="height:100px;overflow:{overflow}">'+spacer+button+'</div>'+spacer,
+            'timeline\nquery #go\nback\nback\nback\nforward\nforward\nforward\nquery #go\n')
+        lines = result.stdout.splitlines()
+        assert result.returncode==0 and [l.split()[-1] for l in lines[1:7]]==['load','clock','#list','scroll','#go','clock'], (overflow,result)
+        assert lines[3].endswith('scroll #list'), lines
+        first, second = [json.loads(line) for line in lines if line.startswith('{')]
+        assert all(first[k]==second[k] for k in ('contentHash','nodes','clockMs')) and first['nodes'][0]['name']=='Done', (overflow,first)
     (site/'index.html').write_text(HTML)
     for invalid in ['{}', '[]', '{', json.dumps(dict(version=1,issues=[issue])) + ' trailing']:
         saved.write_text(invalid)

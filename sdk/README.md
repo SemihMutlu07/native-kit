@@ -86,7 +86,7 @@ Run `bin/dormer debug ./index.html` on a trusted Scene page. Use `show` to read 
 
 To inspect a saved finding, run `bin/dormer debug ./dist --replay proof/report.json`. It starts with the first issue. Add `--issue 2` to select the second. A reduced `repro.json` works too. Supply the original `--network` file if the check used one.
 
-Scene opens the recorded page, replays clicks and typing, then resizes to the first failing width. Before each action it scrolls the page to bring the control into view, as the checker does, and records that scroll as its own step. Covered controls and controls it cannot reach by scrolling the page still fail. Scene does not scroll nested containers. It advances in 45 ms steps through short simulated requests. Use WebKit’s `check --replay` to confirm the result and for keyboard, select and long-label cases.
+Scene opens the recorded page, replays clicks and typing, then resizes to the first failing width. Before each action it scrolls the control into view as the checker does: each box that scrolls its own content, from the inside out, then the page. Every scroll is its own step. Covered controls and controls no scroll can reach still fail. Scene scrolling moves layout only: pages get no scroll events and read no scroll positions. It advances in 45 ms steps through short simulated requests. Use WebKit’s `check --replay` to confirm the result and for keyboard, select and long-label cases.
 
 ```text
 click #menu

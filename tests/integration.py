@@ -151,6 +151,12 @@ def browser(call, directory, url):
         return call('preview_evaluate',expression=expression)['value']
     assert evaluate('document.querySelector("input").value') == 'café'
     assert evaluate('scrollY') == 120
+    # A locator with no distance brings that element into view, inside its own box first.
+    evaluate('(document.body.insertAdjacentHTML("beforeend",`<div id="list" style="height:60px;overflow:auto">'
+        '<div style="height:500px"></div><i id="deep">x</i></div>`),1)')
+    call('preview_act', action='scroll', locator='#deep')
+    assert evaluate('document.querySelector("#list").scrollTop') > 400
+    call('preview_act', action='scroll', fail=True)
     call('preview_snapshot')
     call('preview_act', action='click', locator=ref, fail=True)
     call('preview_send',message={'hello':42})

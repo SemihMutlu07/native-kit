@@ -69,13 +69,14 @@ impl SceneTab {
         let existing = keys(&original, baseline);
         let active = controls(baseline);
         let start = Instant::now();
-        let (dom, sheets, overrides, transitions, x, y) = (
+        let (dom, sheets, overrides, transitions, x, y, scrolls) = (
             &self.dom,
             &self.sheets,
             &self.overrides,
             &self.transitions,
             self.scroll_x,
             self.scroll_y,
+            &self.scrolls,
         );
         let run = |index: usize| -> Result<Value, Value> {
             if start.elapsed() > Duration::from_secs(3) {
@@ -95,6 +96,7 @@ impl SceneTab {
                     clock_ms: baseline.clock_ms,
                     scroll_x: x,
                     scroll_y: y,
+                    scrolls,
                 },
                 &mut transitions.clone(),
                 &trial,
