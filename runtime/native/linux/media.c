@@ -672,6 +672,58 @@ static int FlushEncoder(Sink *sink, AVCodecContext *encoder) {
     return 1;
 }
 
+// A partial last AVI packet can still carry the final slot's DTS.
+static int AviTruncated(AVIOContext *io) {
+    if (!io || !(io->seekable & AVIO_SEEKABLE_NORMAL)) return 0;
+    int64_t size = avio_size(io);
+    // OpenDML continues the movie in additional RIFF chunks (AVIX).
+    for (int64_t pos = 0; size - pos >= 8; ) {
+        if (avio_seek(io, pos, SEEK_SET) < 0 || avio_rl32(io) != MKTAG('R','I','F','F')) break;
+        unsigned length = avio_rl32(io);
+        if (!length || length == UINT32_MAX) break;
+        if (length > size - pos - 8) return 1;
+        pos += 8LL + length + (length & 1);
+    }
+    return 0;
+}
+
+// A global sidx precedes the first fragment. Its ranges are relative to the end
+// of the box and independent of track clocks, edit lists and presentation delays.
+static int MovTruncated(AVIOContext *io) {
+    if (!io || !(io->seekable & AVIO_SEEKABLE_NORMAL)) return 0;
+    int64_t size = avio_size(io);
+    for (int64_t pos = 0; size - pos >= 8; ) {
+        if (avio_seek(io, pos, SEEK_SET) < 0) break;
+        uint64_t length = avio_rb32(io);
+        unsigned type = avio_rl32(io);
+        if (type == MKTAG('m','o','o','f')) break;
+        if (length == 1) length = avio_rb64(io);
+        if (!length) break;
+        // An edit can end before a missing tail of the media data.
+        if (length > (uint64_t)(size - pos)) return type == MKTAG('m','d','a','t');
+        pos += length;
+        int64_t payload = pos - avio_tell(io);
+        if (payload < 0 || avio_feof(io)) break;
+        if (type != MKTAG('s','i','d','x') || payload < 24) continue;
+        int version = avio_r8(io);
+        if (version > 1 || payload < 24 + 8 * version) continue;
+        // Skip flags, reference ID, timescale and earliest presentation time.
+        if (avio_skip(io, 15 + 4 * version) < 0) break;
+        uint64_t offset = version ? avio_rb64(io) : avio_rb32(io);
+        avio_rb16(io); // reserved
+        unsigned count = avio_rb16(io);
+        if (pos - avio_tell(io) != 12 * count) continue;
+        uint64_t bytes = 0;
+        for (unsigned i = 0; i < count; i++) {
+            bytes += avio_rb32(io) & 0x7fffffff;
+            avio_rb64(io); // duration and access point
+        }
+        uint64_t available = size - pos;
+        if (bytes && !avio_feof(io) && (offset > available || bytes > available - offset)) return 1;
+    }
+    return 0;
+}
+
 static JVal *TranscodeRun(Video *video, JVal *args, const char *path, const char *temp,
                           const char *codecName, int64_t bitrate, int vaapi, char **outReason) {
     AVFormatContext *input = video->format;
@@ -783,7 +835,7 @@ static JVal *TranscodeRun(Video *video, JVal *args, const char *path, const char
             if (avcodec_open2(adec, adecoder, NULL) < 0) { reason = g_strdup("Cannot open audio decoder"); goto failed; }
         }
     }
-    int64_t video_packets = 0;
+    int64_t video_packets = 0, last_dts = AV_NOPTS_VALUE;
     double packet_end = 0;
     // Matroska declares the end of the longest track. Transport stream durations are estimates.
     int matroska = av_match_name("matroska", input->iformat->name);
@@ -817,6 +869,7 @@ static JVal *TranscodeRun(Video *video, JVal *args, const char *path, const char
         }
         if (packet->stream_index == video->video_index) {
             video_packets++;
+            last_dts = packet->dts;
             int sent = avcodec_send_packet(vdec, packet);
             if (sent < 0 && sent != AVERROR(EAGAIN)) { reason = g_strdup("Cannot decode video"); av_packet_unref(packet); goto failed; }
             if (sent >= 0)
@@ -849,8 +902,22 @@ static JVal *TranscodeRun(Video *video, JVal *args, const char *path, const char
             if (!WriteReady(&sink)) goto failed;
         }
     }
-    // MP4 edit lists can hide samples from the decoder even when all packets were read.
-    if (sink.vpts == AV_NOPTS_VALUE || video_packets < vstream->nb_frames ||
+    // MOV's sample index reflects edit lists but only includes fragments we read.
+    int mov = av_match_name("mov", input->iformat->name);
+    int64_t expected = vstream->nb_frames;
+    if (mov) {
+        // Zero-size samples have index entries but no packets.
+        int entries = avformat_index_get_entries_count(vstream);
+        expected = 0;
+        for (int i = 0; i < entries; i++)
+            if (avformat_index_get_entry(vstream, i)->size > 0) expected++;
+    }
+    int missing = video_packets < expected;
+    // AVI counts empty slots in its header. The demuxer skips them but advances DTS.
+    if (missing && av_match_name("avi", input->iformat->name) && last_dts >= expected - 1)
+        missing = AviTruncated(input->pb);
+    if (sink.vpts == AV_NOPTS_VALUE || missing ||
+        (mov && expected != vstream->nb_frames && MovTruncated(input->pb)) ||
         (matroska && packet_end + 0.5 < input->duration / (double)AV_TIME_BASE)) {
         reason = g_strdup("Video ended before its declared length");
         goto failed;

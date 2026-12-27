@@ -379,11 +379,75 @@ def media(call, tmp, clip):
         run('ffmpeg','-v','error','-f','lavfi','-i','testsrc2=s=96x64:r=10:d=10',
             '-c:v','libx264','-bf','0','-g','10','-movflags','+faststart',str(full))
         run('ffmpeg','-v','error','-i',str(full),'-c','copy',str(tmp/'full.mkv'))
-        for source, keep in [(full,50),(full,99),(tmp/'full.mkv',50)]:
-            packets = json.loads(run('ffprobe','-v','error','-show_entries','packet=pos','-of','json',str(source)))['packets']
-            short = tmp/f'short-{keep}{source.suffix}'
-            short.write_bytes(source.read_bytes()[:int(packets[keep]['pos'])])
-            output = tmp/'incomplete.mp4'
+        fragmented = tmp/'fragmented.mp4'
+        run('ffmpeg','-v','error','-i',str(full),'-c','copy',
+            '-movflags','+frag_keyframe+empty_moov+global_sidx+default_base_moof',str(fragmented))
+        # A zero-size sample stays in the index but yields no packet.
+        empty = tmp/'empty-sample.mp4'
+        data = bytearray(full.read_bytes())
+        sizes = data.index(b'stsz')+8
+        assert struct.unpack_from('>II',data,sizes) == (0,100)
+        struct.pack_into('>I',data,sizes+8+99*4,0)
+        empty.write_bytes(data)
+        # The edit shifts packet times back half a second but leaves the segment index unchanged.
+        indexed = tmp/'indexed.mp4'
+        run('ffmpeg','-v','error','-ss','1.5','-i',str(full),'-c','copy',
+            '-movflags','+frag_keyframe+delay_moov+global_sidx+default_base_moof',str(indexed))
+        # A global index describes byte ranges even when its timestamps differ from the video clock.
+        bframes = tmp/'bframes.mp4'
+        run('ffmpeg','-v','error','-i',str(full),'-c:v','libx264','-g','10','-bf','3',str(bframes))
+        for source, delay, flags in [(full,'0.04','+cmaf'),(full,'0.04','+dash+negative_cts_offsets'),
+                                     (bframes,'0.7','+cmaf')]:
+            delayed = tmp/f'delayed-{source.stem}{flags}.mp4'
+            run('ffmpeg','-v','error','-itsoffset',delay,'-i',str(source),'-c','copy',
+                '-movflags',flags+'+frag_keyframe+global_sidx',str(delayed))
+            encoded(call('media_transcode',path=str(delayed),output=str(delayed.with_suffix('.out.mp4')),codec='h264'))
+        clock, audio_index = tmp/'clock.mp4', tmp/'audio-index.mp4'
+        data = bytearray(fragmented.read_bytes())
+        index = data.index(b'sidx')
+        entries = index+28+8*data[index+4]  # Version 1 uses two 64-bit fields.
+        struct.pack_into('>I',data,index+12,90000)
+        for i in range(struct.unpack_from('>H',data,entries-2)[0]):
+            struct.pack_into('>I',data,entries+4+i*12,90000)  # Each fragment lasts one second.
+        clock.write_bytes(data)
+        run('ffmpeg','-v','error','-i',str(full),'-f','lavfi','-i','sine=d=12',
+            '-c:v','copy','-c:a','aac','-movflags','+dash+global_sidx',str(audio_index))
+        # Leave only the longer audio track's index.
+        data = audio_index.read_bytes()
+        assert data.count(b'sidx') == 2
+        audio_index.write_bytes(data.replace(b'sidx',b'free',1))
+        # MP3 delay leaves an empty video slot after the first AVI frame.
+        avi = tmp/'skip.avi'
+        run('ffmpeg','-v','error','-f','lavfi','-i','testsrc2=s=96x64:r=25:d=2',
+            '-f','lavfi','-i','sine=d=2','-c:v','mpeg4','-c:a','mp3',str(avi))
+        # OpenDML can continue in a second RIFF chunk after the last video packet.
+        multi = tmp/'multi.avi'
+        multi.write_bytes(avi.read_bytes()+struct.pack('<4sI8sI4s',b'RIFF',16,b'AVIXLIST',4,b'movi'))
+        # End playback at three seconds but keep all ten seconds of media samples.
+        early = tmp/'early.mp4'
+        data = bytearray(full.read_bytes())
+        for box, offset in [(b'mvhd',20),(b'tkhd',24),(b'elst',12)]:
+            pos = data.index(box)+offset
+            assert struct.unpack_from('>I',data,pos)[0] == 10000
+            struct.pack_into('>I',data,pos,3000)
+        early.write_bytes(data)
+        # The edit ends well before the missing byte of media data.
+        cuts = [(early,-1),(multi,-1)]
+        for source, keep in [(full,50),(full,99),(tmp/'full.mkv',50),(fragmented,50),(avi,49)]:
+            packets = json.loads(run('ffprobe','-v','error','-select_streams','v','-show_entries',
+                                     'packet=pos,size','-of','json',str(source)))['packets']
+            end = int(packets[keep]['pos'])
+            if source == fragmented:
+                # Drop whole fragments so only the global index reveals the missing tail.
+                end = source.read_bytes().rindex(b'moof',0,end)-4
+            if source == avi:
+                # A partial final packet can still have the expected timestamp.
+                cuts.append((source,end+int(packets[keep]['size'])//2))
+            cuts.append((source,end))
+        output = tmp/'incomplete.mp4'
+        for source, end in cuts:
+            short = tmp/f'short-{end}-{source.name}'
+            short.write_bytes(source.read_bytes()[:end])
             call('media_transcode',path=str(short),output=str(output),codec='h264',fail=True)
             assert not output.exists()
         # An edit list hides the first second of a four-second GOP.
@@ -417,6 +481,9 @@ def media(call, tmp, clip):
             '-c:v','libx264','-bf','0',str(small))
         resize.write_bytes(transport.read_bytes()+small.read_bytes())
         for source, frames, start, duration, audio in [
+            (avi,50,0,2.04,2.04), (multi,50,0,2.04,2.04), (early,30,0,3,None),
+            (fragmented,100,0,10,None), (empty,99,0,9.9,None),
+            (indexed,90,0,8.5,None), (clock,100,0,10,None), (audio_index,100,0,10,12),
             (trimmed,90,0,3,None), (longer,20,0,2,4), (late,20,1,2,2), (cut,90,.8,9,None),
             (gap,69,0,10,None), (sparse,11,0,10,None), (audio_gap,150,0,15,15), (resize,120,0,12,None)
         ]:
