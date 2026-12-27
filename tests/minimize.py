@@ -21,7 +21,7 @@ class Evidence(HTMLParser):
                 'code col colgroup dd del details div dl dt em fieldset figure figcaption footer form h1 h2 h3 h4 h5 '
                 'h6 header hr i img input label legend li main mark menu nav ol output p pre section select small '
                 'span strong sub summary sup table tbody td textarea tfoot th thead time tr u ul wbr').split())
-    names = {'class','id','width','height','colspan','rowspan','tabindex','style','dir','type','href','open','role'}
+    names = {'class','id','width','height','colspan','rowspan','tabindex','style','dir','type','href','open','role','hidden'}
     meta = 0
 
     def handle_starttag(self, tag, attrs):
@@ -155,6 +155,41 @@ def hostile(root, page):
     assert any(i['selector']=='#lost' and i['check']=='offscreen' for i in check(folder/issue['html'])['issues'])
 
 
+def positions(root, page):
+    # A control without an id is found by its position among siblings of the
+    # same tag. Dropping a hidden sibling must not let a neighbour answer for it.
+    page.write_text('''<!doctype html><style>button {position:absolute;width:100px}</style>
+        <div><button hidden>A</button><button style="left:1800px">B</button><button style="left:1900px">C</button></div>''')
+    folder = root/'positions'
+    report = check(page,'--save',folder,'--minimize')
+    found = {i['selector']:i['detail'] for i in report['issues'] if i['check']=='offscreen'}
+    cases = [i for i in report['minimized'] if i['check']=='offscreen']
+    assert len(found)==len(cases)==2 and len(set(found.values()))==2, report
+    for issue in cases:
+        saved = audit(folder/issue['html'])
+        again = {i['selector']:i['detail'] for i in check(folder/issue['html'])['issues'] if i['check']=='offscreen'}
+        assert again.get(issue['selector'])==found[issue['selector']], (issue,again,saved)
+
+
+def form_names(root, page):
+    # A form exposes its controls by name and id, which shadows its own DOM API.
+    # Ordinary names must not corrupt the copy. Hostile ones must never cost the report.
+    page.write_text('''<!doctype html><form style="position:absolute;left:1800px" dir="rtl">
+        <input name="style" aria-label="s"><input name="dir" aria-label="d"><input name="id" aria-label="i">
+        <button id="remove" type="button">Remove</button><button id="lost" type="button">Lost</button></form>''')
+    folder = root/'names'
+    report = check(page,'--save',folder,'--minimize')
+    issue = next(i for i in report['minimized'] if i['selector']=='#lost' and i['check']=='offscreen')
+    saved = audit(folder/issue['html'])
+    assert 'object' not in saved and 'left: 1800px' in saved, saved
+    for number, name in enumerate(['matches','hasAttribute','getAttribute','childNodes']):
+        page.write_text(f'''<!doctype html><form><input name="{name}" aria-label="n">
+            <button id="lost" type="button" style="position:absolute;left:1800px">Lost</button></form>''')
+        folder = root/f'clobber{number}'
+        report = check(page,'--save',folder,'--minimize')
+        assert any(i['selector']=='#lost' for i in report['minimized']) and (folder/'repro.json').exists(), (name,report)
+
+
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     page = root/'index.html'
@@ -199,4 +234,6 @@ with tempfile.TemporaryDirectory() as directory:
     private_layout(root,page)
     masked_text(root,page)
     hostile(root,page)
+    positions(root,page)
+    form_names(root,page)
 print('Minimized HTML, CSS, shortest path, redaction, hostile markup and replay passed')

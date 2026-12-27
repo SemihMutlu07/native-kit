@@ -30,7 +30,9 @@ fn minimize_script() -> str {
                     inspect(doc, example);
                     if (!probe.found) continue;
                     if (options.save && !['script_error', 'rejection', 'resource'].includes(check)) {
-                        const source = reduceLayout(doc, example);
+                        // A page can shadow DOM methods on its forms. Lose the copy, never the report.
+                        let source;
+                        try { source = reduceLayout(doc, example); } catch {}
                         if (source) {
                             if (!examples.has(source))
                                 examples.set(source, await window.webkit.messageHandlers.evidence.postMessage(source));
@@ -71,9 +73,14 @@ fn minimize_script() -> str {
                 const value = from.getAttribute(key);
                 if (/^-?\d{1,6}%?$/.test(value)) to.setAttribute(key,value);
             }
-            const css = from.style.cssText;
-            if (css && safeCSS(css)) to.style.cssText = css;
-            if (from.dir) to.dir = from.dir;
+            // Read attributes. A form control named style or dir shadows the property.
+            const css = from.getAttribute('style');
+            if (css) {
+                to.style.cssText = css;
+                if (!safeCSS(to.style.cssText)) to.removeAttribute('style');
+            }
+            const dir = from.getAttribute('dir');
+            if (/^(ltr|rtl|auto)$/i.test(dir)) to.setAttribute('dir',dir);
             if (from.matches('input[type],button[type]')) to.type = from.type;
             if (from.matches('a[href]')) to.href = '#';
             if (from.matches('details[open]')) to.open = true;
@@ -93,13 +100,17 @@ fn minimize_script() -> str {
                     to.append(child.data);
                     continue;
                 }
-                if (child.namespaceURI !== root.namespaceURI || !tags.has(child.localName) ||
-                    child.matches('[hidden],[inert],[aria-hidden=true],input[type=hidden]')) continue;
-                const css = source.defaultView.getComputedStyle(child);
-                if (css.display==='none' || css.visibility!=='visible' || css.opacity==='0' || css.contentVisibility==='hidden') continue;
+                if (child.namespaceURI !== root.namespaceURI || !tags.has(child.localName)) continue;
                 const el = clean.createElement(child.localName);
                 to.append(el);
-                pending.push([child,el]);
+                const css = source.defaultView.getComputedStyle(child);
+                if (child.matches('[hidden],[inert],[aria-hidden=true],input[type=hidden]') || css.display==='none' ||
+                    css.visibility!=='visible' || css.opacity==='0' || css.contentVisibility==='hidden') {
+                    // Selectors count siblings of one tag and prefer a unique id. Leave an
+                    // empty shell so a dropped node cannot hand its place to a neighbour.
+                    el.hidden = true;
+                    if (child.hasAttribute('id')) el.id = child.getAttribute('id');
+                } else pending.push([child,el]);
             }
         }
         let rules = [];
@@ -119,10 +130,12 @@ fn minimize_script() -> str {
         frame.style.border = 'none';
         document.body.replaceChildren(frame);
         const doc = frame.contentDocument;
+        let target;
+        // The same selector must keep naming the same element, not a sibling that took its place.
         const verify = () => {
             probe.found = false;
             inspect(doc, example);
-            return probe.found;
+            return probe.found && (!target || doc.querySelector(example.selector) === target);
         };
         const load = markup => {
             doc.open();
@@ -132,7 +145,7 @@ fn minimize_script() -> str {
             return verify();
         };
         if (!load('<!doctype html>'+root.outerHTML)) return;
-        const target = doc.querySelector(example.selector);
+        target = doc.querySelector(example.selector);
         if (!target) return;
         // Delete groups first, then individual siblings and style rules.
         function shrink(items, remove) {
@@ -150,7 +163,7 @@ fn minimize_script() -> str {
         shrink(nodes, (i,n) => {
             const chunk=nodes.slice(i,i+n).filter(el=>el.isConnected);
             const positions=chunk.map(el=>[el,el.parentNode,el.nextSibling]);
-            for (const el of chunk) el.remove();
+            for (const el of chunk) Element.prototype.remove.call(el);
             return () => {for (const [el,parent,next] of positions.reverse()) parent.insertBefore(el,next);};
         });
         // Ids, classes and inline styles stay only where the finding depends on them.
@@ -176,6 +189,8 @@ fn minimize_script() -> str {
             return () => {output.textContent = previous;};
         });
         const html = '<!doctype html>'+doc.documentElement.outerHTML;
+        // Reloading replaces every node, so the selector and the fixed point carry the identity.
+        target = null;
         if (new TextEncoder().encode(html).length <= 131072 && load(html) &&
             html === '<!doctype html>'+doc.documentElement.outerHTML) return html;
     }
