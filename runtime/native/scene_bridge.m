@@ -146,7 +146,7 @@ static NSString *const WKSceneScript = @
     "  return typeof value === 'function' ? value.bind(node) : value; }});"
     "const scene = globalThis[Symbol.for('dormer.scene')] ||= (() => {"
     "  const roles = {__proto__:null,a:'link',button:'button',textarea:'textbox',select:'combobox',"
-    "    img:'img',nav:'navigation',main:'main',li:'listitem',ul:'list',ol:'list',"
+    "    img:'img',nav:'navigation',main:'main',article:'article',li:'listitem',ul:'list',ol:'list',"
     "    h1:'heading',h2:'heading',h3:'heading',h4:'heading',h5:'heading',h6:'heading'};"
     "  const inputRoles = {checkbox:'checkbox',radio:'radio',button:'button',submit:'button',range:'slider'};"
     // Both directions are weak, so a key never keeps an element alive.
@@ -183,7 +183,9 @@ static NSString *const WKSceneScript = @
     "    const node = safe(el), ids = (node.getAttribute('aria-labelledby') || '').match(/\\S+/g) || [];"
     "    const written = ids.slice(0,32).map(id => safe(document).getElementById(id)).filter(Boolean).map(words).join(' ').trim() ||"
     "      (node.getAttribute('aria-label') || '').trim() || Array.from(node.labels || [], words).join(' ').trim() || (node.alt || '').trim();"
-    "    return {name:clip(written || (node.innerText || node.placeholder || node.title || '').trim()), labelled:!!written};"
+    // One space for any run of white space, as in Scene. Bound the text before the search.
+    "    const text = written || node.innerText || node.placeholder || node.title || '';"
+    "    return {name:clip(text.slice(0,4096).replace(/\\s+/g,' ').trim()), labelled:!!written};"
     "  };"
     // What the control says about itself, never what is typed in it. The keys and the order of
     // sources are Scene's. The properties are live, so a choice made by script or by hand counts.

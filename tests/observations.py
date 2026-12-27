@@ -107,11 +107,15 @@ def names(call, backend):
         ('<label for=t>One</label><label for=t>Two</label><input id=t>','One Two','One Two'),
         ('<ul id=t aria-label=" "><li>One</li></ul>','One',''),
         ('<div id=t><p>Text</p></div>','Text',''),
+        ('<button id=t>Save<br>it \n now</button>','Save it now','Save it now'),
     ]:
         body(call,markup)
         found = node(call,'#t')
         assert found['name']==name and 'labelled' not in found, (backend,markup,found)
         assert row(call('scene_query',compact=True),found['nodeKey'])['name']==compact, (backend,markup)
+    for tag, role in [('article','article'),('nav','navigation'),('main','main'),('li','listitem'),('h3','heading'),('section','generic')]:
+        body(call,f'<{tag} id=t>Text</{tag}>')
+        assert node(call,'#t')['role']==role, (backend,tag)
     # A value typed or set in a field is never part of a name.
     if backend=='wk':
         for style in ('','display:none'):
@@ -445,7 +449,8 @@ def hostile(call):
         body(call,'<button></button>')
         run(call,"const b=document.querySelector('button'),t="+json.dumps(text)+";b.id=t;b.setAttribute('role',t);b.setAttribute('aria-label',t)")
         now, = [n for n in call('scene_query')['nodes'] if n['tag']=='button']
-        assert now['name']==text.strip()[:256] and now['role']==text[:256], str(now)[:900]
+        # A name has one space for any run of white space. A role is kept as written.
+        assert now['name']==' '.join(text.split())[:256] and now['role']==text[:256], str(now)[:900]
     run(call,"document.body.append(document.createElement('t'.repeat(1500000)));document.body.lastChild.textContent='Long'")
     assert call('scene_query')['nodes'][-1]['tag']=='t'*256
     run(call,"document.body.lastChild.remove();document.querySelector('button').setAttribute('aria-label','a\\ud800b')")
