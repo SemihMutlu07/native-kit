@@ -11,7 +11,7 @@ pub fn tools(macos: bool) -> Vec<contract.Tool> {
     let action = "Target a CSS locator, aria-ref= ID or x/y. Type takes text and optional clear. Scroll by deltaX/deltaY, or pass only a locator to bring it into view. Key chords use key and modifiers. Select by value. Upload relative to uploadRoot."
     if macos {
         acting.push("sceneId")
-        action = "$action With a scene-node= or aria-ref= locator, sceneId rejects a target that has changed since that observation."
+        action = "$action A scene-node= locator takes a nodeKey from scene_query. Add sceneId to reject a target that has changed since that observation. Scene takes sceneId with aria-ref= too."
     }
     let list = [
         contract.Tool { name: "preview_open", description: move opening, required: ["url"], optional: move options },

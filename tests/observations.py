@@ -272,6 +272,97 @@ def references(call, root):
     call('preview_close')
 
 
+def observed(call, root):
+    """sceneId holds a reference to what the caller saw. The page can put another item in an element it keeps."""
+    (Path(root)/'index.html').write_text('<button>Go</button>')
+    call('preview_open',url='kit://app/index.html',root=str(root),backend='wk')
+    log = """window.hits=[];for(const type of ['mousedown','click','dblclick','contextmenu','focusin','mouseover','input','keydown','wheel'])
+        document.addEventListener(type,()=>hits.push(type),true)"""
+    run(call,log)
+    setup = '<ul><li id=item><button id=b aria-pressed=false>Archive A</button></li></ul><p>Text</p>'
+    body(call,setup)
+    keys = {s:node(call,s)['nodeKey'] for s in ('#b','#item')}
+    seen = call('scene_query',compact=True)['sceneId']
+    def act(code=None, target='#b', since=None, **args):
+        run(call,'hits.length=0;document.activeElement.blur()')
+        args = dict(dict(action='click',locator='scene-node='+keys[target],sceneId=since or seen),**args)
+        r = call('preview_act',fail=code is not None,**args)
+        hits = run(call,'return hits')
+        assert r.get('code')==code and bool(hits)==(code is None), (args,r,hits)
+        return r.get('error')
+    def change(script): run(call,"const b=document.getElementById('b');"+script)
+    changed = 'Target has changed since that observation'
+    for native in (False,True):
+        change("document.body.prepend('Above',document.createElement('hr'))")
+        act(native=native)
+        for edit, undo, why in [
+            ("b.textContent='Archive B'","b.textContent='Archive A'",changed),
+            ("b.setAttribute('aria-pressed','true')","b.setAttribute('aria-pressed','false')",changed),
+            ("b.setAttribute('aria-expanded','true')","b.removeAttribute('aria-expanded')",changed),
+            ("b.setAttribute('role','tab')","b.removeAttribute('role')",changed),
+            ("b.disabled=true","b.disabled=false",changed),
+            ("b.hidden=true","b.hidden=false",'Missing or stale target'),
+            ("window.p=b.parentNode;b.remove()","p.append(window.k)",'Missing or stale target'),
+        ]:
+            change('window.k=b;'+edit)
+            assert act('stale_target',native=native)==why, edit
+            run(call,"const b=window.k;"+undo)
+            act(native=native)
+    # The compact row of a plain container has no name, but the item in it has changed.
+    act(target='#item')
+    change("b.textContent='Archive C'")
+    for action in ('click','hover','double_click','right_click','type','scroll','press_key','select_option'):
+        for native in (False,True):
+            for target in keys:
+                assert act('stale_target',target=target,action=action,text='x',key='Enter',value='x',native=native)==changed, action
+    change("b.textContent='Archive A'")
+    # Not in that observation, not an observation, another tab's, another engine's.
+    body(call,setup+'<button id=n>New</button>')
+    keys['#n'] = node(call,'#n')['nodeKey']
+    assert act('stale_target',target='#n')=='Target was not in that observation'
+    expired = 'Observation has expired or belongs to another document'
+    assert act('stale_target',since='wk_999999')==expired
+    call('preview_open',tabId='other',url='about:blank',backend='wk')
+    call('preview_open',tabId='scene',**options('scene'))
+    for tab in ('other','scene'):
+        assert act('stale_target',since=call('scene_query',tabId=tab)['sceneId'])==expired
+        call('preview_close',tabId=tab)
+    # Only a scene-node= key is checked here. An aria-ref= comes from a snapshot, which is no observation.
+    ref = call('preview_snapshot')['interactiveElements'][0]['locator']
+    assert 'scene-node=' in act('invalid_arguments',locator=ref)
+    act('invalid_arguments',locator='#b')
+    # Focus is ours, so what it opens does not make the target stale. Another item in its place does.
+    body(call,'<input id=t role=combobox aria-expanded=false aria-label=Find>')
+    keys['#t'] = node(call,'#t')['nodeKey']
+    for focus, code in [("this.setAttribute('aria-expanded','true')",None),("this.setAttribute('aria-label','Other')",'stale_target')]:
+        for action in ('type','click','press_key'):
+            run(call,"const t=document.querySelector('#t');t.setAttribute('aria-expanded','false');t.setAttribute('aria-label','Find');t.value='';t.removeAttribute('onfocus')")
+            since = call('scene_query')['sceneId']
+            run(call,"document.querySelector('#t').setAttribute('onfocus',"+json.dumps(focus)+");hits.length=0")
+            r = call('preview_act',action=action,locator='scene-node='+keys['#t'],sceneId=since,native=False,
+                     text='x',key='Enter',fail=code is not None)
+            assert r.get('code')==code, (action,r)
+            assert ({'input','click','keydown'} & set(run(call,'return hits'))==set())==(code is not None), action
+            run(call,'document.activeElement.blur()')
+    # Text cut to 256 characters, or that JSON would change, still compares equal to itself.
+    for text in ('\U0001f600'*400,'"\\\n</script>\u2028','x'*9000):
+        body(call,'<button id=b></button>')
+        run(call,"document.querySelector('#b').setAttribute('aria-label',"+json.dumps(text)+"+'\\ud800')")
+        keys['#b'] = node(call,'#b')['nodeKey']
+        act(since=call('scene_query',compact=True)['sceneId'])
+    # A reload ends every reference to the old document, and so does falling out of the history.
+    since = call('scene_query')['sceneId']
+    call('preview_reload')
+    run(call,log)
+    assert act('stale_target',since=since)==expired
+    keys['#b'] = node(call,'button')['nodeKey']
+    since = call('scene_query')['sceneId']
+    act(since=since)
+    for _ in range(64): call('scene_query',selector='button')
+    assert act('stale_target',since=since)==expired
+    call('preview_close')
+
+
 def hostile(call):
     """The scripts run in a private content world. A page must not reach what they hold, and a child
     named like a DOM member must not mislead them: forms, documents and windows expose those names there too."""
@@ -317,17 +408,22 @@ def hostile(call):
     run(call,"document.forms.f.addEventListener('click',()=>{window.hit=(window.hit||0)+1})")
     form = node(call,'form')
     assert (form['tag'],form['name'],form['interactive'],form['disabled'])==('form','Search',True,False), form
+    since = call('scene_query')['sceneId']
     parents = {n['parent'] for n in call('scene_query')['nodes'] if n['tag']=='input'}
     assert parents=={n['id'] for n in call('scene_query')['nodes'] if n['nodeKey']==form['nodeKey']}, parents
     ref, = [e['locator'] for e in call('preview_snapshot')['interactiveElements'] if e['tag']=='form']
     for native in (False,True):
         call('preview_act',action='click',locator='#f',native=native)
         call('preview_act',action='click',locator=ref,native=native)
-    assert run(call,'return window.hit')==4
+        call('preview_act',action='click',locator='scene-node='+form['nodeKey'],sceneId=since,native=native)
+    assert run(call,'return window.hit')==6
+    run(call,"document.forms.f.setAttribute('aria-label','Other')")
+    late = call('preview_act',action='click',locator='scene-node='+form['nodeKey'],sceneId=since,fail=True)
+    assert late['code']=='stale_target' and run(call,'return window.hit')==6, late
     run(call,'window.gone=document.forms.f;gone.remove()')
     for locator in (ref,'scene-node='+form['nodeKey']):
         assert call('preview_act',action='click',locator=locator,fail=True)['code']=='stale_target'
-    assert run(call,'return window.hit')==4
+    assert run(call,'return window.hit')==6
     call('preview_reload')
     # A tag or a role is a plain word, even when an object has a member of that name.
     body(call,'<constructor>One</constructor><p role=constructor>Two</p>')
@@ -354,5 +450,6 @@ if __name__=='__main__':
         with tempfile.TemporaryDirectory() as root:
             documents(call,Path(root).resolve())
             references(call,Path(root).resolve())
+            observed(call,Path(root).resolve())
         hostile(call)
     print('WebKit keeps its state out of reach of the page')

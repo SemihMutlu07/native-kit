@@ -66,6 +66,11 @@ void Input(DMRTab *tab, Object args, NSString *script, Reply done) {
     double timeoutMs = [args[@"timeoutMs"] ?: @15000 doubleValue];
     double expiry = NSProcessInfo.processInfo.systemUptime + timeoutMs/1000;
     NSMutableDictionary *options = args.mutableCopy;
+    if (args[@"sceneId"]) {
+        Object observed = WKObservedTarget(tab,args);
+        if (observed[@"error"]) return done(observed);
+        options[@"observed"] = observed;
+    }
     options[@"deadlineMs"] = @(NSDate.date.timeIntervalSince1970 * 1000 + timeoutMs);
     NSString *action = args[@"action"];
     BOOL upload = [action isEqual:@"upload_file"];

@@ -38,6 +38,7 @@ void CheckPages(Object args, NSString *script, Reply done);
 - (Object)prepareUpload:(NSString *)name;
 @end
 void ForgetWKScenes(NSString *key);
+Object WKObservedTarget(DMRTab *tab, Object args);
 Object SceneRustCall(NSString *name, Object args);
 void DispatchScene(NSString *name, Object args, Reply done);
 DMRTab *DMRTabForKey(NSString *key);

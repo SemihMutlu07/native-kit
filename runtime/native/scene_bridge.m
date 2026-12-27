@@ -122,6 +122,20 @@ static void RememberScene(Object frame) {
     }
 }
 
+// What the observation in sceneId recorded about the target, or why it cannot be used.
+// The page script compares it with the element in the turn that acts.
+Object WKObservedTarget(DMRTab *tab, Object args) {
+    if (![args[@"locator"] hasPrefix:@"scene-node="])
+        return Problem(@"invalid_arguments", @"On WebKit sceneId requires a scene-node= locator");
+    Object frame = wkScenes[args[@"sceneId"]];
+    if (![frame[@"tabId"] isEqual:tab.key])
+        return Problem(@"stale_target", @"Observation has expired or belongs to another document");
+    NSString *key = [args[@"locator"] substringFromIndex:11];
+    for (Object node in frame[@"nodes"])
+        if ([node[@"nodeKey"] isEqual:key]) return @{@"documentId":frame[@"documentId"], @"node":node};
+    return Problem(@"stale_target", @"Target was not in that observation");
+}
+
 // Runs in the private content world. What it keeps there is under a symbol: a page can name an
 // element or a frame after any string property of the window, in every world.
 static NSString *const WKSceneScript = @
@@ -194,7 +208,13 @@ static NSString *const WKSceneScript = @
     "      if (!el || !safe(el).isConnected) elements.delete(key);"
     "    }"
     "  };"
-    "  return {documentId:prefix, elements, sweep, keyOf, look, nameOf, stateOf};"
+    // Whether an element still reads as an observation recorded it. The box may move.
+    "  const same = (el, seen, before, ignoreState) => {"
+    "    const now = {...seen, ...nameOf(el)}, state = stateOf(el);"
+    "    return ['tag','role','name','interactive','disabled'].every(field => now[field]===before[field]) &&"
+    "      (ignoreState || ['expanded','pressed','checked','selected','filled'].every(key => state[key]===before.state?.[key]));"
+    "  };"
+    "  return {documentId:prefix, elements, sweep, keyOf, look, nameOf, stateOf, same};"
     "})();"
     "scene.sweep();"
     "const nodes = [], labelled = [];"
