@@ -90,6 +90,36 @@ def node(call, selector):
     return found
 
 
+def row(frame, key, field='nodes'):
+    return next((n for n in frame[field] if n['nodeKey']==key),None)
+
+
+def names(call, backend):
+    """Both engines name these the same way. A compact row leaves gathered text to the children."""
+    call('preview_open',**options(backend))
+    for markup, name, compact in [
+        ('<nav id=t aria-label=Primary><a href="#x">Home</a></nav>','Primary','Primary'),
+        ('<section id=t aria-labelledby=title><h2 id=title><b>Team</b></h2></section>','Team','Team'),
+        ('<section id=t aria-label=Other aria-labelledby="title none more"><h2 id=title>Team</h2><i id=more>A</i></section>','Team A','Team A'),
+        ('<section id=t aria-label=Other aria-labelledby=none><h2>Team</h2></section>','Other','Other'),
+        ('<label for=t>Keep it</label><button id=t disabled><i>Save</i></button>','Keep it','Keep it'),
+        ('<label for=t>One</label><label for=t>Two</label><input id=t>','One Two','One Two'),
+        ('<ul id=t aria-label=" "><li>One</li></ul>','One',''),
+        ('<div id=t><p>Text</p></div>','Text',''),
+    ]:
+        body(call,markup)
+        found = node(call,'#t')
+        assert found['name']==name and 'labelled' not in found, (backend,markup,found)
+        assert row(call('scene_query',compact=True),found['nodeKey'])['name']==compact, (backend,markup)
+    # A value typed or set in a field is never part of a name.
+    if backend=='wk':
+        for style in ('','display:none'):
+            body(call,f'<div id=l style="{style}">Note <textarea>private</textarea></div><p id=t aria-labelledby=l>Text</p>')
+            assert 'private' not in json.dumps(call('scene_query')), style
+            assert node(call,'#t')['name']==('Text' if style else 'Note')
+    call('preview_close')
+
+
 def hostile(call):
     """The scripts run in a private content world. A page must not reach what they hold, and a child
     named like a DOM member must not mislead them: forms, documents and windows expose those names there too."""
@@ -161,6 +191,8 @@ def hostile(call):
 if __name__=='__main__':
     for engine in ['scene','wk']:
         check(engine)
+        with session() as call:
+            names(call,engine)
     with session() as call:
         hostile(call)
     print('WebKit keeps its state out of reach of the page')

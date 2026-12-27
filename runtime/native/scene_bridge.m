@@ -156,13 +156,21 @@ static NSString *const WKSceneScript = @
     "      ['button','link','textbox','radio','checkbox','combobox','slider'].includes(role);"
     "    return {tag, role, box:{x:r.x,y:r.y,w:r.width,h:r.height}, interactive, disabled:node.matches(':disabled'), focusable};"
     "  };"
+    // A hidden label still names its target, but its text would include the value of a text area.
+    "  const words = el => {"
+    "    const node = safe(el), hidden = !node.getClientRects().length;"
+    "    return hidden && (node.localName==='textarea' || node.querySelector('textarea')) ? '' : (node.innerText ?? node.textContent).trim();"
+    "  };"
+    // The name, and whether the page wrote it for this element rather than in its contents.
     "  const nameOf = el => {"
-    "    const node = safe(el);"
-    "    return clip((node.getAttribute('aria-label') || node.labels?.[0]?.innerText || node.alt || node.innerText || node.placeholder || node.title || '').trim());"
+    "    const node = safe(el), ids = (node.getAttribute('aria-labelledby') || '').match(/\\S+/g) || [];"
+    "    const written = ids.slice(0,32).map(id => safe(document).getElementById(id)).filter(Boolean).map(words).join(' ').trim() ||"
+    "      (node.getAttribute('aria-label') || '').trim() || Array.from(node.labels || [], words).join(' ').trim() || (node.alt || '').trim();"
+    "    return {name:clip(written || (node.innerText || node.placeholder || node.title || '').trim()), labelled:!!written};"
     "  };"
     "  return {documentId:prefix, keyOf, look, nameOf};"
     "})();"
-    "const nodes = [];"
+    "const nodes = [], labelled = [];"
     "const ids = new WeakMap();"
     "const walker = safe(document).createTreeWalker(document, 1);"
     "let budget = 20000;"
@@ -171,15 +179,16 @@ static NSString *const WKSceneScript = @
     "  const seen = scene.look(el);"
     "  if (!seen || (interactiveOnly && !seen.interactive) || (role && seen.role !== role)) continue;"
     "  if (selector) { try { if (!safe(el).matches(selector)) continue; } catch { return {error:'Invalid selector'}; } }"
-    "  const name = scene.nameOf(el), box = seen.box;"
+    "  const {name, labelled:written} = scene.nameOf(el), box = seen.box;"
     "  if (text && !name.includes(text)) continue;"
     "  if (rect && (box.x+box.w < rect.x || box.x > rect.x+rect.w || box.y+box.h < rect.y || box.y > rect.y+rect.h)) continue;"
     "  const id = nodes.length;"
     "  ids.set(el, id);"
+    "  if (written) labelled.push(id);"
     "  nodes.push({id, nodeKey:scene.keyOf(el), parent:ids.get(safe(el).parentElement) ?? -1, ...seen, name, clip,"
     "    paintOrder:id, occludedBy:null});"
     "}"
-    "return {documentId:scene.documentId,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio||1}, nodes, truncated:!!walker.nextNode()};";
+    "return {documentId:scene.documentId,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio||1}, nodes, labelled, truncated:!!walker.nextNode()};";
 
 static BOOL Intersects(Object a, Object b) {
     double ax = [a[@"x"] doubleValue], ay = [a[@"y"] doubleValue], aw = [a[@"w"] doubleValue], ah = [a[@"h"] doubleValue];
@@ -269,9 +278,10 @@ static NSArray *CompactRows(Object frame) {
     NSMutableArray *rows = [NSMutableArray array];
     for (Object node in frame[@"nodes"]) {
         Object b = node[@"box"];
-        BOOL aggregate = [parents containsObject:node[@"id"]] && ![node[@"interactive"] boolValue];
+        // Text gathered from descendants is already in their own rows.
+        BOOL gathered = [parents containsObject:node[@"id"]] && ![frame[@"labelled"] containsObject:node[@"id"]];
         [rows addObject:@{@"nodeKey":node[@"nodeKey"], @"tag":node[@"tag"], @"role":node[@"role"],
-            @"name":aggregate ? @"" : node[@"name"], @"interactive":node[@"interactive"], @"disabled":node[@"disabled"],
+            @"name":gathered && ![node[@"interactive"] boolValue] ? @"" : node[@"name"], @"interactive":node[@"interactive"], @"disabled":node[@"disabled"],
             @"box":@[b[@"x"],b[@"y"],b[@"w"],b[@"h"]]}];
     }
     return rows;
@@ -339,6 +349,7 @@ static void QueryWK(DMRTab *tab, Object args, BOOL audit, Reply done) {
         // Keep the document identity private. A filtered or partial walk
         // cannot prove that an element was removed from a later frame.
         NSMutableDictionary *saved = [frame mutableCopy];
+        saved[@"labelled"] = [NSSet setWithArray:value[@"labelled"]];
         if (![value[@"truncated"] boolValue] && !args[@"role"] && !args[@"selector"] &&
             !args[@"text"] && !args[@"rect"] && ![args[@"interactiveOnly"] boolValue])
             saved[@"documentId"] = value[@"documentId"];
