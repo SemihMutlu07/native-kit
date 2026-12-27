@@ -15,18 +15,28 @@ fn check_script() -> str {
     const tolerance = 0.5; // One backing pixel at 2x.
     const controls = 'a[href], button, input, textarea, select, summary, [role=button], [role=link], [role=tab], [role=switch], [role=checkbox], [onclick], [tabindex]';
 
+    // A form exposes its controls by name, shadowing its own properties. Read
+    // structure through the prototype so a walk cannot follow a control instead.
+    const read = key => {
+        const get = Object.getOwnPropertyDescriptor(key === 'parentElement' ? Node.prototype : Element.prototype, key).get;
+        return node => get.call(node);
+    };
+    const parentOf = read('parentElement'), before = read('previousElementSibling');
+    const tagOf = read('localName'), idOf = read('id');
+
     function selector(el) {
         const path = [];
-        for (let node = el; node; node = node.parentElement) {
-            if (node.id && node.ownerDocument.getElementById(node.id) === node) {
-                path.unshift('#' + CSS.escape(node.id));
+        for (let node = el; node; node = parentOf(node)) {
+            const id = idOf(node);
+            if (id && node.ownerDocument.getElementById(id) === node) {
+                path.unshift('#' + CSS.escape(id));
                 break;
             }
-            const tag = CSS.escape(node.localName);
+            const tag = tagOf(node);
             let index = 1;
-            for (let n = node.previousElementSibling; n; n = n.previousElementSibling)
-                if (n.localName === node.localName) index++;
-            path.unshift(tag + (node.parentElement ? ':nth-of-type(' + index + ')' : ''));
+            for (let n = before(node); n; n = before(n))
+                if (tagOf(n) === tag) index++;
+            path.unshift(CSS.escape(tag) + (parentOf(node) ? ':nth-of-type(' + index + ')' : ''));
         }
         return path.join(' > ');
     }
@@ -171,7 +181,7 @@ fn check_script() -> str {
             const box = el.getBoundingClientRect();
             if (box.width <= 1 || box.height <= 1 || win.getComputedStyle(el).visibility !== 'visible') continue;
             let scroller = false, scrollY = false, fixed = false, hidden = false, clip;
-            for (let p = el; p && p !== root; p = p.parentElement) {
+            for (let p = el; p && p !== root; p = parentOf(p)) {
                 const style = win.getComputedStyle(p);
                 if (Number(style.opacity) === 0 || style.contentVisibility === 'hidden' ||
                     (p.localName === 'details' && !p.open && !p.querySelector(':scope > summary')?.contains(el))) {

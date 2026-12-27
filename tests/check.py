@@ -295,6 +295,19 @@ def replay(page):
     assert json.loads(run(page, '--json', '--replay', saved, code=1))['status'] == 'fail'
 
 
+def form_names(page):
+    # A form exposes its controls by name, which shadows the form's own DOM
+    # properties. Ancestor walks and selectors must not follow a control instead.
+    path = 'html > body:nth-of-type(1) > form:nth-of-type(1) > button:nth-of-type(1)'
+    for name in ['parentElement','previousElementSibling','localName','id']:
+        page.write_text(f'''<!doctype html><form><input name="{name}" aria-label="Field">
+            <button type="button" style="position:absolute;left:1800px">Lost</button></form>''')
+        report = scan(page,'--save',page.parent/f'form {name}')
+        assert [x['selector'] for x in report['issues'] if x['check']=='offscreen']==[path], (name,report)
+        again = scan(page,'--replay',page.parent/f'form {name}'/'report.json')
+        assert any(x['selector']==path for x in again['issues']), (name,again)
+
+
 def interactions(page):
     page.write_text('''<!doctype html>
         <input id="query" aria-label="Query" oninput="document.querySelector('button').hidden=false">
@@ -515,7 +528,7 @@ def evidence(page):
 
 
 if __name__ == '__main__':
-    for check in (command, responsive, load_replay, replay, interactions, accessibility, diagnostics, protocol, evidence):
+    for check in (form_names, command, responsive, load_replay, replay, interactions, accessibility, diagnostics, protocol, evidence):
         with tempfile.TemporaryDirectory(prefix='dormer check ') as directory:
             check(Path(directory)/'index.html')
         print(f'check {check.__name__} passed', flush=True)
