@@ -1,4 +1,5 @@
 """Agent observations should reconstruct the next compact frame, without sending unchanged rows."""
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -7,7 +8,8 @@ import subprocess
 CLI = Path(os.environ.get('DORMER_CLI', 'build/dormer')).resolve()
 
 
-def check(backend):
+@contextlib.contextmanager
+def session():
     with subprocess.Popen([CLI, 'session'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
         def call(name, fail=False, **args):
             print(json.dumps(dict(name=name,arguments=args)), file=process.stdin, flush=True)
@@ -15,8 +17,20 @@ def check(backend):
             assert ('error' in data)==fail, (name, str(data)[:500])
             return data
 
-        opts = dict(backend=backend, url='about:blank',width=900,height=700)
-        if backend=='scene': opts['clock']='manual'
+        yield call
+        process.stdin.close()
+        assert process.wait(timeout=8)==0
+
+
+def options(backend):
+    opts = dict(backend=backend, url='about:blank',width=900,height=700)
+    if backend=='scene': opts['clock']='manual'
+    return opts
+
+
+def check(backend):
+    with session() as call:
+        opts = options(backend)
         call('preview_open',**opts)
         html = ''.join(f'<button id="b{i}">Button {i:03}</button>' for i in range(60))
         html += '<input id="secret" type="password" value="do-not-expose">'
@@ -61,10 +75,92 @@ def check(backend):
         call('preview_open',**opts)
         call('scene_query',sinceSceneId=old,fail=True)
         call('preview_close')
-        process.stdin.close()
-        assert process.wait(timeout=8)==0
+
+
+def run(call, script):
+    return call('preview_evaluate',expression='(()=>{'+script+'})()')['value']
+
+
+def body(call, html):
+    run(call,'document.body.innerHTML='+json.dumps(html))
+
+
+def node(call, selector):
+    found, = call('scene_query',selector=selector)['nodes']
+    return found
+
+
+def hostile(call):
+    """The scripts run in a private content world. A page must not reach what they hold, and a child
+    named like a DOM member must not mislead them: forms, documents and windows expose those names there too."""
+    held = ['__dormerSceneKeys','refs','dormer.scene','dormer.refs']
+    call('preview_open',**options('wk'))
+    # Before the first query, so that a name could stand in for state that is not there yet.
+    for markup in ['<form id={0}><input name=map><input name=get><input name=elements></form>','<iframe name={0}></iframe>']:
+        body(call,''.join(markup.format(name) for name in held)+'<button>Go</button>')
+        ref = [e for e in call('preview_snapshot')['interactiveElements'] if e['name']=='Go'][0]['locator']
+        assert node(call,'button')['name']=='Go'
+        call('preview_act',action='click',locator=ref)
+        call('preview_reload')
+    body(call,'<button>Go</button>')
+    key = node(call,'button')['nodeKey']
+    seen = run(call,"""const held="""+json.dumps(held)+""";
+        const found = held.filter(name=>name in globalThis || Symbol.for(name) in globalThis);
+        const trap = new Proxy({},{get:()=>{throw Error('page')}});
+        for (const name of held) globalThis[name] = globalThis[Symbol.for(name)] = trap;
+        const fail = () => { window.reached = true; throw Error('page'); };
+        const liar = {configurable:true,get(){ window.reached = true; return 'forged'; }};
+        for (const name of ['getAttribute','matches','closest','getBoundingClientRect']) Element.prototype[name] = fail;
+        for (const name of ['isConnected','innerText','labels','checked','localName']) {
+          for (const type of [Node,Element,HTMLElement,HTMLButtonElement]) Object.defineProperty(type.prototype,name,liar);
+          Object.defineProperty(document.querySelector('button'),name,liar);
+        }
+        for (const type of [Map,WeakMap,WeakRef]) type.prototype.get = type.prototype.deref = fail;
+        Object.getPrototypeOf = Reflect.get = Symbol.for = fail;
+        return found""")
+    assert seen==[], seen
+    now = node(call,'button')
+    assert (now['nodeKey'],now['name'],now['tag'])==(key,'Go','button'), now
+    call('preview_act',action='click',locator=call('preview_snapshot')['interactiveElements'][0]['locator'])
+    assert run(call,'return window.reached||null') is None
+    call('preview_reload')
+    # Named controls shadow members of their form and of the document.
+    members = ['getAttribute','matches','closest','isConnected','labels','checked','localName','tabIndex','innerText',
+               'getBoundingClientRect','parentElement','ownerDocument','getRootNode','contains','scrollIntoView','click',
+               'focus','hasAttribute','alt','title','type','value','shadowRoot','getClientRects','dispatchEvent']
+    html = '<form id=f aria-label=Search tabindex=0>'+''.join(f'<input name={m}>' for m in members)+'</form>'
+    html += ''.join(f'<img name={m} width=5 height=5>' for m in ['createTreeWalker','getElementById','querySelector',
+        'body','documentElement','ownerDocument','activeElement','elementFromPoint','defaultView','addEventListener'])
+    body(call,html)
+    run(call,"document.forms.f.addEventListener('click',()=>{window.hit=(window.hit||0)+1})")
+    form = node(call,'form')
+    assert (form['tag'],form['name'],form['interactive'],form['disabled'])==('form','Search',True,False), form
+    parents = {n['parent'] for n in call('scene_query')['nodes'] if n['tag']=='input'}
+    assert parents=={n['id'] for n in call('scene_query')['nodes'] if n['nodeKey']==form['nodeKey']}, parents
+    ref, = [e['locator'] for e in call('preview_snapshot')['interactiveElements'] if e['tag']=='form']
+    for native in (False,True):
+        call('preview_act',action='click',locator='#f',native=native)
+        call('preview_act',action='click',locator=ref,native=native)
+    assert run(call,'return window.hit')==4
+    call('preview_reload')
+    # A tag or a role is a plain word, even when an object has a member of that name.
+    body(call,'<constructor>One</constructor><p role=constructor>Two</p>')
+    assert [(n['tag'],n['role']) for n in call('scene_query')['nodes'][-2:]]==[('constructor','generic'),('p','constructor')]
+    assert [n['role'] for n in call('preview_snapshot')['accessibilityTree']]==['constructor']
+    # Page text stays data.
+    for text in ['"\\\n\t</script><b>&amp;','a\',"nodeKey":"wk:0','\u2028\x01\x7f','x'*30000,'\U0001f600'*400,'a'+'\U0001f600'*400]:
+        body(call,'<button></button>')
+        run(call,"const b=document.querySelector('button'),t="+json.dumps(text)+";b.id=t;b.setAttribute('role',t);b.setAttribute('aria-label',t)")
+        now, = [n for n in call('scene_query')['nodes'] if n['tag']=='button']
+        assert now['name']==text.strip()[:256] and now['role']==text[:256], str(now)[:900]
+    run(call,"document.querySelector('button').setAttribute('aria-label','a\\ud800b')")
+    assert call('scene_query',compact=True)['nodes'][-1]['name']=='a\ufffdb'
+    call('preview_close')
 
 
 if __name__=='__main__':
     for engine in ['scene','wk']:
         check(engine)
+    with session() as call:
+        hostile(call)
+    print('WebKit keeps its state out of reach of the page')
