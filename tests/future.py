@@ -1,18 +1,18 @@
-"""Milestone 1 acceptance cases for identity and observation. Scene passes them all.
+"""Milestone 1 acceptance cases for identity and observation. Both backends pass them all.
 
-    python3 -B tests/future.py           every case must pass. Exits 1 until WebKit does too
-    python3 -B tests/future.py --known   exits 0 only while the failures are exactly KNOWN
+    python3 -B tests/future.py           every case must pass
+    python3 -B tests/future.py --known   exits 0 only while the failures are exactly KNOWN, now none
 
 Measured on 2026-12-27:
 
-replaced  Both backends reject a reference to a node that was replaced, and the patch removes
-          one key and adds another.
-state     WebKit rows carry no ARIA state, so aria-expanded leaves the patch empty. WebKit
-          patches have no contentChanged field.
-label     WebKit names the nav Primary in a full query and blanks it in the compact row.
-reused    One node is given another item. WebKit refuses every sceneId, changed or not.
-moved     WebKit does not take a scene-node= locator. Its nodeKey already stays with the node.
-document  WebKit does not return documentId.
+replaced  A reference to a node that was replaced is refused, and the patch removes one key
+          and adds another.
+state     aria-expanded reaches the patch. contentChanged is Scene's alone: WebKit has no
+          render hash to compare.
+label     The compact row keeps the name a page gave its nav.
+reused    One node is given another item. Its sceneId reference answers stale_target.
+moved     A scene-node= reference stays with its node when the order changes.
+document  A reload brings a new documentId and new keys. No old reference or patch crosses it.
 """
 import json
 import os
@@ -21,7 +21,7 @@ import subprocess
 import sys
 
 CLI = Path(os.environ.get('DORMER_CLI', 'build/dormer')).resolve()
-KNOWN = {('wk','state'), ('wk','label'), ('wk','reused'), ('wk','moved'), ('wk','document')}
+KNOWN = set()
 
 
 def replaced(call, page):
