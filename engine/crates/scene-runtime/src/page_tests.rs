@@ -1478,3 +1478,187 @@ fn an_observation_expires_and_a_live_clock_still_runs_first() {
         "stale_target"
     );
 }
+
+fn act(e: &mut EngineState, args: Value) -> Value {
+    e.call("preview_act", &args)
+}
+
+fn last_step(e: &mut EngineState) -> u64 {
+    let status = e.call("preview_status", &json!({}));
+    status["lastStep"].as_u64().unwrap()
+}
+
+#[test]
+fn an_answer_names_its_target_as_the_row_does() {
+    let mut e = page_with(
+        "<button id=b>Go</button><input id=p type=password aria-label=Secret value=hunter2>\
+         <button id=long></button><div id=d><p>Text</p></div>",
+    );
+    turns(
+        &mut e,
+        &["document.getElementById('long').textContent = 'x'.repeat(5000)"],
+    );
+    for (selector, args) in [
+        ("#b", json!({"action":"click"})),
+        ("#b", json!({"action":"hover"})),
+        ("#b", json!({"action":"scroll"})),
+        ("#p", json!({"action":"type","text":"more"})),
+        ("#long", json!({"action":"click"})),
+        ("#d", json!({"action":"click"})),
+    ] {
+        let rows = e.call("scene_query", &json!({"compact":true}));
+        let row = row(&rows, "nodes", selector);
+        let mut call = args.clone();
+        call["locator"] = json!(selector);
+        let r = act(&mut e, call);
+        assert_eq!(r["value"], true, "{r}");
+        assert_eq!(r["dispatch"], "scene", "{r}");
+        assert_eq!(r["outcome"], "dispatched", "{r}");
+        let target = r["target"].as_object().unwrap();
+        assert_eq!(target.len(), 4, "{r}");
+        for (field, value) in target {
+            assert_eq!(value, &row[field], "{selector} {field}");
+        }
+        assert!(target["name"].as_str().unwrap().len() <= 256);
+        assert!(!r.to_string().contains("hunter2"));
+    }
+    // A page scroll acts on no node.
+    let r = act(&mut e, json!({"action":"scroll","deltaY":5}));
+    assert_eq!(
+        r,
+        json!({"value":true,"dispatch":"scene","outcome":"dispatched"})
+    );
+}
+
+#[test]
+fn a_refusal_says_nothing_was_sent() {
+    let mut e = page_with(
+        "<button id=b>Go</button><button id=off disabled>Off</button><input id=ro readonly>\
+         <button id=under>Under</button><div style='position:fixed;left:0;top:0;width:900px;height:200px'></div>\
+         <button id=out style='position:absolute;left:-500px'>Out</button>\
+         <button id=low style='position:absolute;top:300px'>Low</button>",
+    );
+    turns(&mut e, &[HITS, "window.hit = null"]);
+    let before = last_step(&mut e);
+    for (args, code) in [
+        (
+            json!({"action":"click","locator":"#off"}),
+            "operation_failed",
+        ),
+        (
+            json!({"action":"click","locator":"#gone"}),
+            "operation_failed",
+        ),
+        (
+            json!({"action":"click","locator":"scene-node=#gone"}),
+            "stale_target",
+        ),
+        (
+            json!({"action":"click","locator":"#under"}),
+            "occluded_target",
+        ),
+        (
+            json!({"action":"click","locator":"#out"}),
+            "operation_failed",
+        ),
+        (
+            json!({"action":"press_key","locator":"#low"}),
+            "unsupported_operation",
+        ),
+        (
+            json!({"action":"click","locator":"#low","native":true}),
+            "unsupported_operation",
+        ),
+        (
+            json!({"action":"type","locator":"#low","text":"x"}),
+            "operation_failed",
+        ),
+        (
+            json!({"action":"click","locator":"#low","sceneId":"s"}),
+            "invalid_arguments",
+        ),
+        (
+            json!({"action":"click","locator":"#low","tabId":"none"}),
+            "unknown_tab",
+        ),
+        (
+            json!({"action":"click","locator":"#low","tabId":""}),
+            "invalid_arguments",
+        ),
+        (
+            json!({"action":"click","locator":"#low","expect":{"condition":"smell"}}),
+            "invalid_arguments",
+        ),
+        (
+            json!({"action":"scroll","deltaY":1e300}),
+            "invalid_arguments",
+        ),
+    ] {
+        let r = act(&mut e, args.clone());
+        assert!(r["error"].is_string(), "{args}: {r}");
+        assert_eq!(r["code"], code, "{args}: {r}");
+        assert_eq!(r["outcome"], "rejected", "{args}: {r}");
+    }
+    assert_eq!(last_step(&mut e), before);
+    assert_eq!(turns(&mut e, &["return window.hit"]), Value::Null);
+    // History before the last step is read only, so nothing is sent there either.
+    e.call("scene_seek", &json!({"step":0}));
+    e.call("scene_seek", &json!({"step":1}));
+    let r = act(&mut e, json!({"action":"click","locator":"#low"}));
+    assert_eq!(r["code"], "history_read_only", "{r}");
+    assert_eq!(r["outcome"], "rejected", "{r}");
+}
+
+#[test]
+fn an_expected_result_is_verified_without_a_second_click() {
+    let page = "<button id=b>Go</button><p id=s></p>";
+    let count = "window.n = 0; document.getElementById('b').onclick = () => { n++;";
+    let now = format!("{count} document.getElementById('s').textContent = 'Saved' }}");
+    let late = format!(
+        "{count} setTimeout(() => document.getElementById('s').textContent = 'Saved', 60) }}"
+    );
+    let click = |value: &str| {
+        json!({"action":"click","locator":"#b",
+            "expect":{"condition":"text","value":value,"timeoutMs":300}})
+    };
+    for clock in ["manual", "live"] {
+        for (script, value, outcome) in [
+            (&now, "Saved", "verified"),
+            (&now, "Never", "timeout"),
+            // Manual time does not move by itself.
+            (
+                &late,
+                "Saved",
+                if clock == "live" {
+                    "verified"
+                } else {
+                    "timeout"
+                },
+            ),
+        ] {
+            let mut e = EngineState::new();
+            e.call("preview_open", &json!({"url":"about:blank","clock":clock}));
+            turns(
+                &mut e,
+                &[
+                    &format!("document.body.innerHTML = {}", json!(page)),
+                    script,
+                ],
+            );
+            let r = act(&mut e, click(value));
+            assert_eq!(r["outcome"], outcome, "{clock} {value}: {r}");
+            if outcome == "verified" {
+                assert_eq!(r["value"], true, "{r}");
+                assert_eq!(r["target"]["nodeKey"], "#b", "{r}");
+            } else {
+                assert_eq!(r["code"], "timeout", "{r}");
+                assert!(r["value"].is_null(), "{r}");
+                assert_eq!(
+                    r["error"].as_str().unwrap().contains("clock_step"),
+                    clock == "manual"
+                );
+            }
+            assert_eq!(turns(&mut e, &["return n"]), 1, "{clock} {value}");
+        }
+    }
+}
