@@ -222,7 +222,7 @@ Seven scripted tasks each name the outcome a user would get, and an oracle reads
 | covered | rejected | rejected | done |
 | replaced | rejected | wrong target | rejected |
 
-Scene ended 5 of 7 as expected and WebKit 6 of 7. Scene's `preview_act` does not scroll to a control below the fold, and its `scene-node=` reference reached the replacement button. WebKit's default synthetic click ran the handler of a covered button. No task reported success without its effect. Outcomes matched on every trial.
+Scene ended 5 of 7 as expected and WebKit 6 of 7. Scene's click does not scroll to a control below the fold by itself (a `scroll` with only a locator does), and its `scene-node=` reference reached the replacement button. WebKit's default synthetic click ran the handler of a covered button. No task reported success without its effect. Outcomes matched on every trial.
 
 | Bytes over the eight [ordinary pages](bench/pages) | Scene | WebKit |
 | --- | ---: | ---: |
@@ -231,7 +231,7 @@ Scene ended 5 of 7 as expected and WebKit 6 of 7. Scene's `preview_act` does not
 | `scene_query` compact | 28,814 | 36,358 |
 | Patch after adding one button | 3,389 | 4,239 |
 
-These are compact JSON bytes, not tokens, and they say nothing about model cost. The two backends walk different trees, so their totals are not a like-for-like comparison.
+These are compact JSON bytes, not tokens, and they say nothing about model cost. Scene's totals are the same on every run. WebKit's moved by under 1% between three later runs. The two backends walk different trees, so their totals are not a like-for-like comparison.
 
 Median times per call were 3.94 ms to open a page in Scene and 60.43 ms in WebKit, 0.09 and 1.27 ms for an action, and 0.09 and 1.59 ms for a query. They cover the JSON line round trip to a running session and leave out process launch. The fixtures are tiny, so treat these as a floor. The host process peaked at 5.8 MB with Scene. The WebKit figure of 20.4 MB leaves out WebKit's own processes, so it is not a total.
 
