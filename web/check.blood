@@ -359,7 +359,12 @@ fn check_script() -> str {
                 record({page, width, height, steps:steps.slice(0, index+1), variant:'original'},
                     'occluded', step.selector, 'Covered after scrolling by ' + selector(result.blocker));
                 await capture(start, width, height);
-                if (options.replay) incomplete(page + ' could not reach a recorded control');
+                // The cover is the recorded finding itself, or it hides whatever came after it.
+                const recorded = index === steps.length-1 && options.replay?.some(issue =>
+                    issue.check === 'occluded' && issue.page === page && issue.selector === step.selector &&
+                    JSON.stringify(issue.steps) === JSON.stringify(steps) &&
+                    issue.widths.some(([from,to]) => from <= width && width <= to));
+                if (options.replay && !recorded) incomplete(page + ' could not reach a recorded control');
             } else incomplete(page + ' could not replay ' + step.action + ' ' + step.selector);
             frame.remove();
             return;

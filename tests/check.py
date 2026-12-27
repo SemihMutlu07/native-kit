@@ -33,7 +33,9 @@ def command(page):
     issue, = [x for x in report['issues'] if x['check'] == 'offscreen']
     assert issue['page'] == 'index.html' and issue['selector'] == '#save', issue
     assert issue['width'] <= 420 and issue['steps'] == [], issue
-    assert '#save' in run(page, code=1)
+    # Every sweep starts at 320 px. The text report names a start only where a path depends on it.
+    output = run(page, code=1)
+    assert '#save' in output and 'start at' not in output and 'resize to' not in output, output
     page.write_text('<button id="save">Save</button>')
     assert json.loads(run(site, '--json'))['status'] == 'pass'
 
@@ -235,6 +237,28 @@ def replay(page):
         assert 'error' in json.loads(run(page, '--replay', saved, '--json', code=2))
     assert 'error' in json.loads(run(page, '--json', '--replay', code=2))
 
+    # A control covered once it scrolls into view is a finding in its own right.
+    # Replaying it reproduces a failure. It is inconclusive only when the cover
+    # hides the trigger of some other recorded finding.
+    page.write_text('''<!doctype html><div style="height:1500px"></div>
+        <button id="go" onclick="document.querySelector('#lost').hidden=false">Go</button>
+        <button id="lost" hidden style="position:absolute;left:1700px">Lost</button>
+        <div style="position:fixed;left:0;right:0;bottom:0;height:300px;background:#ccc"></div>''')
+    report = scan(page)
+    covered, = [x for x in report['issues'] if x['check'] == 'occluded']
+    assert covered['selector'] == '#go' and covered['steps'] == [{'action':'click','selector':'#go'}], report
+    saved.write_text(json.dumps(report))
+    again = scan(page, '--replay', saved)
+    assert again['status'] == 'fail' and [(x['check'],x['selector'],x['widths']) for x in again['issues']] == \
+        [('occluded','#go',covered['widths'])], again
+    page.write_text(page.read_text().replace('height:300px','height:0'))
+    report = scan(page)
+    assert any(x['selector'] == '#lost' and x['steps'] == covered['steps'] for x in report['issues']), report
+    saved.write_text(json.dumps(report))
+    page.write_text(page.read_text().replace('height:0','height:300px'))
+    stale = scan(page, '--replay', saved, code=2)
+    assert stale['status'] == 'incomplete' and any(x['check'] == 'occluded' for x in stale['issues']), stale
+
     # These actions cannot be covered by clicking at two fixed viewport sizes.
     page.write_text('''<!doctype html><style>
       #filters {display:none}
@@ -254,6 +278,8 @@ def replay(page):
     report = scan(page)
     issue, = [x for x in report['issues'] if x['selector'] == '#copy']
     assert issue['widths'] == [[864,869]] and issue['startWidth'] == 390, report
+    output = run(page, code=1)
+    assert 'start at 390px' in output and 'resize to 864-869px' in output, output
     saved.write_text(json.dumps(report))
     replay = scan(page, '--replay', saved)
     assert any(x['selector'] == '#copy' and x['widths'] == issue['widths'] for x in replay['issues'])
