@@ -533,6 +533,27 @@ def hostile(call):
     call('preview_close')
 
 
+def srcdoc(call, root):
+    """A frame's srcdoc is part of the page that wrote it. The navigation policy still holds for what is in it."""
+    (Path(root)/'index.html').write_text('<button>Go</button>')
+    fetch = "const f=document.querySelector('iframe');"
+    for opened in (dict(url='about:blank'),dict(url='kit://app/index.html',root=str(root))):
+        call('preview_open',backend='wk',**opened)
+        body(call,'<iframe srcdoc="<button>In</button>"></iframe>')
+        seen = run(call,fetch+"""const until=performance.now()+2000;return new Promise(done=>(function look(){
+            const text=f.contentDocument.body?.innerText||'';
+            text||performance.now()>until?done(text):setTimeout(look,20) })())""")
+        assert seen=='In', (opened,seen)
+        run(call,fetch+"f.contentWindow.location.hash='x'")
+        assert run(call,fetch+'return new Promise(done=>setTimeout(()=>done(f.contentWindow.location.href),100))')=='about:srcdoc#x'
+        # A page cannot leave through it, nor load a frame its own policy refuses.
+        for script in ("location.href='about:srcdoc'",fetch+"f.contentWindow.location.href='file:///etc/hosts'"):
+            run(call,script)
+        assert run(call,'return new Promise(done=>setTimeout(done,150,location.href))')==opened['url']
+        assert run(call,fetch+"return f.contentDocument?.body.innerText||''")=='In'
+        call('preview_close')
+
+
 if __name__=='__main__':
     for engine in ['scene','wk']:
         check(engine)
@@ -545,5 +566,6 @@ if __name__=='__main__':
             documents(call,Path(root).resolve())
             references(call,Path(root).resolve())
             observed(call,Path(root).resolve())
+            srcdoc(call,Path(root).resolve())
         hostile(call)
     print('WebKit keeps its state out of reach of the page')
