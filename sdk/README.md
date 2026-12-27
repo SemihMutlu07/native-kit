@@ -178,7 +178,7 @@ Limits to know:
 - With `native:true`, an offscreen tab, `press_key` or `upload_file`, WebKit checks the target in the turn that computes the point. The page can still run before the native event arrives. The answer says `dispatched` only when the page script saw the event, and `ambiguous` otherwise.
 - In Scene only a click and typing move focus. A script's `el.click()` does not toggle a checkbox. A click does not submit a form or follow a link. `:focus` and `:checked` rules are not applied. A handler that throws during the click answers `failed`, and the tab asks for a reload.
 - A stale `aria-ref=` or `scene-node=` reference used to answer `operation_failed` in Scene and `javascript` in WebKit. Both now answer `stale_target`.
-- Linux has no scene tools. It rejects `sceneId` and `expect`, and a `scene-node=` locator is always stale there. Its answers carry `outcome` for refusals and for actions the page script sends, without `target`. Native input there answers as before.
+- Linux has no scene tools. It rejects `sceneId` and `expect`, and a `scene-node=` locator is always stale there. Its answers carry `outcome` when the host or the page script refuses an action and when the page script sends it, without `target`. Native input, an unknown key and an unknown tab answer there as before, without `outcome`.
 
 ## Discover and run
 
