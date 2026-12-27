@@ -909,14 +909,20 @@ def expectations(call, root):
             call('preview_navigate',url='kit://app/index.html')
             act('verified',value='Second')
             assert call('preview_status')['url']=='kit://app/next.html'
-        # An event nobody saw arrive is only verified by something the page did not show before.
+        # A result that is on the page already would verify nothing, so nothing is sent.
+        page('')
+        run(call,show)
+        for condition, value in [('text','Saved'),('selector','#s:not(:empty)'),('url','kit://app/')]:
+            assert act('rejected','operation_failed',condition=condition,value=value)['took']<1
+        once(0)
+        # An event nobody saw arrive is verified by what the page did not show before, and by nothing else.
         if way!='script':
-            for early, late in [('Saved','ambiguous'),('','verified')]:
-                page('')
-                run(call,"document.querySelector('#s').textContent="+json.dumps(early)+";window.hide=e=>{e.stopImmediatePropagation();"+show+"};addEventListener('mouseup',hide,true)")
-                act(late)
-                act('ambiguous','timeout',value='Never',wait=150)
-                run(call,"removeEventListener('mouseup',hide,true)")
+            page('')
+            run(call,"window.hide=e=>{e.stopImmediatePropagation();"+show+"};addEventListener('mouseup',hide,true)")
+            act('verified')
+            act('ambiguous','timeout',value='Never',wait=150)
+            act('ambiguous',condition='network_idle',value=None)
+            run(call,"removeEventListener('mouseup',hide,true)")
         call('preview_close')
 
 

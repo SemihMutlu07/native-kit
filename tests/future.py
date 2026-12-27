@@ -18,6 +18,7 @@ below     A click reaches a control below the fold by scrolling to it.
 covered   A click on a covered control is rejected as occluded_target, however it is dispatched.
 outcome   Success says dispatched and names the target. Each refusal says rejected.
 verified  expect waits for the page to show the result. A miss is a timeout, and the click ran once.
+          A result that is on the page before the click cannot verify it, so that is rejected.
 toggle    A click checks a checkbox, moves a radio choice and follows a label, with change events.
 focus     A click or type moves focus, with blur and focus events.
 rerender  A target replaced while the action is under way is not clicked: stale_target, failed.
@@ -31,7 +32,7 @@ import subprocess
 import sys
 
 CLI = Path(os.environ.get('DORMER_CLI', 'build/dormer')).resolve()
-KNOWN = {('wk','inside')}
+KNOWN = set()
 LOG = """window.hits=[];
 for (const type of ['click','change','focus','blur']) document.addEventListener(type,e=>{
   if (e.target.id) hits.push(type+':'+e.target.id) },true);"""
@@ -75,6 +76,10 @@ def verified(call, page):
     page('<button id=b>Go</button><p id=s></p>',"document.getElementById('b').onclick=()=>{document.getElementById('s').textContent='Saved'}")
     acted = call('preview_act',action='click',locator='#b',expect=dict(condition='text',value='Saved',timeoutMs=1000))
     if acted.get('outcome')!='verified' or call.clicks()!=['click:b']: return f'a result on the page answered {acted}'
+    # Saved is on the page now, so seeing it again would say nothing about a second click.
+    again = call('preview_act',action='click',locator='#b',expect=dict(condition='text',value='Saved',timeoutMs=1000))
+    if (again.get('code'),again.get('outcome'))!=('operation_failed','rejected') or call.clicks()!=['click:b']:
+        return f'a result that was there already answered {again} after {call.clicks()}'
     page('<button id=b>Go</button><p id=s></p>',later)
     acted = call('preview_act',action='click',locator='#b',expect=dict(condition='text',value='Never',timeoutMs=200))
     if (acted.get('code'),acted.get('outcome'))!=('timeout','timeout'): return f'a missing result answered {acted}'
@@ -134,7 +139,9 @@ def inside(call, page):
         if name not in rows: return f'no row for {name}: {sorted(rows)}'
         call('preview_evaluate',expression='hits.length=0')
         acted = call('preview_act',action='click',locator='scene-node='+rows[name]['nodeKey'])
-        if call.hits()!=[hit]: return f'{name} got {call.hits()}: {acted}'
+        # The page's own log hears the click too, retargeted to the host or the frame.
+        own = [seen for seen in call.hits() if ':' not in seen]
+        if own!=[hit]: return f'{name} got {call.hits()}: {acted}'
     if rows['In']['box'][0]<100: return f"the frame's button is at {rows['In']['box']}, as if the frame were at the corner"
 
 

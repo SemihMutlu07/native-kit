@@ -1912,6 +1912,36 @@ fn a_radio_checked_by_script_takes_the_choice_from_its_group() {
 }
 
 #[test]
+fn a_result_that_is_there_already_cannot_verify_an_action() {
+    let mut e = page_with("<button id=b>Go</button><p>Saved</p>");
+    turns(&mut e, &[HITS]);
+    let url = e.call("preview_status", &json!({}))["url"].clone();
+    for expect in [
+        json!({"condition":"text","value":"Saved"}),
+        json!({"condition":"selector","value":"#b"}),
+        json!({"condition":"url","value":url}),
+    ] {
+        let r = e.call(
+            "preview_act",
+            &json!({"action":"click","locator":"#b","expect":expect}),
+        );
+        assert_eq!(
+            (&r["code"], &r["outcome"]),
+            (&json!("operation_failed"), &json!("rejected")),
+            "{expect}: {r}"
+        );
+        assert_eq!(
+            turns(&mut e, &["return window.hit ?? null"]),
+            Value::Null,
+            "{expect}"
+        );
+    }
+    // A quiet network is how a page looks before most actions. It is waited for, not compared.
+    let idle = json!({"action":"click","locator":"#b","expect":{"condition":"network_idle"}});
+    assert_eq!(e.call("preview_act", &idle)["outcome"], "verified");
+}
+
+#[test]
 fn a_target_that_focus_gave_to_another_item_is_not_clicked() {
     let page = "<input id=a><button id=b>Archive A</button>";
     let relabel = "document.getElementById('b').addEventListener('focus', e => { e.target.textContent = 'Archive B' })";
@@ -1972,7 +2002,7 @@ fn a_target_lost_to_a_focus_handler_is_not_clicked() {
     ] {
         for args in [
             json!({"action":"click","locator":"#b"}),
-            json!({"action":"click","locator":"scene-node=#b","expect":{"condition":"selector","value":"#b"}}),
+            json!({"action":"click","locator":"scene-node=#b","expect":{"condition":"selector","value":"#done"}}),
         ] {
             let mut e = page_with("<input id=a><button id=b>Go</button>");
             act(&mut e, json!({"action":"click","locator":"#a"}));

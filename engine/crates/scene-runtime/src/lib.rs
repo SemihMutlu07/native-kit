@@ -779,6 +779,16 @@ impl SceneTab {
 
     // Use the same text runs as the renderer. DOM descendants alone include
     // CSS-hidden labels and join adjacent flex children into a single word.
+    /// Whether a preview_wait_for condition holds now.
+    fn shows(&self, condition: &str, value: &str) -> bool {
+        match condition {
+            "url" => self.visible_url.contains(value),
+            "text" => self.displayed_text().contains(value),
+            "selector" => find_dom_node_by_selector(&self.dom, value).is_some(),
+            _ => self.pending_fetches == 0 && self.clock_ms >= self.idle_at,
+        }
+    }
+
     fn displayed_text(&self) -> String {
         let frame = &self.latest_frame;
         let mut out = String::new();
@@ -1367,6 +1377,21 @@ impl EngineState {
         if expect.is_some_and(|expect| !valid_condition(expect)) {
             return Err(err("invalid_arguments", "Expected condition and value"));
         }
+        // Seeing a result that is there already would say nothing about this action.
+        let shown = expect
+            .filter(|expect| expect["condition"] != "network_idle")
+            .zip(self.tabs.get(id));
+        if shown.is_some_and(|(expect, tab)| {
+            tab.shows(
+                expect["condition"].as_str().unwrap_or(""),
+                expect["value"].as_str().unwrap_or(""),
+            )
+        }) {
+            return Err(err(
+                "operation_failed",
+                "The expected result is already on the page",
+            ));
+        }
         let mut out = self.perform(id, args)?;
         out["value"] = json!(true);
         out["dispatch"] = json!("scene");
@@ -1671,13 +1696,7 @@ impl EngineState {
             let Some(tab) = self.tabs.get(id) else {
                 return err("unknown_tab", "Unknown tab");
             };
-            let ok = match cond {
-                "url" => tab.visible_url.contains(value),
-                "text" => tab.displayed_text().contains(value),
-                "selector" => find_dom_node_by_selector(&tab.dom, value).is_some(),
-                _ => tab.pending_fetches == 0 && tab.clock_ms >= tab.idle_at,
-            };
-            if ok {
+            if tab.shows(cond, value) {
                 return json!({"value":true});
             }
             if tab.clock_mode == ClockMode::Manual {

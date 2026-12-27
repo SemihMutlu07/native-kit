@@ -206,7 +206,10 @@ pub fn script(name: str) -> str {
             const end = performance.now() + (options.deadlineMs - Date.now());
             // A selector that cannot be read is refused before anything is sent.
             let already = expect?.condition==='network_idle';
-            try { already ||= !!expect && met(expect); } catch { refuse('invalid_arguments','Invalid selector in expect'); }
+            let shown = false;
+            try { shown = !already && !!expect && met(expect); } catch { refuse('invalid_arguments','Invalid selector in expect'); }
+            // Seeing it again would say nothing about this action.
+            if (shown) refuse('operation_failed','The expected result is already on the page');
             let el = resolve();
             while (!el && !kind && performance.now()<end-150) {
               await new Promise(done=>setTimeout(done,30)); el = resolve();
