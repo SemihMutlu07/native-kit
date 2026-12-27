@@ -185,7 +185,9 @@ static NSString *const WKSceneScript = @
     "    const written = ids.slice(0,32).map(id => safe(document).getElementById(id)).filter(Boolean).map(words).join(' ').trim() ||"
     "      (node.getAttribute('aria-label') || '').trim() || Array.from(node.labels || [], words).join(' ').trim() || (node.alt || '').trim();"
     // One space for any run of white space, as in Scene. Bound the text before the search.
-    "    const text = written || node.innerText || node.placeholder || node.title || '';"
+    // A field is named by its hint, never by what it holds. A button input says its value.
+    "    const tag = node.localName, button = tag==='input' && /^(button|submit|reset)$/.test(node.type);"
+    "    const text = written || (button ? node.value : tag==='select' ? '' : node.innerText) || node.placeholder || node.title || '';"
     "    return {name:clip(text.slice(0,4096).replace(/\\s+/g,' ').trim()), labelled:!!written};"
     "  };"
     // What the control says about itself, never what is typed in it. The keys and the order of

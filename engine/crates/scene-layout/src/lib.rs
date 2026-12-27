@@ -1556,15 +1556,26 @@ fn emit_node(
     let interactive = interactive && !style.disabled;
     let written = dom.accessible_label(id);
     let labelled = written.is_some();
+    // A field is named by its label or its hint, never by what it holds. A button input says its value.
+    let hint = |name| dom.attr(id, name).filter(|hint| !hint.trim().is_empty());
+    let holds_value = matches!(tag.as_str(), "textarea" | "select")
+        || tag == "input" && !matches!(dom.attr(id, "type"), Some("button" | "submit" | "reset"));
     let label = written
         .or_else(|| {
-            if !direct_text.trim().is_empty() {
+            if holds_value {
+                Some(hint("placeholder").unwrap_or_default().to_owned())
+            } else if !direct_text.trim().is_empty() {
                 Some(direct_text.split_whitespace().collect::<Vec<_>>().join(" "))
             } else {
                 None
             }
         })
         .unwrap_or_else(|| dom.visible_text(id));
+    let label = if label.trim().is_empty() {
+        hint("title").unwrap_or_default().trim().to_owned()
+    } else {
+        label
+    };
     let opaque = alpha >= 1.0
         && style
             .background_gradient

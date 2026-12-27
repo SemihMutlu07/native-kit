@@ -654,7 +654,7 @@ impl SceneTab {
         let mut out = String::new();
         for item in &frame.display_list.items {
             if let scene_ir::DisplayItem::TextLine { node_id, text, .. } = item {
-                if frame.nodes[*node_id].tag == "input" {
+                if matches!(frame.nodes[*node_id].tag.as_str(), "input" | "textarea") {
                     continue;
                 }
                 for word in text.split_whitespace() {

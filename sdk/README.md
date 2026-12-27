@@ -148,7 +148,7 @@ Limits to know:
 
 - `sceneId` compares what a row says. A list that reuses an element for another item is caught when the row reads differently. Two items that read the same, such as two `Delete` buttons, are not told apart.
 - Scene reads state from markup. State that only script holds, such as `indeterminate`, `selectedIndex` or an ARIA property set without its attribute, is left out. WebKit reads the live property.
-- A password is never returned. In Scene the name of a field without a label is its current value, and a parent's gathered name includes it. WebKit names such a field by its placeholder or title and returns no typed value.
+- A field is named by its label, placeholder or title, never by what it holds, and a text area's text is no part of a parent's name. An input button says its `value`. Scene used to name an unlabelled field by its value. The snapshot's `dom` is the page's markup: Scene keeps typed text as the `value` attribute, so it shows there, except in a password field.
 - In Scene an element taken out of the page and put back gets a new key. In WebKit it keeps its key. `preview_back` in WebKit can bring back the earlier document with its `documentId` and keys.
 - In WebKit `sceneId` needs a `scene-node=` locator. Scene also takes it with `aria-ref=`. Observations do not cover frames or shadow roots, so use snapshot references there.
 - With `native:true`, an offscreen tab, `press_key` or `upload_file`, WebKit checks the target in the turn that computes the point. The page can still run before the native event arrives.

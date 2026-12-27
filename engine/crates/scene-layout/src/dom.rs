@@ -446,6 +446,8 @@ impl DomArena {
                         || matches!(
                             tag.as_str(),
                             "script" | "style" | "head" | "title" | "meta" | "link" | "template"
+                                // What a text area holds is its value, not text of the page.
+                                | "textarea"
                         ))
                 {
                     return;

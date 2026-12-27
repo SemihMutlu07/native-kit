@@ -120,10 +120,15 @@ pub fn script(name: str) -> str {
               const active = node.tabIndex>=0 || node.isContentEditable || node.hasAttribute('onclick') ||
                 ['button','link','textbox','radio','checkbox','combobox','slider'].includes(role);
               if (!role && !active) continue;
-              const label = (node.getAttribute('aria-labelledby') || '').split(/\s+/)
-                .map(id => safe(root).getElementById(id)?.textContent).join(' ').trim();
-              const name = (label || node.getAttribute('aria-label') || node.labels?.[0]?.innerText ||
-                node.alt || node.innerText || node.placeholder || node.title || '').slice(0,4096).replace(/\s+/g,' ').trim().slice(0,256).toWellFormed();
+              // A field is named by its hint, never by what it holds. A button input says its value.
+              const own = tag==='select' ? '' : tag==='input' && /^(button|submit|reset)$/.test(node.type) ? node.value : node.innerText;
+              // A label that is not shown has no rendered text, and its raw text would hold a text area's value.
+              const words = el => !el ? '' : !safe(el).getClientRects().length &&
+                (safe(el).localName==='textarea' || safe(el).querySelector('textarea')) ? '' : safe(el).innerText ?? safe(el).textContent ?? '';
+              const label = (node.getAttribute('aria-labelledby') || '').split(/\s+/).slice(0,32)
+                .map(id => words(safe(root).getElementById(id))).join(' ').trim();
+              const name = (label || node.getAttribute('aria-label') || words(node.labels?.[0]) ||
+                node.alt || own || node.placeholder || node.title || '').slice(0,4096).replace(/\s+/g,' ').trim().slice(0,256).toWellFormed();
               const ref = 'e'+epoch+'-'+refs.size;
               refs.set(ref,el);
               const entry = {ref,box:boxOf(el),role:(role||'generic').slice(0,256).toWellFormed(),name,disabled:node.matches(':disabled'),tag:tag.slice(0,256)};

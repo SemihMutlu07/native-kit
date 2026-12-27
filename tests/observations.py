@@ -121,12 +121,41 @@ def names(call, backend):
         body(call,markup)
         found = node(call,'#t')
         assert (found['interactive'],found['focusable'],found['disabled'])==(False,False,True), (backend,markup,found)
+    # A field is named by its label, hint or title, never by what it holds. A button says its value.
+    for markup, name in [
+        ('<input id=t value=private>',''),
+        ('<input id=t value=private placeholder=Hint title=Tip>','Hint'),
+        ('<input id=t value=private title=Tip>','Tip'),
+        ('<input id=t type=password value=private>',''),
+        ('<textarea id=t>private</textarea>',''),
+        ('<textarea id=t placeholder=Hint>private</textarea>','Hint'),
+        ('<label>Note <textarea id=t>private</textarea></label>','Note'),
+        ('<select id=t><option>One</option><option selected>Two</option></select>',''),
+        ('<select id=t title=Tip><option>One</option></select>','Tip'),
+        ('<input id=t type=submit value=Send>','Send'),
+        ('<input id=t type=button value=Go title=Tip>','Go'),
+        ('<button id=t title=Close><i></i></button>','Close'),
+    ]:
+        body(call,'<div id=w>'+markup+'</div>')
+        assert node(call,'#t')['name']==name, (backend,markup,node(call,'#t')['name'])
+        if 'private' not in markup: continue
+        if 'textarea' not in markup: call('preview_act',action='type',locator='#t',text='private typed')
+        assert node(call,'#t')['name']==name, (backend,markup,'typed')
+        snapshot = call('preview_snapshot')
+        seen = [call('scene_query'),call('scene_query',compact=True),
+            {key:snapshot[key] for key in ['accessibilityTree','interactiveElements','visibleText']}]
+        assert 'private' not in json.dumps(seen), (backend,markup,[json.dumps(part)[:300] for part in seen if 'private' in json.dumps(part)])
+        # The snapshot's dom is the page's markup, which WebKit never adds typed text to. Scene keeps
+        # what was typed as the value attribute, so it shows there, except in a password field.
+        hidden = 'private typed' if backend=='wk' else 'private' if 'password' in markup else None
+        assert not hidden or hidden not in snapshot['dom'], (backend,markup,'dom')
     # A value typed or set in a field is never part of a name.
-    if backend=='wk':
-        for style in ('','display:none'):
-            body(call,f'<div id=l style="{style}">Note <textarea>private</textarea></div><p id=t aria-labelledby=l>Text</p>')
-            assert 'private' not in json.dumps(call('scene_query')), style
-            assert node(call,'#t')['name']==('Text' if style else 'Note')
+    for style in ('','display:none'):
+        body(call,f'<div id=l style="{style}">Note <textarea>private</textarea></div><p id=t tabindex=0 aria-labelledby=l>Text</p>')
+        snapshot = call('preview_snapshot')
+        assert 'private' not in json.dumps([call('scene_query'),snapshot['accessibilityTree'],snapshot['visibleText']]), (backend,style)
+        # A label that is not shown still names its target in Scene. WebKit has no text for it.
+        assert node(call,'#t')['name']==('Text' if style and backend=='wk' else 'Note'), (backend,style)
     call('preview_close')
 
 
