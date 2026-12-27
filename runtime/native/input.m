@@ -68,15 +68,29 @@ static Object Pointer(DMRTab *tab, Object args, Object point) {
     return @{@"value":@YES,@"dispatch":@"responder"};
 }
 
+// The event is sent once, before this. Waiting only reads the page, and has its own time.
+static void Expect(DMRTab *tab, Object sent, BOOL already, Object expect, NSString *script, Reply done) {
+    double seconds = [expect[@"timeoutMs"] ?: @15000 doubleValue]/1000;
+    BOOL arrived = [sent[@"outcome"] isEqual:@"dispatched"];
+    WaitFor(tab,expect,script,NSProcessInfo.processInfo.systemUptime + seconds,YES,Deadline(seconds, ^(Object seen) {
+        if (seen[@"error"]) return done(Outcome(seen,arrived ? @"timeout" : @"ambiguous"));
+        // What the page showed all along does not say that an unseen event arrived.
+        done(arrived || !already ? Outcome(sent,@"verified") : sent);
+    }));
+}
+
 void Input(DMRTab *tab, Object args, NSString *script, Reply done) {
     double timeoutMs = [args[@"timeoutMs"] ?: @15000 doubleValue];
     double expiry = NSProcessInfo.processInfo.systemUptime + timeoutMs/1000;
     // How far the action has got, for an answer that does not say so itself.
     __block NSString *reached = @"rejected";
+    __block BOOL already = NO;
     done = Deadline(timeoutMs/1000, ^(Object result) {
         tab.upload = nil;
         tab.uploadReply = nil;
-        done(result[@"outcome"] ? result : Outcome(result,reached));
+        if (!result[@"outcome"]) result = Outcome(result,reached);
+        if (result[@"error"] || !args[@"expect"]) return done(result);
+        Expect(tab,result,already,args[@"expect"],script,done);
     });
     NSMutableDictionary *options = args.mutableCopy;
     if (args[@"sceneId"]) {
@@ -108,6 +122,8 @@ void Input(DMRTab *tab, Object args, NSString *script, Reply done) {
         // The script says how far it got when it is done with the action, whether it refused or sent it.
         if ([value isKindOfClass:NSDictionary.class] && value[@"outcome"]) return done(value);
         if (result[@"error"]) return done(result);
+        if (![value isKindOfClass:NSDictionary.class]) return done(Failure(@"No answer from the page"));
+        already = [value[@"already"] boolValue];
         if (NSProcessInfo.processInfo.systemUptime >= expiry) return done(Problem(@"timeout",@"Input timed out"));
         __block Object status = nil;
         Object issue = upload ? [tab prepareUpload:args[@"path"]] : nil;

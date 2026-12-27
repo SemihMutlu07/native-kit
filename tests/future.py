@@ -31,7 +31,7 @@ import subprocess
 import sys
 
 CLI = Path(os.environ.get('DORMER_CLI', 'build/dormer')).resolve()
-KNOWN = {('wk',case) for case in ('verified','inside')}
+KNOWN = {('wk','inside')}
 LOG = """window.hits=[];
 for (const type of ['click','change','focus','blur']) document.addEventListener(type,e=>{
   if (e.target.id) hits.push(type+':'+e.target.id) },true);"""

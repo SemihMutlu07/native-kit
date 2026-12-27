@@ -7,11 +7,12 @@ pub fn tools(macos: bool) -> Vec<contract.Tool> {
         options.push("network")
         opening = "$opening Use scene for trusted local fixtures, auto for fallback telemetry. A manual clock requires Scene. Network fixtures require an explicit manual Scene tab and never make HTTP requests."
     } else { opening = "$opening auto reports a fallback to wk." }
-    let acting: Vec<str> = ["tabId", "locator", "x", "y", "text", "clear", "deltaX", "deltaY", "timeoutMs", "native", "key", "modifiers", "path", "value", "expect"]
-    let action = "Target a CSS locator, aria-ref= ID or x/y. Type takes text and optional clear. Scroll by deltaX/deltaY, or pass only a locator to bring it into view. Key chords use key and modifiers. Select by value. Upload relative to uploadRoot. The answer says how far the action got in outcome. Pass expect, a preview_wait_for condition with its value and timeoutMs, to have the result on the page verified."
+    let acting: Vec<str> = ["tabId", "locator", "x", "y", "text", "clear", "deltaX", "deltaY", "timeoutMs", "native", "key", "modifiers", "path", "value"]
+    let action = "Target a CSS locator, aria-ref= ID or x/y. Type takes text and optional clear. Scroll by deltaX/deltaY, or pass only a locator to bring it into view. Key chords use key and modifiers. Select by value. Upload relative to uploadRoot."
     if macos {
         acting.push("sceneId")
-        action = "$action A scene-node= locator takes a nodeKey from scene_query. Add sceneId to reject a target that has changed since that observation. Scene takes sceneId with aria-ref= too."
+        acting.push("expect")
+        action = "$action The answer says how far the action got in outcome. Pass expect, a preview_wait_for condition with its value and timeoutMs, to have the result on the page verified. A scene-node= locator takes a nodeKey from scene_query. Add sceneId to reject a target that has changed since that observation. Scene takes sceneId with aria-ref= too."
     }
     let list = [
         contract.Tool { name: "preview_open", description: move opening, required: ["url"], optional: move options },

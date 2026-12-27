@@ -12,18 +12,19 @@ void PageScript(DMRTab *tab, NSString *body, Object args, BOOL isolated, Reply d
         }];
 }
 
-static void WaitFor(DMRTab *tab, Object args, NSString *script, double expiry, Reply done) {
+// A patient wait has had its condition checked. An error then is a page on its way out, not an answer.
+void WaitFor(DMRTab *tab, Object args, NSString *script, double expiry, BOOL patient, Reply done) {
     if (NSProcessInfo.processInfo.systemUptime >= expiry) return done(Problem(@"timeout",@"Condition timed out"));
     __block BOOL asked = YES;
     dispatch_block_t again = ^{
-        if (asked) WaitFor(tab,args,script,expiry,done);
+        if (asked) WaitFor(tab,args,script,expiry,patient,done);
         asked = NO;
     };
     // WebKit can drop the answer of a document that another replaces. Ask the new one.
     tab.committed = again;
-    PageScript(tab,script,args,NO,^(Object result) {
+    PageScript(tab,script,args,![args[@"condition"] isEqual:@"network_idle"],^(Object result) {
         if (!asked) return;
-        if (!result[@"error"] && ![result[@"value"] boolValue])
+        if (result[@"error"] ? patient : ![result[@"value"] boolValue])
             return dispatch_after(dispatch_time(DISPATCH_TIME_NOW,40*NSEC_PER_MSEC),dispatch_get_main_queue(),again);
         asked = NO;
         done(result);
@@ -75,7 +76,7 @@ void Perceive(DMRTab *tab, NSString *name, Object args, NSString *script, Reply 
     if ([name isEqual:@"preview_capture"]) return Capture(tab,args[@"output"],nil,NSZeroRect,done);
     if ([name isEqual:@"preview_wait_for"]) {
         double expiry = NSProcessInfo.processInfo.systemUptime + [args[@"timeoutMs"] ?: @15000 doubleValue]/1000;
-        return WaitFor(tab,args,script,expiry,done);
+        return WaitFor(tab,args,script,expiry,NO,done);
     }
     if (![name isEqual:@"preview_trace"] && ![name isEqual:@"preview_snapshot"]) return done(Failure(@"Unsupported operation"));
     PageScript(tab,script,args,YES,^(Object js) {

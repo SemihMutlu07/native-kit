@@ -91,6 +91,22 @@ fn with_refusals(body: str) -> str {
     }"
 }
 
+/// Whether the page shows what a caller waits for. Outside the page's own world it cannot redefine
+/// these members. Only network_idle needs that world, for the count the hook in preview_open keeps.
+fn condition() -> str {
+    r#"
+        function met({condition,value}) {
+          if (condition!=='network_idle' && !value) throw Error('Expected value');
+          if (condition==='selector') return !!safe(document).querySelector(value);
+          if (condition==='text') return safe(document).body?.innerText.includes(value) || false;
+          if (condition==='url') return location.href.includes(value);
+          if (condition!=='network_idle') throw Error('Invalid wait condition');
+          return document.readyState==='complete' && window.__dormerIdle===true &&
+            performance.getEntriesByType('resource').every(r=>performance.now()-r.responseEnd>=300);
+        }
+    "#
+}
+
 /// The automation scripts run in a private content world. Only the console hook,
 /// explicit evaluation and local app event delivery run with page globals.
 pub fn script(name: str) -> str {
@@ -128,16 +144,7 @@ pub fn script(name: str) -> str {
               addEventListener('unhandledrejection', e => send('error', [e.reason]));
             })();
         "#,
-        "preview_wait_for" => r#"
-            const {condition,value} = options;
-            if (condition!=='network_idle' && !value) throw Error('Expected value');
-            if (condition==='selector') return !!document.querySelector(value);
-            if (condition==='text') return document.body?.innerText.includes(value) || false;
-            if (condition==='url') return location.href.includes(value);
-            if (condition!=='network_idle') throw Error('Invalid wait condition');
-            return document.readyState==='complete' && window.__dormerIdle===true &&
-              performance.getEntriesByType('resource').every(r=>performance.now()-r.responseEnd>=300);
-        "#,
+        "preview_wait_for" => with_safe("${condition()} return met(options);"),
         "preview_snapshot" => with_boxes(r#"
             const roles = {__proto__:null,a:'link',button:'button',textarea:'textbox',select:'combobox',
               img:'img',nav:'navigation',main:'main',article:'article',li:'listitem',ul:'list',ol:'list',
@@ -184,8 +191,9 @@ pub fn script(name: str) -> str {
             return {visibleText:(page.body?.innerText||'').slice(0,20000).toWellFormed(),
               dom:page.documentElement.outerHTML.slice(0,64000).toWellFormed(),interactiveElements,accessibilityTree};
         "#),
-        "preview_act" => with_boxes(with_refusals(r#"
-            const {locator,x,y,action,text,clear,observed,deltaX=0,deltaY=0} = options;
+        // The host runs this again with the condition in expect once the event is sent.
+        "preview_act" => with_boxes("${condition()} if (options.condition) return met(options); ${with_refusals(r#"
+            const {locator,x,y,action,text,clear,observed,deltaX=0,deltaY=0,expect} = options;
             // A reference names one element that an earlier call returned. Linux has no scene keys, so there
             // each scene-node= is stale.
             const [,kind,held] = /^(aria-ref|scene-node)=(.*)$/s.exec(locator??'') || [];
@@ -196,6 +204,9 @@ pub fn script(name: str) -> str {
               action==='scroll' ? window : safe(document).activeElement;
             // WebKit can queue this script behind page work. Only spend the time left at dispatch.
             const end = performance.now() + (options.deadlineMs - Date.now());
+            // A selector that cannot be read is refused before anything is sent.
+            let already = expect?.condition==='network_idle';
+            try { already ||= !!expect && met(expect); } catch { refuse('invalid_arguments','Invalid selector in expect'); }
             let el = resolve();
             while (!el && !kind && performance.now()<end-150) {
               await new Promise(done=>setTimeout(done,30)); el = resolve();
@@ -289,12 +300,13 @@ pub fn script(name: str) -> str {
                   resolve(seen);
                 }
                 function arrived(event) {
-                  if (event.isTrusted && (action!=='double_click' || event.detail===2)) finish(true);
+                  // A page that replaced the target on mousedown gets the mouseup somewhere else.
+                  if (event.isTrusted && (action!=='double_click' || event.detail===2)) finish(!pointer || event.composedPath().includes(el));
                 }
                 const timer = setTimeout(finish,150,false);
                 doc.addEventListener(proof,arrived,{capture:true,passive:true});
               });
-              return {...target(),waitForMouseUp:proof==='mouseup',x:x??(r.x+r.width/2),y:y??(r.y+r.height/2)};
+              return {...target(),already,waitForMouseUp:proof==='mouseup',x:x??(r.x+r.width/2),y:y??(r.y+r.height/2)};
             }
             if (action==='select_option' && node.tagName!=='SELECT') throw Error('Expected select');
             const index = action==='select_option' ? [...node.options].findIndex(o=>o.value===options.value && !o.matches(':disabled')) : 0;
@@ -328,7 +340,7 @@ pub fn script(name: str) -> str {
               node.dispatchEvent(new Event('change',{bubbles:true}));
             }
             return sent;
-        "#)),
+        "#)}"),
         // scene_bridge.m has the rest.
         "scene_query" | "scene_audit" => with_boxes(""),
         "preview_send" => r#"return dispatchEvent(new CustomEvent('native-message',{detail:options.message}));"#,

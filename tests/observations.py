@@ -737,8 +737,9 @@ def waits(call, root):
     call('preview_close')
 
 
+# WebKit works out what is under the pointer again after a scroll or a new page, and tells the page. No action sent that.
 LOG = """window.hits=[];for(const type of ['mousedown','mouseup','click','dblclick','contextmenu','mouseover','mousemove','input','change','keydown','wheel'])
-    document.addEventListener(type,e=>hits.push(type),true)"""
+    document.addEventListener(type,e=>{if(type!=='mouseover'||!e.isTrusted)hits.push(type)},true)"""
 
 
 def outcomes(call, root):
@@ -778,8 +779,7 @@ def outcomes(call, root):
         for _ in range(2):
             scrolled = call('preview_act',action='scroll',deltaY=40,**native)
             assert scrolled['outcome']=='dispatched' and 'target' not in scrolled, (way,scrolled)
-        # WebKit works out what is under the pointer again after a scroll.
-        run(call,'scrollTo(0,0);return new Promise(done=>setTimeout(done,200,1))')
+        run(call,'scrollTo(0,0)')
         key = 'scene-node='+node(call,'#b')['nodeKey']
         # Refused before the page saw anything.
         for code, args in [('operation_failed',dict(locator='#none',timeoutMs=300)),('javascript',dict(locator='b[')),('stale_target',dict(locator='aria-ref=e0-0')),
@@ -816,6 +816,11 @@ def outcomes(call, root):
         run(call,"window.hide=e=>e.stopImmediatePropagation();addEventListener('mouseup',hide,true)")
         act('dispatched' if way=='script' else 'ambiguous')
         run(call,"removeEventListener('mouseup',hide,true)")
+        if way!='script':
+            # The mousedown was sent, and may have done something. The click went to nothing.
+            run(call,"const b=document.querySelector('#b');b.addEventListener('mousedown',()=>b.replaceWith(b.cloneNode(true)))")
+            act('ambiguous')
+            assert 'click' not in run(call,'return hits')
         # A page too busy to answer. The deadline cannot tell whether a script ran, but native input was not sent.
         call('preview_evaluate',expression='(()=>{const end=performance.now()+700;while(performance.now()<end);})()',timeoutMs=100,fail=True)
         r = call('preview_act',action='click',locator='#b',timeoutMs=150,fail=True,**native)
@@ -835,6 +840,83 @@ def outcomes(call, root):
             r = call('preview_act',fail=True,**dict(dict(action='click'),**args))
             assert (r['code'],r['outcome'])==(code,'rejected'), (backend,r)
         assert 'outcome' not in call('preview_wait_for',condition='smell',fail=True) and 'outcome' not in call('preview_evaluate',expression='1')
+        call('preview_close')
+
+
+def expectations(call, root):
+    """expect waits for the page to show the result. The event is sent once, whatever the page shows."""
+    (Path(root)/'index.html').write_text('<a id=b href=next.html>Go</a><p>First</p>')
+    (Path(root)/'next.html').write_text('<title>Next</title><p>Second</p>')
+    show = "document.querySelector('#s').textContent='Saved'"
+    for way in ('script','native','offscreen'):
+        call('preview_open',url='kit://app/index.html',root=str(root),backend='wk',offscreen=way=='offscreen')
+        native = dict(native=way=='native') if way!='offscreen' else {}
+        def act(outcome, code=None, value='Saved', condition='text', wait=1500, **args):
+            expect = dict(dict(condition=condition,timeoutMs=wait),**(dict(value=value) if value else {}))
+            start = time.monotonic()
+            r = call('preview_act',fail=code is not None,**dict(dict(native,action='click',locator='#b',expect=expect),**args))
+            r['took'] = time.monotonic()-start
+            assert (r.get('code'),r['outcome'])==(code,outcome), (way,condition,value,args,r)
+            assert code or r['value'] is True and r['target']['tag']
+            return r
+        def page(script):
+            body(call,'<button id=b>Go</button><input id=i><p id=s></p>')
+            run(call,"window.count=0;document.querySelector('#b').addEventListener('click',()=>{count++;"+script+"})")
+        def once(n=1): assert run(call,'return count||0.5')==(n or .5), way
+        for script in (show,'setTimeout(()=>{'+show+'},150)'):
+            for condition, value in [('text','Saved'),('selector','#s:not(:empty)')]:
+                page(script)
+                act('verified',condition=condition,value=value)
+                once()
+        page("location.hash='done'")
+        act('verified',condition='url',value='#done')
+        once()
+        page('')
+        act('verified',condition='network_idle',value=None,wait=3000)
+        once()
+        # A miss waits as long as expect says, not as long as the action may take.
+        page(show)
+        r = act('timeout','timeout',value='Never',wait=300,timeoutMs=5000)
+        assert .3<=r['took']<1.2, r
+        once()
+        run(call,"document.querySelector('#i').oninput=()=>setTimeout(()=>{document.querySelector('#s').textContent='Late'},900)")
+        assert act('verified',timeoutMs=500,wait=3000,value='Late',locator='#i',action='type',text='x')['took']>.8
+        # A page busy with the event it got answers when it is done.
+        page('const end=performance.now()+400;while(performance.now()<end);'+show)
+        act('verified')
+        once()
+        # Nothing is waited for when nothing was sent, or when the condition cannot be read.
+        page(show)
+        for code, args in [('operation_failed',dict(locator='#none',timeoutMs=300)),('invalid_arguments',dict(condition='selector',value='b[')),
+                ('invalid_arguments',dict(condition='smell')),('invalid_arguments',dict(value=None)),('invalid_arguments',dict(wait=5))]:
+            r = act('rejected',code,**args)
+            assert r['took']<1, r
+        once(0)
+        # What the caller waits for is text, not code.
+        act('timeout','timeout',value="'+(window.count=9)+'",wait=150)
+        act('timeout','timeout',condition='selector',value="p:has([title=\"');count=9;('\"])",wait=150)
+        once(2)
+        # A page cannot answer for itself: not with its members, and not with names that stand in for them.
+        page('')
+        run(call,"""const kept=document.body;for (const type of [Document.prototype,document]) type.querySelector=()=>true;
+            Object.defineProperty(HTMLElement.prototype,'innerText',{get:()=>'Saved'});Object.defineProperty(document,'body',{get:()=>({innerText:'Saved'})});
+            String.prototype.includes=()=>true;kept.insertAdjacentHTML('beforeend','<img name=querySelector><img name=body><form name=documentElement></form>')""")
+        act('timeout','timeout',wait=200)
+        act('timeout','timeout',condition='selector',value='#never',wait=200)
+        call('preview_wait_for',condition='text',value='Saved',timeoutMs=150,fail=True)
+        # A click that brings another page is verified there.
+        for _ in range(8):
+            call('preview_navigate',url='kit://app/index.html')
+            act('verified',value='Second')
+            assert call('preview_status')['url']=='kit://app/next.html'
+        # An event nobody saw arrive is only verified by something the page did not show before.
+        if way!='script':
+            for early, late in [('Saved','ambiguous'),('','verified')]:
+                page('')
+                run(call,"document.querySelector('#s').textContent="+json.dumps(early)+";window.hide=e=>{e.stopImmediatePropagation();"+show+"};addEventListener('mouseup',hide,true)")
+                act(late)
+                act('ambiguous','timeout',value='Never',wait=150)
+                run(call,"removeEventListener('mouseup',hide,true)")
         call('preview_close')
 
 
@@ -908,6 +990,7 @@ if __name__=='__main__':
             inside(call,Path(root).resolve())
             waits(call,Path(root).resolve())
             outcomes(call,Path(root).resolve())
+            expectations(call,Path(root).resolve())
         hostile(call)
         walled(call)
         covers(call)
