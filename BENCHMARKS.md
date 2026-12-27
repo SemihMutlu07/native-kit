@@ -226,14 +226,14 @@ Scene and WebKit each ended 6 of 7 as expected. Scene's click does not scroll to
 
 | Bytes over the eight [ordinary pages](bench/pages) | Scene | WebKit |
 | --- | ---: | ---: |
-| `preview_snapshot` | 64,898 | 44,942 |
-| `scene_query` | 115,543 | 68,657 |
-| `scene_query` compact | 29,163 | 36,831 |
-| Patch after adding one button | 3,589 | 4,681 |
+| `preview_snapshot` | 64,898 | 44,896 |
+| `scene_query` | 115,543 | 68,808 |
+| `scene_query` compact | 29,163 | 36,977 |
+| Patch after adding one button | 3,589 | 4,701 |
 
 These are compact JSON bytes, not tokens, and they say nothing about model cost. Scene's totals are the same on every run. WebKit's moved by under 1% between three runs of the earlier build. Each observation now also names its document and each control its state, which added 349 bytes to Scene's full and compact totals and 200 to its patch total. The two backends walk different trees, so their totals are not a like-for-like comparison.
 
-Median times per call were 4.32 ms to open a page in Scene and 58.09 ms in WebKit, 0.07 and 0.45 ms for an action, and 0.08 and 1.40 ms for a query. They cover the JSON line round trip to a running session and leave out process launch. The fixtures are tiny, so treat these as a floor. The host process peaked at 6.0 MB with Scene. The WebKit figure of 20.5 MB leaves out WebKit's own processes, so it is not a total.
+Median times per call were 4.76 ms to open a page in Scene and 56.78 ms in WebKit, 0.08 and 0.50 ms for an action, and 0.08 and 1.34 ms for a query. They cover the JSON line round trip to a running session and leave out process launch. The fixtures are tiny, so treat these as a floor. The host process peaked at 5.9 MB with Scene. The WebKit figure of 20.7 MB leaves out WebKit's own processes, so it is not a total.
 
 Scene produced the same content hash after every task on all trials, and seeking to step 0 and back restored the last hash. A saved `dormer check` report replayed three times with the same findings. During the WebKit runs a separate process saw no visible window, no activation, the same front app, an unmoved pointer and no clipboard write. That probe samples before and after a run, not during it, and it does not cover the keyboard or audio.
 
