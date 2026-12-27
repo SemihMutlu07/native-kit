@@ -120,6 +120,68 @@ def names(call, backend):
     call('preview_close')
 
 
+def states(call):
+    """The markup rules match rows_state_only_what_the_page_says in Scene's page_tests.rs."""
+    call('preview_open',**options('wk'))
+    for markup, state in [
+        ('<button id=t>x</button>',None),
+        ('<button id=t aria-expanded=false>x</button>',dict(expanded=False)),
+        ('<button id=t aria-expanded=TRUE>x</button>',dict(expanded=True)),
+        ('<button id=t aria-expanded=mixed aria-pressed=undefined>x</button>',None),
+        ('<button id=t aria-expanded=constructor aria-pressed="">x</button>',None),
+        ('<button id=t aria-pressed=mixed>x</button>',dict(pressed='mixed')),
+        ('<div id=t role=tab aria-selected=true>x</div>',dict(selected=True)),
+        ('<div id=t role=checkbox aria-checked=mixed>x</div>',dict(checked='mixed')),
+        ('<input id=t type=checkbox>',dict(checked=False)),
+        ('<input id=t type=Radio checked>',dict(checked=True)),
+        ('<input id=t type=checkbox checked aria-checked=mixed>',dict(checked='mixed')),
+        ('<input id=t>',dict(filled=False)),
+        ('<input id=t type=email value="a@b">',dict(filled=True)),
+        ('<input id=t type=password value=private>',dict(filled=True)),
+        ('<input id=t placeholder=Name value="">',dict(filled=False)),
+        ('<input id=t type=submit value=Go>',None),
+        ('<input id=t type=range value=5>',None),
+        ('<input id=t type=file>',None),
+        ('<textarea id=t></textarea>',dict(filled=False)),
+        ('<textarea id=t>private</textarea>',dict(filled=True)),
+        ('<select id=t><option value="">Pick</option><option>private</option></select>',dict(filled=False)),
+        ('<select id=t><option value="">Pick</option><optgroup><option selected>x</option></optgroup></select>',dict(filled=True)),
+        ('<select id=t multiple><option>x</option></select>',None),
+        # Scene omits these two. WebKit keeps one choice, and knows which.
+        ('<input type=radio name=r checked><input id=t type=radio name=r checked>',dict(checked=True)),
+        ('<select id=t><option value="" selected>Pick</option><option selected>x</option></select>',dict(filled=True)),
+    ]:
+        body(call,markup)
+        full = node(call,'#t')
+        for seen in (full,row(call('scene_query',compact=True),full['nodeKey'])):
+            assert seen.get('state')==state and ('state' in seen)==(state is not None), (markup,seen)
+    for markup, change, state in [
+        ('<button id=t aria-expanded=false>x</button>',"t.setAttribute('aria-expanded','true')",dict(expanded=True)),
+        ('<button id=t>x</button>',"t.setAttribute('aria-pressed','mixed')",dict(pressed='mixed')),
+        ('<div id=t aria-selected=true>x</div>',"t.setAttribute('aria-selected','false')",dict(selected=False)),
+        ('<input id=t type=checkbox>','t.checked=true',dict(checked=True)),
+        ('<input id=t type=checkbox>','t.indeterminate=true',dict(checked='mixed')),
+        ('<input id=t type=radio checked>','t.checked=false',dict(checked=False)),
+        ('<input id=t>',"t.value='private'",dict(filled=True)),
+        ('<textarea id=t>a</textarea>',"t.value=''",dict(filled=False)),
+        ('<select id=t style="width:90px"><option value="">a</option><option value=2>a</option></select>',"t.value='2'",dict(filled=True)),
+        # One key goes and the other stays: the patch carries the whole new state.
+        ('<button id=t aria-expanded=true aria-pressed=true>x</button>',"t.removeAttribute('aria-pressed')",dict(expanded=True)),
+        # Nothing is left to state. An absent field would read as unchanged.
+        ('<button id=t aria-expanded=true>x</button>',"t.removeAttribute('aria-expanded')",{}),
+    ]:
+        body(call,markup)
+        key = node(call,'#t')['nodeKey']
+        before = call('scene_query',compact=True)
+        run(call,"const t=document.getElementById('t');"+change)
+        patch = call('scene_query',sinceSceneId=before['sceneId'])
+        assert patch['changed']==[dict(nodeKey=key,state=state)] and not patch['added']+patch['removed'], (change,patch)
+        assert 'private' not in json.dumps(patch) and 'contentChanged' not in patch
+        same = call('scene_query',sinceSceneId=patch['sceneId'])
+        assert same['changed']==[], same
+    call('preview_close')
+
+
 def hostile(call):
     """The scripts run in a private content world. A page must not reach what they hold, and a child
     named like a DOM member must not mislead them: forms, documents and windows expose those names there too."""
@@ -194,5 +256,6 @@ if __name__=='__main__':
         with session() as call:
             names(call,engine)
     with session() as call:
+        states(call)
         hostile(call)
     print('WebKit keeps its state out of reach of the page')

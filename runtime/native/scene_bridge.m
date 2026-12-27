@@ -168,7 +168,23 @@ static NSString *const WKSceneScript = @
     "      (node.getAttribute('aria-label') || '').trim() || Array.from(node.labels || [], words).join(' ').trim() || (node.alt || '').trim();"
     "    return {name:clip(written || (node.innerText || node.placeholder || node.title || '').trim()), labelled:!!written};"
     "  };"
-    "  return {documentId:prefix, keyOf, look, nameOf};"
+    // What the control says about itself, never what is typed in it. The keys and the order of
+    // sources are Scene's. The properties are live, so a choice made by script or by hand counts.
+    "  const stateOf = el => {"
+    "    const node = safe(el), tag = node.localName, type = tag==='input' ? node.type : '';"
+    "    const aria = (name, mixed) => {"
+    "      const value = (node.getAttribute('aria-'+name) || '').toLowerCase();"
+    "      return value==='true' || (value==='false' ? false : mixed && value==='mixed' ? value : undefined);"
+    "    };"
+    "    const toggle = type==='checkbox' || type==='radio';"
+    "    const field = tag==='textarea' || (tag==='select' && !node.multiple) || (tag==='input' && !toggle &&"
+    "      !['button','submit','reset','image','hidden','file','range','color'].includes(type));"
+    "    const all = {expanded:aria('expanded'), pressed:aria('pressed',true), selected:aria('selected'),"
+    "      checked:aria('checked',true) ?? (toggle ? (type==='checkbox' && node.indeterminate ? 'mixed' : node.checked) : undefined),"
+    "      filled:field ? !!node.value : undefined};"
+    "    return Object.fromEntries(Object.entries(all).filter(([,value]) => value !== undefined));"
+    "  };"
+    "  return {documentId:prefix, keyOf, look, nameOf, stateOf};"
     "})();"
     "const nodes = [], labelled = [];"
     "const ids = new WeakMap();"
@@ -182,11 +198,11 @@ static NSString *const WKSceneScript = @
     "  const {name, labelled:written} = scene.nameOf(el), box = seen.box;"
     "  if (text && !name.includes(text)) continue;"
     "  if (rect && (box.x+box.w < rect.x || box.x > rect.x+rect.w || box.y+box.h < rect.y || box.y > rect.y+rect.h)) continue;"
-    "  const id = nodes.length;"
+    "  const id = nodes.length, state = scene.stateOf(el);"
     "  ids.set(el, id);"
     "  if (written) labelled.push(id);"
     "  nodes.push({id, nodeKey:scene.keyOf(el), parent:ids.get(safe(el).parentElement) ?? -1, ...seen, name, clip,"
-    "    paintOrder:id, occludedBy:null});"
+    "    paintOrder:id, occludedBy:null, ...(Object.keys(state).length && {state})});"
     "}"
     "return {documentId:scene.documentId,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio||1}, nodes, labelled, truncated:!!walker.nextNode()};";
 
@@ -280,9 +296,11 @@ static NSArray *CompactRows(Object frame) {
         Object b = node[@"box"];
         // Text gathered from descendants is already in their own rows.
         BOOL gathered = [parents containsObject:node[@"id"]] && ![frame[@"labelled"] containsObject:node[@"id"]];
-        [rows addObject:@{@"nodeKey":node[@"nodeKey"], @"tag":node[@"tag"], @"role":node[@"role"],
+        NSMutableDictionary *row = [@{@"nodeKey":node[@"nodeKey"], @"tag":node[@"tag"], @"role":node[@"role"],
             @"name":gathered && ![node[@"interactive"] boolValue] ? @"" : node[@"name"], @"interactive":node[@"interactive"], @"disabled":node[@"disabled"],
-            @"box":@[b[@"x"],b[@"y"],b[@"w"],b[@"h"]]}];
+            @"box":@[b[@"x"],b[@"y"],b[@"w"],b[@"h"]]} mutableCopy];
+        row[@"state"] = node[@"state"];
+        [rows addObject:row];
     }
     return rows;
 }
@@ -311,6 +329,8 @@ static Object ObserveWK(Object frame, Object before, NSUInteger limit) {
         if (!old) { [added addObject:row]; continue; }
         NSMutableDictionary *patch = [@{@"nodeKey":key} mutableCopy];
         for (NSString *field in row) if (![row[field] isEqual:old[field]]) patch[field] = row[field];
+        // An absent field reads as unchanged, so say when no state is left.
+        if (old[@"state"] && !row[@"state"]) patch[@"state"] = @{};
         [changed addObject:patch];
     }
     for (Object old in oldRows) {
