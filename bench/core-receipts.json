@@ -1,8 +1,8 @@
 {
- "utc": "2026-12-26T23:51:28Z",
+ "utc": "2026-12-27T14:32:22Z",
  "trials": 5,
- "cli_sha256": "03aa2e8bfb8cc9012626a5b87128bfc965299dd3564b7e32af816b6e83a4cab0",
- "commit": "27ead05e1f94f4d3c02b4522e5e23d570d77f4af",
+ "cli_sha256": "a2cd0f72ca546b03b1c6e454abba7650fb88d0ae4a0879970ac97d75da7bec47",
+ "commit": "02ceba5b977f2f8e7f218eaae941e209c4619820",
  "scene": {
   "tasks": {
    "click": {
@@ -93,17 +93,17 @@
    }
   },
   "medianMs": {
-   "clock_step": 0.41,
-   "preview_act": 0.08,
+   "clock_step": 0.44,
+   "preview_act": 0.09,
    "preview_close": 0.25,
-   "preview_evaluate": 0.08,
-   "preview_open": 3.95,
+   "preview_evaluate": 0.1,
+   "preview_open": 3.94,
    "preview_snapshot": 0.14,
-   "preview_status": 0.14,
-   "scene_query": 0.08,
-   "scene_seek": 2.26
+   "preview_status": 0.17,
+   "scene_query": 0.09,
+   "scene_seek": 2.25
   },
-  "hostPeakBytes": 5833328,
+  "hostPeakBytes": 5767792,
   "sameHashesEveryTrial": true,
   "seekRestoresHash": true
  },
@@ -148,89 +148,94 @@
   "sameOutcomesEveryTrial": true,
   "payloadBytes": {
    "article": {
-    "snapshot": 5240,
-    "full": 6819,
-    "compact": 3793,
-    "patch": 533
+    "snapshot": 5233,
+    "full": 6837,
+    "compact": 3810,
+    "patch": 536
    },
    "cards": {
-    "snapshot": 4887,
-    "full": 7828,
+    "snapshot": 4874,
+    "full": 7827,
     "compact": 3937,
     "patch": 524
    },
    "form": {
-    "snapshot": 7043,
-    "full": 9167,
-    "compact": 4990,
-    "patch": 533
+    "snapshot": 7068,
+    "full": 9195,
+    "compact": 5018,
+    "patch": 536
    },
    "nav": {
     "snapshot": 6499,
-    "full": 6209,
-    "compact": 3346,
-    "patch": 528
+    "full": 6189,
+    "compact": 3328,
+    "patch": 525
    },
    "report": {
     "snapshot": 6353,
-    "full": 12531,
-    "compact": 6863,
-    "patch": 531
+    "full": 12491,
+    "compact": 6822,
+    "patch": 528
    },
    "settings": {
-    "snapshot": 6352,
+    "snapshot": 6316,
     "full": 9986,
     "compact": 4942,
     "patch": 533
    },
    "table": {
     "snapshot": 2714,
-    "full": 8775,
-    "compact": 4641,
-    "patch": 534
+    "full": 8746,
+    "compact": 4615,
+    "patch": 531
    },
    "todo": {
     "snapshot": 5481,
-    "full": 7375,
-    "compact": 3908,
-    "patch": 529
+    "full": 7353,
+    "compact": 3886,
+    "patch": 526
    }
   },
   "medianMs": {
-   "preview_act": 0.63,
-   "preview_close": 2.23,
-   "preview_evaluate": 0.28,
-   "preview_open": 59.39,
-   "preview_snapshot": 1.16,
-   "preview_wait_for": 123.74,
-   "scene_query": 1.66
+   "preview_act": 1.27,
+   "preview_close": 1.98,
+   "preview_evaluate": 0.31,
+   "preview_open": 60.43,
+   "preview_snapshot": 1.32,
+   "preview_wait_for": 124.06,
+   "scene_query": 1.59
   },
-  "hostPeakBytes": 20530232,
+  "hostPeakBytes": 20382824,
   "interference": [
    {
     "hiddenAndInactive": true,
     "frontAppUnchanged": true,
-    "pointerUnchanged": true
+    "pointerUnchanged": true,
+    "clipboardUnchanged": true
    },
    {
     "hiddenAndInactive": true,
     "frontAppUnchanged": true,
-    "pointerUnchanged": true
+    "pointerUnchanged": true,
+    "clipboardUnchanged": true
    },
    {
     "hiddenAndInactive": true,
     "frontAppUnchanged": true,
-    "pointerUnchanged": true
+    "pointerUnchanged": true,
+    "clipboardUnchanged": true
    },
    {
     "hiddenAndInactive": true,
     "frontAppUnchanged": true,
-    "pointerUnchanged": true
+    "pointerUnchanged": true,
+    "clipboardUnchanged": true
    },
    {
     "hiddenAndInactive": true,
     "frontAppUnchanged": true,
-    "pointerUnchanged": true
+    "pointerUnchanged": true,
+    "clipboardUnchanged": true
    }
   ]
  },

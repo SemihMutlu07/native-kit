@@ -226,16 +226,16 @@ Scene ended 5 of 7 as expected and WebKit 6 of 7. Scene's `preview_act` does not
 
 | Bytes over the eight [ordinary pages](bench/pages) | Scene | WebKit |
 | --- | ---: | ---: |
-| `preview_snapshot` | 64,898 | 44,569 |
-| `scene_query` | 115,194 | 68,690 |
-| `scene_query` compact | 28,814 | 36,420 |
-| Patch after adding one button | 3,389 | 4,245 |
+| `preview_snapshot` | 64,898 | 44,538 |
+| `scene_query` | 115,194 | 68,624 |
+| `scene_query` compact | 28,814 | 36,358 |
+| Patch after adding one button | 3,389 | 4,239 |
 
 These are compact JSON bytes, not tokens, and they say nothing about model cost. The two backends walk different trees, so their totals are not a like-for-like comparison.
 
-Median times per call were 3.95 ms to open a page in Scene and 59.39 ms in WebKit, 0.08 and 0.63 ms for an action, and 0.08 and 1.66 ms for a query. They cover the JSON line round trip to a running session and leave out process launch. The fixtures are tiny, so treat these as a floor. The host process peaked at 5.8 MB with Scene. The WebKit figure of 20.5 MB leaves out WebKit's own processes, so it is not a total.
+Median times per call were 3.94 ms to open a page in Scene and 60.43 ms in WebKit, 0.09 and 1.27 ms for an action, and 0.09 and 1.59 ms for a query. They cover the JSON line round trip to a running session and leave out process launch. The fixtures are tiny, so treat these as a floor. The host process peaked at 5.8 MB with Scene. The WebKit figure of 20.4 MB leaves out WebKit's own processes, so it is not a total.
 
-Scene produced the same content hash after every task on all trials, and seeking to step 0 and back restored the last hash. A saved `dormer check` report replayed three times with the same findings. During the WebKit runs a separate process saw no visible window, no activation, the same front app and an unmoved pointer. That probe samples before and after a run, not during it, and it does not cover the keyboard, clipboard or audio.
+Scene produced the same content hash after every task on all trials, and seeking to step 0 and back restored the last hash. A saved `dormer check` report replayed three times with the same findings. During the WebKit runs a separate process saw no visible window, no activation, the same front app, an unmoved pointer and no clipboard write. That probe samples before and after a run, not during it, and it does not cover the keyboard or audio.
 
 ## Metal build
 
