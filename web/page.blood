@@ -146,6 +146,13 @@ pub fn script(name: str) -> str {
             const resolve = () => kind ? referred :
               locator ? safe(document).querySelector(locator) : x!=null ? safe(document).elementFromPoint(x,y) :
               action==='scroll' ? window : safe(document).activeElement;
+            // An element in a frame stays connected to the frame's document when the frame goes.
+            function onPage(target) {
+              const doc = safe(target).ownerDocument;
+              if (!safe(target).isConnected || doc===document) return safe(target).isConnected;
+              const frame = safe(doc).defaultView?.frameElement;
+              return frame?.contentDocument===doc && onPage(frame);
+            }
             // WebKit can queue this script behind page work. Only spend the time left at dispatch.
             const end = performance.now() + (options.deadlineMs - Date.now());
             let el = resolve();
@@ -157,7 +164,7 @@ pub fn script(name: str) -> str {
             function checkTarget(focused=false) {
               if (performance.now()>=end) throw Error('Input timed out');
               if (el===window) return;
-              const missing = !el || !safe(el).isConnected;
+              const missing = !el || !onPage(el);
               if (options.sceneId && (!observed || observed.documentId!==scene?.documentId))
                 refuse('stale_target','Observation has expired or belongs to another document');
               const shown = options.sceneId && !missing && scene.look(el);

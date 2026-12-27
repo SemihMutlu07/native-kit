@@ -167,7 +167,7 @@ static NSString *const WKSceneScript = @
     "    if (node.closest('[aria-hidden=true], [inert]')) return null;"
     "    const cs = getComputedStyle(el);"
     "    if (cs.visibility !== 'visible' || cs.display === 'none' || Number(cs.opacity) === 0) return null;"
-    "    const tag = node.localName, focusable = node.tabIndex >= 0;"
+    "    const tag = clip(node.localName), focusable = node.tabIndex >= 0;"
     "    const role = clip(node.getAttribute('role')) || (tag==='input' ? inputRoles[node.type]||'textbox' : roles[tag]) || 'generic';"
     "    const interactive = focusable || node.isContentEditable || node.hasAttribute('onclick') ||"
     "      ['button','link','textbox','radio','checkbox','combobox','slider'].includes(role);"

@@ -247,6 +247,15 @@ def references(call, root):
             old = refer()
             call('preview_reload')
             assert act(old,'stale_target')==gone
+    # An element in a frame goes with its frame, though it stays connected to the frame's own document.
+    for change in ('f.remove()',"f.src='index.html'"):
+        body(call,'<iframe id=f></iframe>')
+        run(call,"document.querySelector('#f').contentDocument.body.innerHTML='<button>In</button>'")
+        old, = [e['locator'] for e in call('preview_snapshot')['interactiveElements'] if e['name']=='In']
+        run(call,"window.inner=document.querySelector('#f').contentDocument.querySelector('button');inner.onclick=()=>{window.hit='In'}")
+        assert act(old)=='In'
+        run(call,"const f=document.querySelector('#f');return new Promise(done=>{f.onload=()=>done(1);"+change+";setTimeout(done,300,1)})")
+        for native in (False,True): assert act(old,'stale_target',native=native)==gone, change
     # A key outlives a collection, and the store does not keep an element alive to do it.
     body(call,'<button id=b>One</button>')
     old = key()
@@ -437,7 +446,9 @@ def hostile(call):
         run(call,"const b=document.querySelector('button'),t="+json.dumps(text)+";b.id=t;b.setAttribute('role',t);b.setAttribute('aria-label',t)")
         now, = [n for n in call('scene_query')['nodes'] if n['tag']=='button']
         assert now['name']==text.strip()[:256] and now['role']==text[:256], str(now)[:900]
-    run(call,"document.querySelector('button').setAttribute('aria-label','a\\ud800b')")
+    run(call,"document.body.append(document.createElement('t'.repeat(1500000)));document.body.lastChild.textContent='Long'")
+    assert call('scene_query')['nodes'][-1]['tag']=='t'*256
+    run(call,"document.body.lastChild.remove();document.querySelector('button').setAttribute('aria-label','a\\ud800b')")
     assert call('scene_query',compact=True)['nodes'][-1]['name']=='a\ufffdb'
     call('preview_close')
 
