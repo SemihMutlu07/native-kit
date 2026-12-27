@@ -1881,6 +1881,42 @@ fn a_page_can_redirect_focus_and_hears_where_it_goes() {
 }
 
 #[test]
+fn a_target_that_focus_gave_to_another_item_is_not_clicked() {
+    let page = "<input id=a><button id=b>Archive A</button>";
+    let relabel = "document.getElementById('b').addEventListener('focus', e => { e.target.textContent = 'Archive B' })";
+    let hit = |e: &mut EngineState| turns(e, &["return window.hit ?? null"]);
+    let mut e = page_with(page);
+    turns(&mut e, &[HITS, relabel]);
+    let seen = e.call("scene_query", &json!({"compact":true}))["sceneId"].clone();
+    let click = json!({"action":"click","locator":"scene-node=#b","sceneId":seen});
+    // The caller named what it saw. Focus changed what the button says before the click was sent.
+    let r = e.call("preview_act", &click);
+    assert_eq!(
+        (&r["code"], &r["outcome"]),
+        (&json!("stale_target"), &json!("failed")),
+        "{r}"
+    );
+    assert_eq!(r["error"], "Target has changed since that observation");
+    assert_eq!(hit(&mut e), Value::Null);
+    assert_replays(&mut e, "[document.activeElement.id, window.hit ?? null]");
+    // Its state may change with focus, as when a menu button opens. That is still the target.
+    let mut e = page_with("<button id=b aria-expanded=false>Menu</button>");
+    turns(&mut e, &[HITS, "document.getElementById('b').addEventListener('focus', e => e.target.setAttribute('aria-expanded', 'true'))"]);
+    let seen = e.call("scene_query", &json!({"compact":true}))["sceneId"].clone();
+    let r = e.call(
+        "preview_act",
+        &json!({"action":"click","locator":"scene-node=#b","sceneId":seen}),
+    );
+    assert_eq!(r["outcome"], "dispatched", "{r}");
+    // A locator alone names whatever is there when the click is sent.
+    let mut e = page_with(page);
+    turns(&mut e, &[HITS, relabel]);
+    let r = e.call("preview_act", &json!({"action":"click","locator":"#b"}));
+    assert_eq!(r["outcome"], "dispatched", "{r}");
+    assert_eq!(hit(&mut e), "Archive B");
+}
+
+#[test]
 fn a_target_lost_to_a_focus_handler_is_not_clicked() {
     let swap = "document.getElementById('b').replaceWith(Object.assign(document.createElement('button'), {id:'b', textContent:'Go'}))";
     for (on, change, code) in [

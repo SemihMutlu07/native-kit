@@ -631,6 +631,12 @@ impl SceneTab {
     fn event(&mut self, key: &str, kind: &str, detail: &Value, sid: &str) -> Result<Value, String> {
         let mut detail = detail.clone();
         if matches!(kind, "click" | "input") {
+            // The caller named an observation. What the target says has to outlive the focus
+            // move. Its state need not: focus can open a menu button.
+            let same = detail.as_object_mut().and_then(|d| d.remove("same"));
+            let says =
+                |n: &SceneNode| (n.tag.clone(), n.role.clone(), n.name.clone(), n.interactive);
+            let said = self.node(key).map(says);
             let holder = if kind == "input" {
                 key.to_owned()
             } else {
@@ -640,6 +646,12 @@ impl SceneTab {
             let Some(node) = self.node(key) else {
                 return Ok(err("stale_target", "Missing or stale target"));
             };
+            if same.is_some() && said != Some(says(node)) {
+                return Ok(err(
+                    "stale_target",
+                    "Target has changed since that observation",
+                ));
+            }
             if !node.takes_events() {
                 return Ok(err("operation_failed", UNRESPONSIVE));
             }
@@ -1456,6 +1468,9 @@ impl EngineState {
             };
             detail["data"] = json!(text);
             detail["clear"] = json!(args["clear"] == true);
+        }
+        if args.get("sceneId").is_some() && matches!(kind, "click" | "input") {
+            detail["same"] = json!(true);
         }
         // A target in view stays where it is. One found by x and y is in view already.
         let steps = if args.get("locator").is_some() && node.is_clipped() {
