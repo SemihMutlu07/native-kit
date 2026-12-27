@@ -124,7 +124,8 @@ void DispatchScene(NSString *name, Object args, Reply done) {
             [view removeFromSuperview];
             view.layer.contents = nil;
             [sceneViews removeObjectForKey:key];
-        } else if (view && !result[@"error"] && !args[@"sceneId"] && ![name isEqual:@"scene_diff"]) {
+        } else if (view && !result[@"error"] && ![name isEqual:@"scene_diff"] &&
+                   (!args[@"sceneId"] || [name isEqual:@"preview_act"])) {
             UpdateSceneView(view,key);
         }
         done(result);

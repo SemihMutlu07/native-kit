@@ -56,6 +56,16 @@ int main(void) {
             modifierFlags:0 timestamp:0 windowNumber:host.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
         [view mouseDown:press];
         checkFrame(view,520,2);
+        // The sceneId of an action names what the caller saw, not a frame to show.
+        call("preview_evaluate","{\"tabId\":\"demo\",\"expression\":\"document.body.innerHTML='<button id=go>Go</button>';document.getElementById('go').addEventListener('click',()=>document.body.style.background='blue')\"}");
+        checkFrame(view,520,2);
+        const char query[] = "{\"tabId\":\"demo\",\"compact\":true}";
+        uint8_t seen[2048] = {0};
+        size_t size = dormer_call((const uint8_t *)"scene_query",11,(const uint8_t *)query,strlen(query),seen,sizeof seen);
+        assert(size && size < sizeof seen);
+        NSDictionary *frame = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:seen length:size] options:0 error:NULL];
+        call("preview_act",[NSString stringWithFormat:@"{\"tabId\":\"demo\",\"action\":\"click\",\"locator\":\"scene-node=#go\",\"sceneId\":\"%@\"}",frame[@"sceneId"]].UTF8String);
+        checkFrame(view,520,0);
         call("preview_close","{\"tabId\":\"demo\"}");
         assert(!view.superview && !view.layer.contents && !dormer_scene_view(key,4));
         [host close];
