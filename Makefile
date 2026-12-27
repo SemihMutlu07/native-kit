@@ -57,6 +57,12 @@ test-scene: adapters check test-worker
 	BLOOD_NO_VERDICT_CACHE=1 $(BLOOD) test --release --all-reaching
 	build/abi
 	build/scene_view
+# The Blood half of the Linux build has to compile from a Mac too. Its C half needs Linux headers.
+.PHONY: check-linux
+check: check-linux
+check-linux:
+	mkdir -p build
+	$(BLOOD) build cli.main --release --emit ir --target x86_64-unknown-linux-gnu -o build/linux-ir
 test-check: all
 	python3 -B tests/check.py
 	python3 -B tests/minimize.py
