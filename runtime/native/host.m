@@ -111,6 +111,11 @@ static void RunMedia(NSString *name, Object args, Reply done) {
 }
 
 void Invoke(NSString *domain, NSString *name, Object args, NSString *script, Reply done) {
+    if ([name isEqual:@"preview_act"]) {
+        // The page scripts, Input and Scene say how far an action got. An error without that never reached them.
+        Reply told = done;
+        done = ^(Object result) { told(result[@"error"] && !result[@"outcome"] ? Outcome(result,@"rejected") : result); };
+    }
     @try {
         if ([domain isEqual:@"web"]) return WebCall(name,args,script,done);
         if ([domain isEqual:@"scene"]) return SceneCall(name,args,script,done);
@@ -129,8 +134,11 @@ uint64_t dormer_host_perform(const void *cap, size_t capLen, const void *cmd, si
                              const void *json, size_t length, const void *script, size_t len) {
     @autoreleasepool {
         static BOOL busy;
-        if (!NSThread.isMainThread || busy) return Store(Encoded(Failure(@"Call on an idle main thread")));
         NSString *domain = Text(cap,capLen), *name = Text(cmd,n), *body = Text(script,len);
+        if (!NSThread.isMainThread || busy) {
+            Object refusal = Failure(@"Call on an idle main thread");
+            return Store(Encoded([name isEqual:@"preview_act"] ? Outcome(refusal,@"rejected") : refusal));
+        }
         NSData *data = [NSData dataWithBytes:json length:length];
         Object args = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         if (![args isKindOfClass:NSDictionary.class]) return Store(Encoded(Failure(@"Expected arguments object")));

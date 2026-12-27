@@ -27,6 +27,8 @@ fn with_boxes(body: str) -> str {
           while (el && el!==outer) el = outside(el);
           return !!el;
         }
+        // Throws what with_refusals answers. Without an outcome it says how far the action got.
+        function refuse(code, message, outcome) { throw Object.assign(Error(message),{code,outcome}); }
         // An element in a frame stays connected to the frame's document when the frame goes.
         function onPage(target) {
           const doc = safe(target).ownerDocument;
@@ -34,12 +36,27 @@ fn with_boxes(body: str) -> str {
           const frame = safe(doc).defaultView?.frameElement;
           return frame?.contentDocument===doc && onPage(frame);
         }
+        // Where to point at an element: the part in view of its first box. The middle of a link that
+        // wraps can be in the text around it.
+        function aim(el) {
+          const win = safe(safe(el).ownerDocument).defaultView;
+          const box = Array.from(safe(el).getClientRects()).find(r=>r.width && r.height);
+          if (!box) refuse('operation_failed','Target has no visible box','rejected');
+          const x = Math.max(0,box.x), y = Math.max(0,box.y);
+          const width = Math.min(win.innerWidth,box.right)-x, height = Math.min(win.innerHeight,box.bottom)-y;
+          if (width<=0 || height<=0) refuse('operation_failed','Target is outside the viewport','rejected');
+          return {x,y,width,height};
+        }
         function boxOf(el, checkHit=false) {
-          let {x,y,width,height} = safe(el).getBoundingClientRect();
+          let {x,y,width,height} = checkHit ? aim(el) : safe(el).getBoundingClientRect();
           for (;;) {
             if (checkHit) {
               const hit = safe(safe(el).getRootNode()).elementFromPoint(x+width/2,y+height/2);
-              if (!hit || !safe(el).contains(hit)) throw Error('Target is covered or outside the viewport');
+              if (!hit) refuse('operation_failed','Target is outside the viewport','rejected');
+              // A slot shows what its host was given, so that is inside the control around the slot.
+              let inside = hit;
+              while (inside && inside!==el) inside = safe(inside).assignedSlot || outside(inside);
+              if (!inside) refuse('occluded_target','Target is covered','rejected');
             }
             const doc = safe(el).ownerDocument;
             if (doc===document) return {x,y,width,height};
@@ -63,13 +80,14 @@ fn with_boxes(body: str) -> str {
     with_safe("${boxes}${body}")
 }
 
-/// An expected refusal comes back as a value, so that its code reaches the caller.
+/// A refusal comes back as a value, so that its code and how far the action got reach the caller.
+/// began is set before the page can see focus or a scroll. The event itself comes last and does not throw.
 fn with_refusals(body: str) -> str {
-    "const refuse = (code,message) => { throw Object.assign(Error(message),{code}); };
+    "let began = false;
     try {${body}}
     catch (e) {
-      if (e?.code==='stale_target' || e?.code==='operation_failed') return {error:e.message,code:e.code};
-      throw e;
+      const known = typeof e?.code==='string';
+      return {error:known ? e.message : String(e),code:known ? e.code : 'javascript',outcome:e?.outcome ?? (began ? 'failed' : 'rejected')};
     }"
 }
 
@@ -166,7 +184,7 @@ pub fn script(name: str) -> str {
             return {visibleText:(page.body?.innerText||'').slice(0,20000).toWellFormed(),
               dom:page.documentElement.outerHTML.slice(0,64000).toWellFormed(),interactiveElements,accessibilityTree};
         "#),
-        "preview_act" => with_refusals(with_boxes(r#"
+        "preview_act" => with_boxes(with_refusals(r#"
             const {locator,x,y,action,text,clear,observed,deltaX=0,deltaY=0} = options;
             // A reference names one element that an earlier call returned. Linux has no scene keys, so there
             // each scene-node= is stale.
@@ -191,7 +209,8 @@ pub fn script(name: str) -> str {
               if (options.sceneId && (!observed || observed.documentId!==scene?.documentId))
                 refuse('stale_target','Observation has expired or belongs to another document');
               const shown = options.sceneId && !missing && scene.look(el);
-              if (kind && (missing || (options.sceneId && !shown))) refuse('stale_target','Missing or stale target');
+              // Once the page has seen the action, a target that is gone was replaced because of it.
+              if ((kind || began) && (missing || (options.sceneId && !shown))) refuse('stale_target','Missing or stale target');
               if (shown && !scene.same(el,shown,observed.node,focused)) refuse('stale_target','Target has changed since that observation');
               // A list that hands a row to another item leaves its button reading as before.
               const holder = shown && observed.holder && scene.elements.get(observed.holder.nodeKey)?.deref();
@@ -206,6 +225,7 @@ pub fn script(name: str) -> str {
               const isActive = () => root.activeElement===target || doc.activeElement===target;
               // Focusing the element that already has focus fires no focus event, so none is added.
               if (isActive()) { field.focus(); return; }
+              began = true;
               let fired = false;
               const win = doc.defaultView;
               const seen = e => { if (e.composedPath()[0]===target) fired = true; };
@@ -225,25 +245,30 @@ pub fn script(name: str) -> str {
               }
             }
             checkTarget();
-            const node = safe(el);
-            if (action==='select_option') {
-              if (node.tagName!=='SELECT') throw Error('Expected select');
-              const index = [...node.options].findIndex(o=>o.value===options.value && !o.matches(':disabled'));
-              if (index<0) throw Error('Missing option');
-              node.selectedIndex=index;
-              for (const name of ['input','change']) node.dispatchEvent(new Event(name,{bubbles:true}));
-              return true;
+            const node = safe(el), pointer = ['click','double_click','right_click','hover'].includes(action);
+            const reveal = () => node.scrollIntoView({block:'nearest',behavior:'instant'});
+            // What an observation says about the target, read before the page reacts. Linux has no observations.
+            const target = () => scene && el!==window ? {target:scene.tell(el)} : {};
+            function checkEditable() {
+              if (!node.isContentEditable && (node.readOnly || !['INPUT','TEXTAREA'].includes(node.tagName) || node.type==='file'))
+                throw Error('Expected editable target');
             }
+            if (action==='type') checkEditable();
             if (action==='upload_file' && (node.tagName!=='INPUT' || node.type!=='file' || node.ownerDocument!==document))
               throw Error('Expected a main document file input');
-            if (options.native && action!=='type') {
-              const reveal = () => node.scrollIntoView({block:'nearest',behavior:'instant'});
+            // A locator with no distance asks for that element to be brought into view.
+            const showing = action==='scroll' && locator && !deltaX && !deltaY;
+            if (options.native && action!=='type' && !showing) {
+              const doc = el===window ? safe(document) : safe(node.ownerDocument);
               const before = locator && boxOf(el);
               if (locator) reveal();
-              const after = locator && boxOf(el);
+              const after = locator && boxOf(el), moved = locator && (before.y!==after.y || before.x!==after.x);
               // A pending scroll can move the target between mouseDown and mouseUp.
               // Don't dispatch on a timer if WebKit hasn't committed the scrolling tree.
-              if (action==='scroll' || (locator && (before.y!==after.y || before.x!==after.x))) {
+              if (action==='scroll' || moved) {
+                began = !!moved;
+                // WebKit only tells a page of a wheel it was listening for in its last frame.
+                if (action==='scroll') doc.addEventListener('wheel',()=>{},{passive:true,signal:AbortSignal.timeout(1000)});
                 await new Promise((resolve,reject)=>{
                   const timer = setTimeout(()=>reject(Error('No committed frame for input')), options.timeoutMs??15000);
                   requestAnimationFrame(()=>requestAnimationFrame(()=>{ clearTimeout(timer); resolve(); }));
@@ -252,28 +277,35 @@ pub fn script(name: str) -> str {
                 checkTarget();
                 if (locator) reveal();
               }
-              if (action==='press_key' && locator) await focusElement(el);
-              checkTarget(action==='press_key');
-              const r = el===window ? {x:0,y:0,width:innerWidth,height:innerHeight} :
-                boxOf(el,locator && action!=='press_key');
-              if (locator && (!r.width || !r.height)) throw Error('Target has no visible box');
-              const waitForMouseUp = action==='click' || action==='double_click';
-              if (waitForMouseUp) {
-                const doc = safe(node.ownerDocument);
-                globalThis.dormerMouseUp = new Promise(resolve=>{
-                  function finish() {
-                    doc.removeEventListener('mouseup',released,true);
-                    clearTimeout(timer);
-                    resolve(true);
-                  }
-                  function released(event) {
-                    if (event.isTrusted && (action==='click' || event.detail===2)) finish();
-                  }
-                  const timer = setTimeout(finish,150);
-                  doc.addEventListener('mouseup',released,true);
-                });
-              }
-              return {waitForMouseUp,x:x??(r.x+r.width/2),y:y??(r.y+r.height/2)};
+              const r = el===window ? {x:0,y:0,width:innerWidth,height:innerHeight} : boxOf(el,locator && action!=='press_key');
+              if (locator && (!r.width || !r.height)) refuse('operation_failed','Target has no visible box','rejected');
+              if (action==='press_key' && locator) { await focusElement(el); checkTarget(true); }
+              // The event goes to WebKit from outside the page. Only its arrival says that it was sent.
+              const proof = {click:'mouseup',double_click:'mouseup',hover:'mousemove',scroll:'wheel',press_key:'keydown'}[action];
+              if (proof) globalThis.dormerMouseUp = new Promise(resolve=>{
+                function finish(seen) {
+                  doc.removeEventListener(proof,arrived,true);
+                  clearTimeout(timer);
+                  resolve(seen);
+                }
+                function arrived(event) {
+                  if (event.isTrusted && (action!=='double_click' || event.detail===2)) finish(true);
+                }
+                const timer = setTimeout(finish,150,false);
+                doc.addEventListener(proof,arrived,{capture:true,passive:true});
+              });
+              return {...target(),waitForMouseUp:proof==='mouseup',x:x??(r.x+r.width/2),y:y??(r.y+r.height/2)};
+            }
+            if (action==='select_option' && node.tagName!=='SELECT') throw Error('Expected select');
+            const index = action==='select_option' ? [...node.options].findIndex(o=>o.value===options.value && !o.matches(':disabled')) : 0;
+            if (index<0) throw Error('Missing option');
+            if (pointer && locator) { reveal(); boxOf(el,true); }
+            if (action==='click' || action==='type') { await focusElement(el); checkTarget(true); }
+            if (action==='type') checkEditable();
+            const sent = {value:true,outcome:'dispatched',...target()};
+            if (action==='select_option') {
+              node.selectedIndex=index;
+              for (const name of ['input','change']) node.dispatchEvent(new Event(name,{bubbles:true}));
             }
             if (action==='hover') for (const name of ['mouseover','mouseenter','mousemove'])
               node.dispatchEvent(new MouseEvent(name,{bubbles:true}));
@@ -281,31 +313,21 @@ pub fn script(name: str) -> str {
               node.click(); node.click(); node.dispatchEvent(new MouseEvent('dblclick',{detail:2,bubbles:true}));
             }
             if (action==='right_click') node.dispatchEvent(new MouseEvent('contextmenu',{button:2,bubbles:true,cancelable:true}));
-            // A locator with no distance asks for that element to be brought into view.
             if (action==='scroll') {
-              if (locator && !deltaX && !deltaY) node.scrollIntoView({block:'nearest',behavior:'instant'});
+              if (showing) reveal();
               else node.scrollBy({left:deltaX,top:deltaY,behavior:'instant'});
             }
-            if (action==='click') {
-              node.scrollIntoView({block:'nearest'});
-              await focusElement(el);
-              checkTarget(true);
-              node.click();
-            }
+            if (action==='click') node.click();
             if (action==='type') {
-              await focusElement(el);
-              checkTarget(true);
               if (node.isContentEditable) node.textContent = (clear?'':node.textContent)+text;
               else {
-                if (node.readOnly || !['INPUT','TEXTAREA'].includes(node.tagName) || node.type==='file')
-                  throw Error('Expected editable target');
                 const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set;
                 setter.call(el,(clear?'':node.value)+text);
               }
               node.dispatchEvent(new InputEvent('input',{bubbles:true,data:text,inputType:'insertText'}));
               node.dispatchEvent(new Event('change',{bubbles:true}));
             }
-            return true;
+            return sent;
         "#)),
         // scene_bridge.m has the rest.
         "scene_query" | "scene_audit" => with_boxes(""),

@@ -72,6 +72,17 @@ test "protocol rejects unsupported routes and ambiguous scene operations" {
     }
 }
 
+test "an action the host refuses says that nothing reached the page" {
+    provide { kit.Native } {
+        for bad in ["{", "[]", "{}", r#"{"action":"fly"}"#, r#"{"action":"click"}"#, r#"{"action":"click","locator":"a","more":1}"#, r#"{"action":"click","locator":"a","tabId":"none"}"#] {
+            let reply = kit.call("preview_act", bad)
+            assert std.json.Cursor.new(reply).field("outcome")?.as_str()? == "rejected" || (!std.os.macos() && reply.contains("unknown_tab"))
+            assert !kit.call("preview_status", bad).contains("outcome")
+        }
+        assert kit.command(r#"{"v":9,"name":"preview_act"}"#).contains("rejected")
+    }
+}
+
 test "Scene tools complete through JSON-RPC on a manual tab" {
     if !std.os.macos() { return }
     provide { kit.Native } {

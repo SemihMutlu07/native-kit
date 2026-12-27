@@ -72,17 +72,21 @@ Object SceneRustCall(NSString *name, Object args) {
     NSMutableData *buf = [NSMutableData dataWithLength:65536];
     uint64_t needed = dormer_scene_call(nameData.bytes, nameData.length, argData.bytes, argData.length,
                                         buf.mutableBytes, buf.length);
+    // From here on the engine may have acted, whatever becomes of its answer.
+    Object (^lost)(Object) = ^Object(Object problem) {
+        return [name isEqual:@"preview_act"] ? Outcome(problem, @"ambiguous") : problem;
+    };
     if (!needed) {
         size_t length = 0;
         dormer_scene_last_error(buf.mutableBytes, buf.length, &length);
         NSString *reason = length ? Text(buf.bytes, MIN(length,buf.length)) : @"Scene FFI call failed";
-        if ([reason hasPrefix:@"Scene worker lost:"]) return Problem(@"worker_lost", reason);
-        return Failure(reason);
+        if ([reason hasPrefix:@"Scene worker lost:"]) return lost(Problem(@"worker_lost", reason));
+        return lost(Failure(reason));
     }
     if (needed > buf.length) {
         buf.length = (NSUInteger)needed;
         if (dormer_scene_read(buf.mutableBytes, buf.length) != needed)
-            return Failure(@"Scene FFI read failed");
+            return lost(Failure(@"Scene FFI read failed"));
     } else {
         buf.length = (NSUInteger)needed;
     }
@@ -166,10 +170,10 @@ Object WKObservedTarget(DMRTab *tab, Object args) {
     return Problem(@"stale_target", @"Target was not in that observation");
 }
 
-// Runs in the private content world, after the functions web/page.blood gives scene_query. What it
-// keeps there is under a symbol: a page can name an element or a frame after any string property of
+// Runs in the private content world with the functions web/page.blood gives scene_query and
+// preview_act. What it keeps there is under a symbol: a page can name an element or a frame after any string property of
 // the window, in every world.
-static NSString *const WKSceneState = @
+NSString *const WKSceneState = @
     "globalThis[Symbol.for('dormer.scene')] ||= (() => {"
     "  const roles = {__proto__:null,a:'link',button:'button',textarea:'textbox',select:'combobox',"
     "    img:'img',nav:'navigation',main:'main',article:'article',li:'listitem',ul:'list',ol:'list',"
@@ -284,6 +288,8 @@ static NSString *const WKSceneState = @
     "    const text = written || (button ? node.value : tag==='select' ? '' : shows()) || node.placeholder || node.title || '';"
     "    return {name:clip(text.slice(0,4096).replace(/\\s+/g,' ').trim()), labelled:!!written};"
     "  };"
+    // The target of an action, as its row reads. Only what has a row has a key.
+    "  const tell = el => ({...kindOf(el), name:nameOf(el).name, ...(look(el) && {nodeKey:keyOf(el)})});"
     // What the control says about itself, never what is typed in it. The keys and the order of
     // sources are Scene's. The properties are live, so a choice made by script or by hand counts.
     "  const stateOf = el => {"
@@ -313,7 +319,7 @@ static NSString *const WKSceneState = @
     "    return ['tag','role','name','interactive','disabled'].every(field => now[field]===before[field]) &&"
     "      (ignoreState || ['expanded','pressed','checked','selected','filled'].every(key => state[key]===before.state?.[key]));"
     "  };"
-    "  return {documentId:prefix, elements, sweep, walk, keyOf, look, nameOf, stateOf, same};"
+    "  return {documentId:prefix, elements, sweep, walk, keyOf, look, nameOf, tell, stateOf, same};"
     "})();";
 
 static NSString *const WKSceneScript = @

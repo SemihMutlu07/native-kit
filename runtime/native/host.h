@@ -11,6 +11,12 @@ static inline Object Problem(NSString *code, NSString *reason) {
 static inline Object Failure(NSString *reason) {
     return Problem(@"operation_failed", reason);
 }
+// How far a preview_act got. See web/page.blood for what the page script says itself.
+static inline Object Outcome(Object result, NSString *outcome) {
+    NSMutableDictionary *told = [result mutableCopy];
+    told[@"outcome"] = outcome;
+    return told;
+}
 static inline NSString *Text(const void *bytes, size_t size) {
     return [[NSString alloc] initWithBytes:bytes length:size encoding:NSUTF8StringEncoding];
 }

@@ -23,23 +23,27 @@ pub fn catalog() -> str {
     "[${std.text.join(entries, ",")}]"
 }
 
-pub fn error(message: str) -> str {
-    "{\"error\":${std.json.encode(message)},\"code\":\"invalid_arguments\"}"
+/// A refusal made before any engine is asked. An action that ends here never reached its page.
+fn refuse(name: str, code: str, message: str) -> str {
+    let outcome = if name == "preview_act" { ",\"outcome\":\"rejected\"" } else { "" }
+    "{\"error\":${std.json.encode(message)},\"code\":\"$code\"$outcome}"
 }
+
+pub fn error(message: str) -> str { refuse("", "invalid_arguments", message) }
 
 /// Leave the native reply in its thread-local slot for C callers or the transport.
 pub fn dispatch(name: str, args: str) -> u64 needs { Native } {
-    if args.len() > 1048576 { return Native.save(error("Request exceeds 1 MiB")) }
+    if args.len() > 1048576 { return Native.save(refuse(name, "invalid_arguments", "Request exceeds 1 MiB")) }
     let data = std.json.Cursor.new(args)
     let check = data
-    if !(try check.skip_value()).is_ok() || !check.at_end() { return Native.save(error("Malformed arguments")) }
+    if !(try check.skip_value()).is_ok() || !check.at_end() { return Native.save(refuse(name, "invalid_arguments", "Malformed arguments")) }
     for item in registry.entries() {
         if name != item.tool.name { continue }
         // Name a macOS-only option before the narrower Linux schema calls it unexpected.
         let missing = registry.unsupported(data) ?? ""
-        if !missing.is_empty() { return Native.save("{\"error\":${std.json.encode(missing)},\"code\":\"unsupported_backend\"}") }
+        if !missing.is_empty() { return Native.save(refuse(name, "unsupported_backend", missing)) }
         let issue = registry.validate(item, data) ?? "Invalid arguments"
-        if !issue.is_empty() { return Native.save(error(issue)) }
+        if !issue.is_empty() { return Native.save(refuse(name, "invalid_arguments", issue)) }
         return Native.perform(item.domain, name, args, web.script(item.tool.name))
     }
     Native.save(error("Unknown tool: $name"))

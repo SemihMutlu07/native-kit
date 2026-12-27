@@ -769,11 +769,11 @@ static void InputJsDone(void *ud, JVal *js) {
         InputFinish(ctx, Failure("Unknown tab"));
         return;
     }
-    // The script returns an expected refusal, with its code, as the value.
-    if (jget(jget(js, "value"), "error")) {
-        JVal *refusal = jclone(jget(js, "value"));
+    // The script says how far it got when it is done with the action, whether it refused or sent it.
+    if (jget(jget(js, "value"), "outcome")) {
+        JVal *told = jclone(jget(js, "value"));
         jfree(js);
-        InputFinish(ctx, refusal);
+        InputFinish(ctx, told);
         return;
     }
     if (jget(js, "error") || !ctx->native) {

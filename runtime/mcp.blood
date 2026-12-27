@@ -85,8 +85,8 @@ pub fn command(line: str) -> str needs { Native } {
         if !(kind is .Number) && !(kind is .Str) { return error("Expected string or numeric id") }
         raw(token)
     } else { "" }
-    if (request.u64_or("v", 2) ?? 0) != 2 { return finish(id, error("Unsupported protocol version"), false) }
     let name = request.str_or("name", "") ?? ""
+    if (request.u64_or("v", 2) ?? 0) != 2 { return finish(id, refuse(name, "invalid_arguments", "Unsupported protocol version"), false) }
     let args = if (request.get_field("arguments") ?? .None) is .Some(value) { raw(value) } else { "{}" }
     Native.begin(id)
     finish(id, call(name, args), false)
