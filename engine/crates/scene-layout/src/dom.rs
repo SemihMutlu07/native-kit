@@ -60,6 +60,8 @@ struct DocumentKeys {
     type_positions: Vec<u32>,
     ids: BTreeMap<String, NodeId>,
     labels: BTreeMap<String, Vec<NodeId>>,
+    /// Checked radio buttons by name.
+    radios: BTreeMap<String, u32>,
 }
 
 impl Default for DomArena {
@@ -366,7 +368,7 @@ impl DomArena {
     }
 
     pub fn set_attr(&mut self, id: NodeId, key: &str, value: &str) {
-        if key.eq_ignore_ascii_case("id") || key.eq_ignore_ascii_case("for") {
+        if is_indexed(key) {
             self.keys.take();
         }
         if let Some(NodeKind::Element { attrs, .. }) = self.nodes.get_mut(id).map(|n| &mut n.kind) {
@@ -375,7 +377,7 @@ impl DomArena {
     }
 
     pub fn remove_attr(&mut self, id: NodeId, key: &str) {
-        if key.eq_ignore_ascii_case("id") || key.eq_ignore_ascii_case("for") {
+        if is_indexed(key) {
             self.keys.take();
         }
         if let Some(NodeKind::Element { attrs, .. }) = self.nodes.get_mut(id).map(|n| &mut n.kind) {
@@ -684,8 +686,28 @@ impl DomArena {
                     keys.labels.entry(target.into()).or_default().push(id);
                 }
             }
+            if let Some(name) = self.checked_radio(id) {
+                *keys.radios.entry(name.into()).or_default() += 1;
+            }
             self.collect_keys(id, &path, keys);
         }
+    }
+
+    /// The group a checked radio button is in, if it has a name.
+    fn checked_radio(&self, id: NodeId) -> Option<&str> {
+        let radio = self.tag_name(id) == Some("input")
+            && self
+                .attr(id, "type")
+                .is_some_and(|t| t.eq_ignore_ascii_case("radio"))
+            && self.attr(id, "checked").is_some();
+        self.attr(id, "name")
+            .filter(|name| radio && !name.is_empty())
+    }
+
+    /// Another radio button of the same name is checked too. A browser would keep only one.
+    pub(crate) fn shares_choice(&self, id: NodeId) -> bool {
+        self.checked_radio(id)
+            .is_some_and(|name| self.keys().radios.get(name).is_some_and(|&n| n > 1))
     }
 
     pub(crate) fn is_password(&self, id: NodeId) -> bool {
@@ -766,6 +788,13 @@ impl DomArena {
             }
         }
     }
+}
+
+/// Attributes the document index reads.
+fn is_indexed(attr: &str) -> bool {
+    ["id", "for", "name", "type", "checked"]
+        .iter()
+        .any(|name| attr.eq_ignore_ascii_case(name))
 }
 
 struct ArenaSink {

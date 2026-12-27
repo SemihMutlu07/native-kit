@@ -24,8 +24,12 @@ pub(super) fn rows(frame: &SceneFrame) -> Vec<Value> {
             } else {
                 &n.name
             };
-            json!({"nodeKey":n.node_key,"tag":n.tag,"role":n.role,"name":name,
-            "box":[r.x,r.y,r.w,r.h],"interactive":n.interactive,"disabled":n.disabled})
+            let mut row = json!({"nodeKey":n.node_key,"tag":n.tag,"role":n.role,"name":name,
+            "box":[r.x,r.y,r.w,r.h],"interactive":n.interactive,"disabled":n.disabled});
+            if !n.state.is_empty() {
+                row["state"] = n.state.clone().into();
+            }
+            row
         })
         .collect()
 }
@@ -54,6 +58,10 @@ pub(super) fn delta(previous: &[Value], current: &[Value], limit: usize) -> Valu
                         if value != &old[field] {
                             patch[field] = value.clone();
                         }
+                    }
+                    // An absent field reads as unchanged, so say when no state is left.
+                    if now.get("state").is_none() && old.get("state").is_some() {
+                        patch["state"] = json!({});
                     }
                     changed.push(patch);
                 }

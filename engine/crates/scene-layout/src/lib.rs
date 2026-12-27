@@ -13,8 +13,8 @@ use css::{
 };
 use dom::{DomArena, NodeId, NodeKind};
 use scene_ir::{
-    compute_occlusion, contrast_over_samples, ClockMode, DisplayItem, DisplayList, Rect, Rgba,
-    SceneFrame, SceneNode, TextMetrics, Viewport,
+    compute_occlusion, contrast_over_samples, ClockMode, DisplayItem, DisplayList, NodeState, Rect,
+    Rgba, SceneFrame, SceneNode, TextMetrics, Viewport,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -538,19 +538,7 @@ fn flow_text(source: &str, style: &ComputedStyle) -> String {
 fn control_text(dom: &DomArena, id: NodeId) -> (String, bool) {
     if dom.tag_name(id) == Some("select") {
         // ponytail: reads the markup. A choice made by script or by the user is not shown.
-        let options = || {
-            let nested = |c: &NodeId| dom.nodes[*c].children.clone();
-            let children = &dom.nodes[id].children;
-            let all = children
-                .iter()
-                .copied()
-                .chain(children.iter().flat_map(nested));
-            all.filter(|c| dom.tag_name(*c) == Some("option"))
-        };
-        let chosen = options().find(|c| dom.attr(*c, "selected").is_some());
-        let text = chosen
-            .or_else(|| options().next())
-            .map(|c| dom.text_content(c));
+        let text = chosen_option(dom, &select_options(dom, id)).map(|c| dom.text_content(c));
         return (text.unwrap_or_default().trim().to_owned(), false);
     }
     match dom.attr(id, "value").filter(|v| !v.is_empty()) {
@@ -558,6 +546,81 @@ fn control_text(dom: &DomArena, id: NodeId) -> (String, bool) {
         Some(value) => (value.to_owned(), false),
         None => (dom.attr(id, "placeholder").unwrap_or("").to_owned(), true),
     }
+}
+
+fn select_options(dom: &DomArena, select: NodeId) -> Vec<NodeId> {
+    let children = &dom.nodes[select].children;
+    let nested = children.iter().flat_map(|&c| &dom.nodes[c].children);
+    let all = children.iter().chain(nested).copied();
+    all.filter(|&c| dom.tag_name(c) == Some("option")).collect()
+}
+
+fn chosen_option(dom: &DomArena, options: &[NodeId]) -> Option<NodeId> {
+    let mut marked = options
+        .iter()
+        .filter(|c| dom.attr(**c, "selected").is_some());
+    marked.next().or(options.first()).copied()
+}
+
+/// What the page says about a control, never what is typed in it. Scene keeps `checked` and
+/// `value` as attributes, so these are what a script reads back. A property with no
+/// attribute, such as `indeterminate`, never gets here and is left out. So is a choice marked
+/// in two places at once: Scene does not clear the older mark, and cannot tell which is it.
+fn node_state(dom: &DomArena, id: NodeId) -> NodeState {
+    let aria = |name, mixed: bool| {
+        let value = dom.attr(id, name)?.to_ascii_lowercase();
+        match value.as_str() {
+            "true" => Some(true.into()),
+            "false" => Some(false.into()),
+            "mixed" if mixed => Some("mixed".into()),
+            _ => None,
+        }
+    };
+    let tag = dom.tag_name(id).unwrap_or("");
+    let kind = dom.attr(id, "type").unwrap_or("").to_ascii_lowercase();
+    let toggle = tag == "input" && matches!(kind.as_str(), "checkbox" | "radio");
+    let written = |id| dom.attr(id, "value").map(|value| !value.is_empty());
+    let filled = match tag {
+        "textarea" => Some(!dom.text_content(id).is_empty()),
+        // A list box has no single value.
+        "select" if dom.attr(id, "multiple").is_none() => written(id).or_else(|| {
+            let options = select_options(dom, id);
+            let marked = |c: &&NodeId| dom.attr(**c, "selected").is_some();
+            let value = |c| written(c).unwrap_or_else(|| !dom.text_content(c).trim().is_empty());
+            (options.iter().filter(marked).count() < 2)
+                .then(|| chosen_option(dom, &options).is_some_and(value))
+        }),
+        "input" => (!matches!(
+            kind.as_str(),
+            "checkbox"
+                | "radio"
+                | "button"
+                | "submit"
+                | "reset"
+                | "image"
+                | "hidden"
+                | "file"
+                | "range"
+                | "color"
+        ))
+        .then(|| written(id).unwrap_or(false)),
+        _ => None,
+    };
+    [
+        ("expanded", aria("aria-expanded", false)),
+        ("pressed", aria("aria-pressed", true)),
+        (
+            "checked",
+            aria("aria-checked", true).or_else(|| {
+                (toggle && !dom.shares_choice(id)).then(|| dom.attr(id, "checked").is_some().into())
+            }),
+        ),
+        ("selected", aria("aria-selected", false)),
+        ("filled", filled.map(Into::into)),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some((name.to_owned(), value?)))
+    .collect()
 }
 
 fn direct_inline_text(dom: &DomArena, id: NodeId, style: &ComputedStyle) -> String {
@@ -1527,6 +1590,7 @@ fn emit_node(
         role,
         name: label.chars().take(256).collect(),
         labelled,
+        state: node_state(dom, id),
         box_rect: rect,
         clip,
         paint_order: scene_id,

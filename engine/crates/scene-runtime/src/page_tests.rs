@@ -1118,3 +1118,93 @@ fn compact_rows_keep_a_name_the_page_wrote() {
         assert_eq!(row(&frame, "nodes", key)["name"], name, "{key}");
     }
 }
+
+#[test]
+fn rows_state_only_what_the_page_says() {
+    for (markup, state) in [
+        ("<button id=t>x</button>", json!(null)),
+        ("<button id=t aria-expanded=false>x</button>", json!({"expanded":false})),
+        ("<button id=t aria-expanded=TRUE>x</button>", json!({"expanded":true})),
+        ("<button id=t aria-expanded=mixed aria-pressed=undefined>x</button>", json!(null)),
+        ("<button id=t aria-pressed=mixed>x</button>", json!({"pressed":"mixed"})),
+        ("<div id=t role=tab aria-selected=true>x</div>", json!({"selected":true})),
+        ("<div id=t role=checkbox aria-checked=mixed>x</div>", json!({"checked":"mixed"})),
+        ("<input id=t type=checkbox>", json!({"checked":false})),
+        ("<input id=t type=Radio checked>", json!({"checked":true})),
+        ("<input id=t type=checkbox checked aria-checked=mixed>", json!({"checked":"mixed"})),
+        ("<input id=t>", json!({"filled":false})),
+        ("<input id=t type=email value='a@b'>", json!({"filled":true})),
+        ("<input id=t type=password value=private>", json!({"filled":true})),
+        ("<input id=t placeholder=Name value=''>", json!({"filled":false})),
+        ("<input id=t type=submit value=Go>", json!(null)),
+        ("<input id=t type=range value=5>", json!(null)),
+        ("<input id=t type=file>", json!(null)),
+        ("<textarea id=t></textarea>", json!({"filled":false})),
+        ("<textarea id=t>private</textarea>", json!({"filled":true})),
+        ("<select id=t><option value=''>Pick</option><option>private</option></select>", json!({"filled":false})),
+        ("<select id=t><option value=''>Pick</option><optgroup><option selected>private</option></optgroup></select>", json!({"filled":true})),
+        // Marked twice, so which one a browser would keep is not known here.
+        (
+            "<input type=radio name=r checked><input id=t type=radio name=r checked>",
+            json!(null),
+        ),
+        (
+            "<input type=radio name=r checked><input id=t type=radio name=r>",
+            json!({"checked":false}),
+        ),
+        (
+            "<select id=t><option value='' selected>Pick</option><option selected>private</option></select>",
+            json!(null),
+        ),
+        // A list box has no single value.
+        ("<select id=t multiple><option>private</option></select>", json!(null)),
+    ] {
+        let mut e = page_with(markup);
+        let compact = e.call("scene_query", &json!({"compact":true}));
+        let full = node(&mut e, "#t");
+        for seen in [row(&compact, "nodes", "#t"), full] {
+            assert_eq!(seen["nodeKey"], "#t", "{markup}");
+            assert_eq!(seen["state"], state, "{markup}: {seen}");
+            assert_eq!(seen.get("state").is_some(), !state.is_null(), "{markup}");
+        }
+    }
+}
+
+#[test]
+fn a_state_change_reaches_the_patch_without_moving_anything() {
+    for (markup, change, state) in [
+        ("<button id=t aria-expanded=false>x</button>", "t.setAttribute('aria-expanded', 'true')", json!({"expanded":true})),
+        ("<button id=t>x</button>", "t.setAttribute('aria-pressed', 'mixed')", json!({"pressed":"mixed"})),
+        ("<div id=t aria-selected=true>x</div>", "t.setAttribute('aria-selected', 'false')", json!({"selected":false})),
+        ("<input id=t type=checkbox>", "t.checked = true", json!({"checked":true})),
+        ("<input id=t type=radio checked>", "t.checked = false", json!({"checked":false})),
+        ("<input id=t placeholder=a>", "t.value = 'a'", json!({"filled":true})),
+        ("<textarea id=t aria-label=Note style='height:40px'>a</textarea>", "t.value = ''", json!({"filled":false})),
+        ("<select id=t style='width:90px'><option value=''>a</option><option value=2>a</option></select>", "t.value = '2'", json!({"filled":true})),
+        // One key goes and the other stays: the patch carries the whole new state.
+        ("<button id=t aria-expanded=true aria-pressed=true>x</button>", "t.removeAttribute('aria-pressed')", json!({"expanded":true})),
+        // Nothing is left to state. An absent field would read as unchanged.
+        ("<button id=t aria-expanded=true>x</button>", "t.removeAttribute('aria-expanded')", json!({})),
+    ] {
+        let mut e = page_with(markup);
+        let before = e.call("scene_query", &json!({"compact":true}));
+        let run = format!("const t = document.getElementById('t'); {change}");
+        turns(&mut e, &[&run]);
+        let patch = e.call("scene_query", &json!({"sinceSceneId":before["sceneId"]}));
+        let changed = row(&patch, "changed", "#t");
+        assert_eq!(changed["state"], state, "{change}: {patch}");
+        assert!(changed["box"].is_null() && changed["name"].is_null(), "{change}: {patch}");
+        assert_eq!(patch["contentChanged"], true, "{change}");
+        let same = e.call("scene_query", &json!({"sinceSceneId":patch["sceneId"]}));
+        assert_eq!(same["changed"], json!([]));
+    }
+}
+
+#[test]
+fn typing_fills_a_field() {
+    let mut e = page_with("<input id=t type=password>");
+    let typed = json!({"action":"type","locator":"#t","text":"private"});
+    assert_eq!(node(&mut e, "#t")["state"], json!({"filled":false}));
+    assert_eq!(e.call("preview_act", &typed)["value"], true);
+    assert_eq!(node(&mut e, "#t")["state"], json!({"filled":true}));
+}
