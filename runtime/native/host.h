@@ -17,7 +17,7 @@ static inline NSString *Text(const void *bytes, size_t size) {
 void WebCall(NSString *name, Object args, NSString *script, Reply done);
 void SceneSubmit(Object (^operation)(void), Reply done);
 void SceneShutdown(void);
-void SceneCall(NSString *name, Object args, Reply done);
+void SceneCall(NSString *name, Object args, NSString *script, Reply done);
 void Invoke(NSString *domain, NSString *name, Object args, NSString *script, Reply done);
 BOOL Streaming(void);
 void DMREnqueue(NSString *domain, NSString *name, Object args, NSString *script);

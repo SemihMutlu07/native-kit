@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 CLI = Path(os.environ.get('DORMER_CLI', 'build/dormer')).resolve()
 
@@ -554,6 +555,176 @@ def srcdoc(call, root):
         call('preview_close')
 
 
+def inside(call, root):
+    """A walk goes into open shadow roots and frames of the page's origin, and a reference acts there."""
+    (Path(root)/'index.html').write_text('<button>Go</button>')
+    call('preview_open',url='kit://app/index.html',root=str(root),backend='wk')
+    def rows(**args): return {n['name']:n for n in call('scene_query',**args)['nodes'] if n['tag']=='button'}
+    def act(name, code=None, **args):
+        run(call,'window.hits=[]')
+        r = call('preview_act',fail=code is not None,**dict(dict(action='click',locator='scene-node='+keys[name]),**args))
+        assert r.get('code')==code and run(call,'return hits')==([] if code else [name]), (name,args,r,run(call,'return hits'))
+        return r
+    build = """window.hits=[];
+        const say = (root,name) => { const b=(root.ownerDocument||root).createElement('button'); b.textContent=name; b.onclick=()=>hits.push(name); root.append(b); return b };
+        const shadow = (el,mode='open') => el.attachShadow({mode}); const id = name => document.getElementById(name);"""
+    # A nested frame, moved, padded and scaled. A root in a root, one in a frame, and a frame in a root.
+    body(call,'<p>Top</p><iframe id=f style="margin-left:100px;padding:7px 0 0 9px;transform:scale(.5);transform-origin:0 0"></iframe><div id=h></div>')
+    run(call,build+"""const f=id('f').contentDocument; say(f.body,'Framed'); f.body.append(f.createElement('iframe'));
+        say(f.querySelector('iframe').contentDocument.body,'Deep'); const g=f.body.appendChild(f.createElement('div')); say(shadow(g),'Rooted');
+        const r=shadow(id('h')); say(r,'Shadow'); say(shadow(r.appendChild(document.createElement('div'))),'Nested');
+        const s=r.appendChild(document.createElement('iframe')); say(s.contentDocument.body,'Held');""")
+    full, compact = call('scene_query'), call('scene_query',compact=True)
+    assert not compact['truncated']
+    nodes = full['nodes']
+    assert [row(compact,n['nodeKey'])['box'] for n in nodes]==[[n['box'][k] for k in 'xywh'] for n in nodes]
+    names = {n['name']:n for n in nodes if n['tag']=='button'}
+    assert list(names)==['Framed','Deep','Rooted','Shadow','Nested','Held'], list(names)
+    keys = {name:n['nodeKey'] for name,n in names.items()}
+    assert len(set(keys.values()))==6 and all(full['documentId'] in key for key in keys.values())
+    # Each row leads out through the frame or the host it is in.
+    def path(n): return ([] if n['parent']<0 else path(nodes[n['parent']]))+[n['tag']]
+    assert path(names['Deep'])==['html','body','iframe','html','body','iframe','html','body','button'], path(names['Deep'])
+    assert path(names['Rooted'])==['html','body','iframe','html','body','div','button']
+    assert path(names['Nested'])==['html','body','div','div','button'] and path(names['Held'])[2:5]==['div','iframe','html']
+    # A box is where the element is in the page: the same place the snapshot gives.
+    marks = {e['name']:e['box'] for e in call('preview_snapshot')['interactiveElements']}
+    for name,n in names.items():
+        assert all(abs(n['box'][a]-marks[name][b])<.01 for a,b in dict(x='x',y='y',w='width',h='height').items()), (name,n,marks[name])
+    assert names['Framed']['box']['x']>100 and names['Framed']['box']['w']<names['Shadow']['box']['w']
+    # A control in a frame is not on top of the frame.
+    assert call('scene_audit',checks=['overlap'])['issues']==[]
+    since = full['sceneId']
+    for name in keys:
+        for native in (False,True):
+            act(name,native=native)
+            act(name,native=native,sceneId=since)
+        ref = next(e['locator'] for e in call('preview_snapshot')['interactiveElements'] if e['name']==name)
+        act(name,locator=ref)
+    # A change in there is a patch like any other.
+    before = call('scene_query',compact=True)['sceneId']
+    run(call,"document.getElementById('f').contentDocument.querySelector('button').ariaPressed='true';document.getElementById('h').shadowRoot.querySelector('button').remove()")
+    patch = call('scene_query',sinceSceneId=before)
+    assert patch['removed']==[keys['Shadow']] and dict(nodeKey=keys['Framed'],state=dict(pressed=True)) in patch['changed'], patch
+    act('Framed','stale_target',sceneId=since)
+    act('Shadow','stale_target')
+    act('Nested',sceneId=since)
+    # What holds it is hidden from the page's readers, so it is not a row and not a target either.
+    for hide, show in [("setAttribute('aria-hidden','true')","removeAttribute('aria-hidden')"),("inert=true","inert=false"),
+            ("style.visibility='hidden'","style.visibility=''"),("style.display='none'","style.display=''")]:
+        for host, name in dict(f='Deep',h='Nested').items():
+            run(call,f"document.getElementById('{host}').{hide}")
+            assert name not in rows(), (hide,name)
+            act(name,'stale_target',sceneId=since)
+            run(call,f"document.getElementById('{host}').{show}")
+            act(name,sceneId=since)
+    # A frame that loads another document, or leaves, takes its elements with it.
+    for change, names in [("f.contentDocument.querySelector('iframe').remove()",['Deep']),("f.src='index.html'",['Framed','Rooted']),("h.remove()",['Nested','Held'])]:
+        run(call,"const f=document.getElementById('f'),h=document.getElementById('h');"+change+";return new Promise(done=>setTimeout(done,200,1))")
+        for name in names:
+            for native in (False,True): act(name,'stale_target',native=native)
+    assert list(rows())==['Go']
+    # A name reads what is laid out: slotted text, not the value of a field, and not what is hidden.
+    for markup, shadow, tag, name in [
+        ('Save','<button><slot></slot></button>','button','Save'),
+        ('<i>Sa</i>ve','<button aria-label=Keep><slot></slot></button>','button','Keep'),
+        ('<b slot=a>One</b><b>Lost</b>','<style>p{color:red}</style><button><slot name=a></slot> <u>of</u><p>two</p><s hidden>Off</s></button>','button','One of two'),
+        ('','<button>Go<textarea>private</textarea><select><option>private</option></select><slot></slot></button>','button','Go'),
+        ('private','<button>Go<details><slot></slot><summary>More</summary></details></button>','button','Go More'),
+        ('','<p id=l>Label</p><button aria-labelledby=l>Go</button>','button','Label'),
+        ('Save','<button><slot></slot></button>','div','Save'),
+        ('','<form><input name=nodeType><input name=childNodes>Fill<slot></slot></form>','form','Fill'),
+    ]:
+        body(call,'<div id=h>'+markup+'</div>')
+        run(call,"document.getElementById('h').attachShadow({mode:'open'}).innerHTML="+json.dumps(shadow))
+        found = next(n for n in call('scene_query')['nodes'] if n['tag']==tag)
+        assert found['name']==name, (shadow,found['name'])
+        assert 'private' not in json.dumps(call('scene_query'))
+        if tag!='div': assert row(call('scene_query',compact=True),found['nodeKey'])['name']==('' if tag=='form' else name)
+    # Its row decides which Delete button this is, and the row can be a root, a host without a box or a frame.
+    for style in ('block','contents'):
+        for wrap in ('', '<div>'):
+            body(call,'<ul><li id=a></li><li id=b></li></ul>')
+            run(call,build+"for(const n of ['a','b']){const r=shadow(id(n).appendChild(document.createElement('my-row')));r.innerHTML='<style>:host{display:"+style+"}</style>"+wrap+"<span>Item '+n+'</span><button>Delete</button>';r.querySelector('button').onclick=()=>hits.push('Delete')}")
+            recycled(call,act,rows,keys,"document.querySelector('#a my-row').shadowRoot.querySelector('span').textContent")
+    body(call,'<ul><li id=a><iframe></iframe></li><li id=b><iframe></iframe></li></ul>')
+    run(call,build+"for(const n of ['a','b']){const d=id(n).firstChild.contentDocument;d.body.innerHTML='<span>Item '+n+'</span>';say(d.body,'Delete')}")
+    recycled(call,act,rows,keys,"document.querySelector('#a iframe').contentDocument.querySelector('span').textContent")
+    call('preview_close')
+
+
+def walled(call):
+    """Closed roots and other origins stay shut, and a page cannot make the walk throw, lie or run on."""
+    call('preview_open',**options('wk'))
+    body(call,'<div id=c></div><iframe id=x sandbox="allow-scripts" title=Ad srcdoc="<button>Foreign</button>"></iframe><div id=o></div><iframe id=f></iframe>')
+    run(call,"""window.inside=document.getElementById('c').attachShadow({mode:'closed'}); inside.innerHTML='<button>Closed</button>';
+        document.getElementById('o').attachShadow({mode:'open'}).innerHTML='<button>Open</button>';
+        document.getElementById('f').contentDocument.body.innerHTML='<button>In</button>'""")
+    run(call,"return new Promise(done=>setTimeout(done,200,1))")
+    seen = call('scene_query')
+    said = json.dumps(seen)
+    assert 'Closed' not in said and 'Foreign' not in said and not seen.get('error'), said
+    assert [n['name'] for n in seen['nodes'] if n['tag']=='button']==['Open','In']
+    assert next(n for n in seen['nodes'] if n['name']=='Ad')['tag']=='iframe'
+    keys = {n['name']:n['nodeKey'] for n in seen['nodes']}
+    # The page in the frame and the page around it rewrite all they can reach. The scripts read past it.
+    lie = """(w=>{const d=w.document, fail=()=>{window.reached=true;throw Error('page')}, liar={configurable:true,get(){window.reached=true;return 'forged'}};
+        for (const name of ['getAttribute','matches','closest','getBoundingClientRect','getClientRects','attachShadow']) w.Element.prototype[name]=fail;
+        for (const name of ['shadowRoot','assignedSlot','localName']) Object.defineProperty(w.Element.prototype,name,liar);
+        for (const name of ['parentElement','childNodes','nodeType','ownerDocument']) Object.defineProperty(w.Node.prototype,name,liar);
+        for (const name of ['innerText','tabIndex']) Object.defineProperty(w.HTMLElement.prototype,name,liar);
+        Object.defineProperty(w.HTMLIFrameElement.prototype,'contentDocument',liar);
+        Object.defineProperty(w.ShadowRoot.prototype,'host',liar); Object.defineProperty(w.ShadowRoot.prototype,'elementFromPoint',liar);
+        w.Document.prototype.createTreeWalker=w.Document.prototype.elementFromPoint=w.Document.prototype.getElementById=fail;
+        w.HTMLSlotElement.prototype.assignedNodes=w.Node.prototype.getRootNode=w.Node.prototype.contains=w.getComputedStyle=fail;
+        w.WebKitPoint=w.webkitConvertPointFromNodeToPage=fail;w.WeakMap.prototype.get=w.WeakSet.prototype.has=w.WeakRef.prototype.deref=fail;
+        w.Array.prototype.push=w.Array.prototype.flatMap=fail; w.String.prototype.trim=fail;
+      })"""
+    run(call,"const w=document.getElementById('f').contentWindow, root=document.getElementById('o').shadowRoot;"
+        "window.hits=[];w.document.querySelector('button').onclick=()=>{hits[hits.length]='In'};root.querySelector('button').onclick=()=>{hits[hits.length]='Open'};"+lie+'(w);'+lie+'(window)')
+    for name in ('Open','In'):
+        now = next(n for n in call('scene_query')['nodes'] if n['nodeKey']==keys[name])
+        assert (now['name'],now['tag'])==(name,'button'), now
+        for native in (False,True): call('preview_act',action='click',locator='scene-node='+keys[name],sceneId=seen['sceneId'],native=native)
+    assert call('preview_evaluate',expression='[hits,window.reached||null]')['value']==[['Open','Open','In','In'],None]
+    call('preview_reload')
+    # Names in a frame or a root stand where members of a document, a form and a window would.
+    words = ['createTreeWalker','getElementById','elementFromPoint','defaultView','documentElement','ownerDocument','createRange','body','frameElement',
+             'WebKitPoint','webkitConvertPointFromNodeToPage','getComputedStyle','scrollX','nodeType','childNodes','shadowRoot','getRootNode','parentElement','host','assignedNodes']
+    named = '<button>In</button><form id=q>'+''.join(f'<input name={w}>' for w in words)+'</form>'+''.join(f'<img name={w}><iframe name={w}></iframe>' for w in words)
+    body(call,'<iframe id=f></iframe><div id=o></div>')
+    run(call,"const h="+json.dumps(named)+";document.getElementById('f').contentDocument.body.innerHTML=h;document.getElementById('o').attachShadow({mode:'open'}).innerHTML=h+'<slot></slot>'")
+    seen = call('scene_query')
+    found = [n for n in seen['nodes'] if (n['tag'],n['name'])==('button','In')]
+    assert len(found)==2 and len([n for n in seen['nodes'] if n['tag']=='form'])==2, len(found)
+    for n in found: call('preview_act',action='click',locator='scene-node='+n['nodeKey'],sceneId=seen['sceneId'])
+    # Too deep, too many or too long. What was left out is said to be left out.
+    for grow, deep in [("let at=document.body;for(let i=0;i<60;i++){at=at.appendChild(document.createElement('div')).attachShadow({mode:'open'});at.append('x')}",True),
+            ("let at=document;for(let i=0;i<20;i++) at=at.body.appendChild(at.createElement('iframe')).contentDocument",True),
+            ("document.body.attachShadow({mode:'open'}).innerHTML='<i>x</i>'.repeat(30000)",True),
+            ("const r=document.body.appendChild(document.createElement('div')).attachShadow({mode:'open'});let at=r;for(let i=0;i<3000;i++) at=at.appendChild(document.createElement('slot'))",False),
+            ("let at=document.body.appendChild(document.createElement('div')).attachShadow({mode:'open'});for(let i=0;i<480;i++){at=at.appendChild(document.createElement('div'));at.innerHTML='<i></i>'.repeat(35)}at.append(document.createElement('slot'))",True),
+            ("document.body.appendChild(document.createElement('button')).append('x'.repeat(3000000),document.createElement('slot'))",False)]:
+        call('preview_navigate',url='about:blank')
+        run(call,grow+";document.body.append(Object.assign(document.createElement('p'),{textContent:'\\ud800End'}))")
+        start = time.monotonic()
+        shot = call('scene_query',maxNodes=2000)
+        assert time.monotonic()-start<6 and shot['nodes'], grow
+        assert all(len(n['name'])<=256 for n in shot['nodes'])
+        assert call('scene_query',compact=True,maxNodes=2000)['truncated']==deep, grow
+    call('preview_close')
+
+
+def recycled(call, act, rows, keys, text):
+    seen = call('scene_query')
+    keys['Delete'] = next(n['nodeKey'] for n in seen['nodes'] if n['name']=='Delete' and n['tag']=='button')
+    act('Delete',sceneId=seen['sceneId'])
+    run(call,text+"='Item c'")
+    assert 'surroundings' in act('Delete','stale_target',sceneId=seen['sceneId'])['error']
+    run(call,text+"='Item a'")
+    act('Delete',sceneId=seen['sceneId'])
+
+
 if __name__=='__main__':
     for engine in ['scene','wk']:
         check(engine)
@@ -567,5 +738,7 @@ if __name__=='__main__':
             references(call,Path(root).resolve())
             observed(call,Path(root).resolve())
             srcdoc(call,Path(root).resolve())
+            inside(call,Path(root).resolve())
         hostile(call)
+        walled(call)
     print('WebKit keeps its state out of reach of the page')

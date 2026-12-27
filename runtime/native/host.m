@@ -113,7 +113,7 @@ static void RunMedia(NSString *name, Object args, Reply done) {
 void Invoke(NSString *domain, NSString *name, Object args, NSString *script, Reply done) {
     @try {
         if ([domain isEqual:@"web"]) return WebCall(name,args,script,done);
-        if ([domain isEqual:@"scene"]) return SceneCall(name,args,done);
+        if ([domain isEqual:@"scene"]) return SceneCall(name,args,script,done);
         if (![domain isEqual:@"media"]) return done(Failure(@"Unknown capability"));
         if (args[@"iosurfaceIds"]) {
             return SceneSubmit(^Object { return PrepareSceneFrames(args); }, ^(Object prepared) {

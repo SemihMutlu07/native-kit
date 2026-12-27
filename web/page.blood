@@ -1,15 +1,39 @@
 namespace web
 
-/// Both scripts need current viewport coordinates, including after scrollIntoView.
-/// They keep state under a symbol: a page can name an element or a frame after any string
-/// property of the window, in every world.
+/// A form or a document answers a member name with the child of that name. Read past it.
+fn with_safe(body: str) -> str {
+    let safe = r#"
+        function safe(node) {
+          return !/Form|Document/.test(node[Symbol.toStringTag]) ? node : new Proxy(node, {get(node,key) {
+            const value = Reflect.get(Object.getPrototypeOf(node),key,node);
+            return typeof value==='function' ? value.bind(node) : value;
+          }});
+        }
+    "#
+    "${safe}${body}"
+}
+
+/// These scripts need current viewport coordinates, including after scrollIntoView, and the way
+/// out of a shadow root or a frame. They keep state under a symbol: a page can name an element or
+/// a frame after any string property of the window, in every world.
 fn with_boxes(body: str) -> str {
     let boxes = r#"
-        // A form or a document answers a member name with the child of that name. Read past it.
-        const safe = node => !/Form|Document/.test(node[Symbol.toStringTag]) ? node : new Proxy(node, {get(node,key) {
-          const value = Reflect.get(Object.getPrototypeOf(node),key,node);
-          return typeof value==='function' ? value.bind(node) : value;
-        }});
+        // What an element is in: its parent, the host of its shadow root or its frame.
+        function outside(el) {
+          const root = safe(safe(el).getRootNode());
+          return safe(el).parentElement || (root.nodeType===11 ? root.host : safe(safe(el).ownerDocument).defaultView?.frameElement);
+        }
+        function holds(outer, el) {
+          while (el && el!==outer) el = outside(el);
+          return !!el;
+        }
+        // An element in a frame stays connected to the frame's document when the frame goes.
+        function onPage(target) {
+          const doc = safe(target).ownerDocument;
+          if (!safe(target).isConnected || doc===document) return safe(target).isConnected;
+          const frame = safe(doc).defaultView?.frameElement;
+          return frame?.contentDocument===doc && onPage(frame);
+        }
         function boxOf(el, checkHit=false) {
           let {x,y,width,height} = safe(el).getBoundingClientRect();
           for (;;) {
@@ -36,7 +60,7 @@ fn with_boxes(body: str) -> str {
           }
         }
     "#
-    "${boxes}${body}"
+    with_safe("${boxes}${body}")
 }
 
 /// An expected refusal comes back as a value, so that its code reaches the caller.
@@ -152,13 +176,6 @@ pub fn script(name: str) -> str {
             const resolve = () => kind ? referred :
               locator ? safe(document).querySelector(locator) : x!=null ? safe(document).elementFromPoint(x,y) :
               action==='scroll' ? window : safe(document).activeElement;
-            // An element in a frame stays connected to the frame's document when the frame goes.
-            function onPage(target) {
-              const doc = safe(target).ownerDocument;
-              if (!safe(target).isConnected || doc===document) return safe(target).isConnected;
-              const frame = safe(doc).defaultView?.frameElement;
-              return frame?.contentDocument===doc && onPage(frame);
-            }
             // WebKit can queue this script behind page work. Only spend the time left at dispatch.
             const end = performance.now() + (options.deadlineMs - Date.now());
             let el = resolve();
@@ -178,7 +195,7 @@ pub fn script(name: str) -> str {
               if (shown && !scene.same(el,shown,observed.node,focused)) refuse('stale_target','Target has changed since that observation');
               // A list that hands a row to another item leaves its button reading as before.
               const holder = shown && observed.holder && scene.elements.get(observed.holder.nodeKey)?.deref();
-              if (shown && observed.holder && !(holder && safe(holder).contains(el) && scene.nameOf(holder).name===observed.holder.name))
+              if (shown && observed.holder && !(holder && holds(holder,el) && scene.nameOf(holder).name===observed.holder.name))
                 refuse('stale_target',"Target's surroundings have changed since that observation");
               if (missing || safe(el).matches(':disabled')) refuse('operation_failed','Missing, stale or disabled target');
             }
@@ -290,6 +307,8 @@ pub fn script(name: str) -> str {
             }
             return true;
         "#)),
+        // scene_bridge.m has the rest.
+        "scene_query" | "scene_audit" => with_boxes(""),
         "preview_send" => r#"return dispatchEvent(new CustomEvent('native-message',{detail:options.message}));"#,
         "preview_trace" => r#"
             const events = performance.getEntriesByType('resource').slice(-200).map(e=>({
