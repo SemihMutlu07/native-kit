@@ -190,6 +190,39 @@ def form_names(root, page):
         assert any(i['selector']=='#lost' for i in report['minimized']) and (folder/'repro.json').exists(), (name,report)
 
 
+def css_strings(root, page):
+    # A rule the finding needs can also carry strings and URLs it does not.
+    page.write_text('''<!doctype html><style>
+        :root {--gap:1800px; --api:"https://admin.invalid/?token=private-token"; --who:'private-person'}
+        #lost {position:absolute; left:var(--gap); --note:"private-note"}
+      </style><button id="lost">Lost</button>''')
+    folder = root/'strings'
+    report = check(page,'--save',folder,'--minimize')
+    issue = next(i for i in report['minimized'] if i['selector']=='#lost' and i['check']=='offscreen')
+    saved = audit(folder/issue['html'])
+    assert 'private-' not in saved and 'admin' not in saved and '1800px' in saved, saved
+    assert any(i['selector']=='#lost' and i['check']=='offscreen' for i in check(folder/issue['html'])['issues'])
+
+    # Generated text that pushes the control past the edge is evidence, so it stays.
+    page.write_text('''<!doctype html><style>
+        #wide {display:block;margin-left:180px;font:20px Helvetica;white-space:nowrap}
+        #wide::before {content:"WWWWWWWW"}</style><button id="wide" aria-label="Wide"></button>''')
+    folder = root/'generated'
+    report = check(page,'--save',folder,'--minimize')
+    issue = next(i for i in report['minimized'] if i['selector']=='#wide' and i['check']=='offscreen')
+    assert 'WWWWWWWW' in audit(folder/issue['html'])
+
+    # An unquoted URL cannot be blanked. Its rule goes, and with it the copy.
+    page.write_text('''<!doctype html><style>
+        :root {--gap:1800px; --host:https://admin.invalid/private-path}
+        #lost {position:absolute; left:var(--gap)}</style><button id="lost">Lost</button>''')
+    folder = root/'unquoted'
+    report = check(page,'--save',folder,'--minimize')
+    issue = next(i for i in report['minimized'] if i['selector']=='#lost' and i['check']=='offscreen')
+    assert 'html' not in issue and report['warnings'], report
+    assert not any('private-' in f.read_text() for f in folder.glob('*.html'))
+
+
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     page = root/'index.html'
@@ -236,4 +269,5 @@ with tempfile.TemporaryDirectory() as directory:
     hostile(root,page)
     positions(root,page)
     form_names(root,page)
+    css_strings(root,page)
 print('Minimized HTML, CSS, shortest path, redaction, hostile markup and replay passed')

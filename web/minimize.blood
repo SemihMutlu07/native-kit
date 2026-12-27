@@ -66,7 +66,8 @@ fn minimize_script() -> str {
             'dd del details div dl dt em fieldset figure figcaption footer form h1 h2 h3 h4 h5 h6 header hr i img input ' +
             'label legend li main mark menu nav ol output p pre section select small span strong sub summary sup ' +
             'table tbody td textarea tfoot th thead time tr u ul wbr').split(' '));
-        const safeCSS = text => !/(?:url|image-set|src)\s*\(|@import|<\/style/i.test(text);
+        const safeCSS = text => !/(?:url|image-set|src)\s*\(|@import|<\/style|:\/\//i.test(text);
+        const quoted = /"(?:[^"\\\n]|\\[^])*"|'(?:[^'\\\n]|\\[^])*'/g;
         function attributes(from, to) {
             for (const key of ['class','id']) if (from.hasAttribute(key)) to.setAttribute(key,from.getAttribute(key));
             for (const key of ['width','height','colspan','rowspan','tabindex']) {
@@ -116,8 +117,11 @@ fn minimize_script() -> str {
         let rules = [];
         for (const sheet of source.styleSheets) {
             try {
-                for (const rule of sheet.cssRules)
-                    if (safeCSS(rule.cssText)) rules.push(rule.cssText);
+                for (const rule of sheet.cssRules) {
+                    // A quoted URL is never layout. A bare one cannot be cut out, so its rule goes.
+                    const text = rule.cssText.replace(quoted, string => string.includes('://') ? '""' : string);
+                    if (safeCSS(text)) rules.push(text);
+                }
             } catch { return; }
         }
         const style = clean.createElement('style');
@@ -187,6 +191,18 @@ fn minimize_script() -> str {
             const previous = output.textContent;
             output.textContent = rules.slice(0,i).concat(rules.slice(i+n)).join('\n');
             return () => {output.textContent = previous;};
+        });
+        // Strings in the rules that remain can name people or hosts. Blank them, a
+        // rule at a time, wherever the finding survives it.
+        const worded = rules.map((rule,k) => k).filter(k => /["']/.test(rules[k]));
+        shrink(worded,(i,n)=>{
+            const chunk = worded.slice(i,i+n), previous = chunk.map(k => rules[k]);
+            for (const k of chunk) rules[k] = rules[k].replace(quoted,'""');
+            output.textContent = rules.join('\n');
+            return () => {
+                chunk.forEach((k,j) => {rules[k] = previous[j];});
+                output.textContent = rules.join('\n');
+            };
         });
         const html = '<!doctype html>'+doc.documentElement.outerHTML;
         // Reloading replaces every node, so the selector and the fixed point carry the identity.
