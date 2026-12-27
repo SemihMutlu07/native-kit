@@ -165,7 +165,7 @@ Send `{"v":2,"id":7,"name":"preview_status","arguments":{"tabId":"demo"}}`. Read
 
 ## Scene backend
 
-Linux lists only the 24 web and media tools. Its schemas offer the `wk` and `auto` backends, a live clock and a file `path` for `media_transcode`. It rejects Scene-only options with `unsupported_backend`. Use WebKit with a Wayland or X11 display.
+Linux lists only the 24 web and media tools. Its schemas offer the `wk` and `auto` backends, a live clock and a file `path` for `media_transcode`. It rejects Scene-only options, including `fps` and `frameCount`, with `unsupported_backend`. Use WebKit with a Wayland or X11 display.
 
 `preview_open` defaults to `backend: "wk"`. Use WebKit for HTTP(S), native views, cookies, uploads, IPC and trusted input. WebKit exposes approximate queries, structural diffs, basic audits and current viewport PNGs with `capability: "wk_approx"`. Check `skippedChecks` before treating an empty audit as a pass. A WebKit audit covers the first 500 visible elements and sets `truncated` when more remain.
 

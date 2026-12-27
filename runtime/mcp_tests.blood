@@ -139,4 +139,26 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
     for args in [r#"{"url":"about:blank","backend":"auto"}"#, r#"{"path":"/tmp/in.mp4"}"#] {
         assert registry.unsupported(std.json.Cursor.new(args))?.is_empty()
     }
+    // The Linux decision runs on every platform, so macOS proves it too.
+    for args in [
+        r#"{"url":"about:blank","backend":"scene"}"#,
+        r#"{"url":"about:blank","clock":"manual"}"#,
+        r#"{"output":"/tmp/out.mp4","codec":"h264","iosurfaceIds":[1,2]}"#,
+        r#"{"output":"/tmp/out.mp4","codec":"h264","sceneTabId":"demo","frameCount":2}"#,
+        r#"{"output":"/tmp/out.mp4","codec":"h264","path":"/tmp/in.mp4","fps":30}"#,
+        r#"{"output":"/tmp/out.mp4","codec":"h264","path":"/tmp/in.mp4","frameCount":2}"#,
+    ] {
+        assert registry.platform_unsupported(false, std.json.Cursor.new(args))?.contains("the macOS Scene engine")
+        assert registry.platform_unsupported(true, std.json.Cursor.new(args))?.is_empty()
+    }
+    // Arguments reach this check before the schema does. Bad shapes name nothing
+    // and are left for validation to refuse.
+    for item in registry.platform_entries(false) {
+        if item.tool.name != "preview_open" && item.tool.name != "media_transcode" { continue }
+        for args in ["[]", "7", "null", r#""scene""#, r#"{"backend":7}"#, r#"{"clock":["manual"]}"#, r#"{"backend":"wk","clock":"live"}"#] {
+            let data = std.json.Cursor.new(args)
+            assert (registry.platform_unsupported(false, data) ?? "").is_empty()
+            assert !(registry.validate(item, data) ?? "Invalid arguments").is_empty()
+        }
+    }
 }
