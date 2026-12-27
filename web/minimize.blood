@@ -153,6 +153,22 @@ fn minimize_script() -> str {
             for (const el of chunk) el.remove();
             return () => {for (const [el,parent,next] of positions.reverse()) parent.insertBefore(el,next);};
         });
+        // Ids, classes and inline styles stay only where the finding depends on them.
+        const marks = Array.from(doc.querySelectorAll('[class],[id],[style]'))
+            .flatMap(el => ['class','id','style'].filter(key => el.hasAttribute(key)).map(key => [el,key]));
+        shrink(marks, (i,n) => {
+            const chunk = marks.slice(i,i+n).map(([el,key]) => [el,key,el.getAttribute(key)]);
+            for (const [el,key] of chunk) el.removeAttribute(key);
+            return () => {for (const [el,key,value] of chunk) el.setAttribute(key,value);};
+        });
+        // Text is evidence only where the finding depends on it. Mask the rest.
+        const texts = [], walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) if (/\S/.test(walker.currentNode.data)) texts.push(walker.currentNode);
+        shrink(texts, (i,n) => {
+            const chunk = texts.slice(i,i+n), previous = chunk.map(text => text.data);
+            for (const text of chunk) text.data = text.data.replace(/\S/g,'x');
+            return () => chunk.forEach((text,k) => {text.data = previous[k];});
+        });
         const output = doc.head.querySelector('style');
         shrink(rules,(i,n)=>{
             const previous = output.textContent;

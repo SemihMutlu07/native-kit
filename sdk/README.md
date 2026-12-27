@@ -74,9 +74,11 @@ bin/dormer check ./dist --replay small/repro.json
 
 For up to eight findings, Dormer tries shorter subsequences of the original actions at one failing width. It keeps the shortest path that still triggers the same check on the same selector. The original report stays intact.
 
-When possible, Dormer also builds a static copy from an allow list, then removes unrelated elements and CSS rules. The copy keeps visible text, ids, class names, inline styles, numeric size attributes, control types, open `details`, five control roles and CSS rules without URLs. It drops scripts, event handlers, comments, the title, form values, checked and selected state, ARIA and data attributes, names, link targets, hidden nodes, SVG, images' sources and frames. A content security policy keeps the file inert.
+When possible, Dormer also builds a static copy from an allow list, then removes what the finding does not need: unrelated elements, ids, classes, inline styles and CSS rules. It replaces text with `x` filler wherever the finding survives that. The copy can keep numeric size attributes, control types, open `details`, five control roles and CSS rules without URLs. It drops scripts, event handlers, comments, the title, form values, checked and selected state, ARIA and data attributes, names, link targets, hidden nodes, SVG, images' sources and frames. A content security policy keeps the file inert.
 
-Dormer saves HTML only after reloading the serialised file and reproducing the finding. When the finding depends on something the copy drops, it saves no HTML, adds a warning and keeps the path in `repro.json`. Review visible text, ids, class names and styles before sharing. Use `repro.json` against the app for interactive failures.
+Dormer saves HTML only after reloading the serialised file and reproducing the finding. When the finding depends on something the copy drops, it saves no HTML, adds a warning and keeps the path in `repro.json`. Use `repro.json` against the app for interactive failures.
+
+Text, ids, class names and styles the finding depends on stay in the file. Each removal pass stops after 80 trials, so a large page can keep some it does not need. Screenshots saved to the same folder show the page as rendered. Review both before sharing.
 
 ## Time travel
 
