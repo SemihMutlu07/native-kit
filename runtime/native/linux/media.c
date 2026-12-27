@@ -676,9 +676,15 @@ static int FlushEncoder(Sink *sink, AVCodecContext *encoder) {
 static int AviTruncated(AVIOContext *io) {
     if (!io || !(io->seekable & AVIO_SEEKABLE_NORMAL)) return 0;
     int64_t size = avio_size(io);
-    if (size < 8 || avio_seek(io, 0, SEEK_SET) < 0 || avio_rl32(io) != MKTAG('R','I','F','F')) return 0;
-    unsigned length = avio_rl32(io);
-    return length != UINT32_MAX && length > size - 8;
+    // OpenDML continues the movie in additional RIFF chunks (AVIX).
+    for (int64_t pos = 0; size - pos >= 8; ) {
+        if (avio_seek(io, pos, SEEK_SET) < 0 || avio_rl32(io) != MKTAG('R','I','F','F')) break;
+        unsigned length = avio_rl32(io);
+        if (!length || length == UINT32_MAX) break;
+        if (length > size - pos - 8) return 1;
+        pos += 8LL + length + (length & 1);
+    }
+    return 0;
 }
 
 // A global sidx precedes the first fragment. Its ranges are relative to the end
@@ -898,7 +904,14 @@ static JVal *TranscodeRun(Video *video, JVal *args, const char *path, const char
     }
     // MOV's sample index reflects edit lists but only includes fragments we read.
     int mov = av_match_name("mov", input->iformat->name);
-    int64_t expected = mov ? avformat_index_get_entries_count(vstream) : vstream->nb_frames;
+    int64_t expected = vstream->nb_frames;
+    if (mov) {
+        // Zero-size samples have index entries but no packets.
+        int entries = avformat_index_get_entries_count(vstream);
+        expected = 0;
+        for (int i = 0; i < entries; i++)
+            if (avformat_index_get_entry(vstream, i)->size > 0) expected++;
+    }
     int missing = video_packets < expected;
     // AVI counts empty slots in its header. The demuxer skips them but advances DTS.
     if (missing && av_match_name("avi", input->iformat->name) && last_dts >= expected - 1)

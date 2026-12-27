@@ -382,6 +382,13 @@ def media(call, tmp, clip):
         fragmented = tmp/'fragmented.mp4'
         run('ffmpeg','-v','error','-i',str(full),'-c','copy',
             '-movflags','+frag_keyframe+empty_moov+global_sidx+default_base_moof',str(fragmented))
+        # A zero-size sample stays in the index but yields no packet.
+        empty = tmp/'empty-sample.mp4'
+        data = bytearray(full.read_bytes())
+        sizes = data.index(b'stsz')+8
+        assert struct.unpack_from('>II',data,sizes) == (0,100)
+        struct.pack_into('>I',data,sizes+8+99*4,0)
+        empty.write_bytes(data)
         # The edit shifts packet times back half a second but leaves the segment index unchanged.
         indexed = tmp/'indexed.mp4'
         run('ffmpeg','-v','error','-ss','1.5','-i',str(full),'-c','copy',
@@ -413,6 +420,9 @@ def media(call, tmp, clip):
         avi = tmp/'skip.avi'
         run('ffmpeg','-v','error','-f','lavfi','-i','testsrc2=s=96x64:r=25:d=2',
             '-f','lavfi','-i','sine=d=2','-c:v','mpeg4','-c:a','mp3',str(avi))
+        # OpenDML can continue in a second RIFF chunk after the last video packet.
+        multi = tmp/'multi.avi'
+        multi.write_bytes(avi.read_bytes()+struct.pack('<4sI8sI4s',b'RIFF',16,b'AVIXLIST',4,b'movi'))
         # End playback at three seconds but keep all ten seconds of media samples.
         early = tmp/'early.mp4'
         data = bytearray(full.read_bytes())
@@ -422,7 +432,7 @@ def media(call, tmp, clip):
             struct.pack_into('>I',data,pos,3000)
         early.write_bytes(data)
         # The edit ends well before the missing byte of media data.
-        cuts = [(early,-1)]
+        cuts = [(early,-1),(multi,-1)]
         for source, keep in [(full,50),(full,99),(tmp/'full.mkv',50),(fragmented,50),(avi,49)]:
             packets = json.loads(run('ffprobe','-v','error','-select_streams','v','-show_entries',
                                      'packet=pos,size','-of','json',str(source)))['packets']
@@ -471,7 +481,8 @@ def media(call, tmp, clip):
             '-c:v','libx264','-bf','0',str(small))
         resize.write_bytes(transport.read_bytes()+small.read_bytes())
         for source, frames, start, duration, audio in [
-            (avi,50,0,2.04,2.04), (early,30,0,3,None), (fragmented,100,0,10,None),
+            (avi,50,0,2.04,2.04), (multi,50,0,2.04,2.04), (early,30,0,3,None),
+            (fragmented,100,0,10,None), (empty,99,0,9.9,None),
             (indexed,90,0,8.5,None), (clock,100,0,10,None), (audio_index,100,0,10,12),
             (trimmed,90,0,3,None), (longer,20,0,2,4), (late,20,1,2,2), (cut,90,.8,9,None),
             (gap,69,0,10,None), (sparse,11,0,10,None), (audio_gap,150,0,15,15), (resize,120,0,12,None)
