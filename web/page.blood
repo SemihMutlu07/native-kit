@@ -123,18 +123,19 @@ pub fn script(name: str) -> str {
               const label = (node.getAttribute('aria-labelledby') || '').split(/\s+/)
                 .map(id => safe(root).getElementById(id)?.textContent).join(' ').trim();
               const name = (label || node.getAttribute('aria-label') || node.labels?.[0]?.innerText ||
-                node.alt || node.innerText || node.placeholder || node.title || '').trim().slice(0,256);
+                node.alt || node.innerText || node.placeholder || node.title || '').trim().slice(0,256).toWellFormed();
               const ref = 'e'+epoch+'-'+refs.size;
               refs.set(ref,el);
-              const entry = {ref,box:boxOf(el),role:role||'generic',name,disabled:node.matches(':disabled'),tag};
+              const entry = {ref,box:boxOf(el),role:(role||'generic').slice(0,256).toWellFormed(),name,disabled:node.matches(':disabled'),tag:tag.slice(0,256)};
               accessibilityTree.push(entry);
               if (active) interactiveElements.push({...entry,mark:interactiveElements.length+1,locator:'aria-ref='+ref});
               }
             }
             visit(document,0);
             const page = safe(document);
-            return {visibleText:(page.body?.innerText||'').slice(0,20000),
-              dom:page.documentElement.outerHTML.slice(0,64000),interactiveElements,accessibilityTree};
+            // Half a surrogate pair, from the page or from a cut, would not survive as JSON.
+            return {visibleText:(page.body?.innerText||'').slice(0,20000).toWellFormed(),
+              dom:page.documentElement.outerHTML.slice(0,64000).toWellFormed(),interactiveElements,accessibilityTree};
         "#),
         "preview_act" => with_refusals(with_boxes(r#"
             const {locator,x,y,action,text,clear,observed,deltaX=0,deltaY=0} = options;

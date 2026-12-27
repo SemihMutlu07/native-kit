@@ -450,6 +450,12 @@ def hostile(call):
     assert call('scene_query')['nodes'][-1]['tag']=='t'*256
     run(call,"document.body.lastChild.remove();document.querySelector('button').setAttribute('aria-label','a\\ud800b')")
     assert call('scene_query',compact=True)['nodes'][-1]['name']=='a\ufffdb'
+    # A snapshot holds the same text, and cuts it where half a pair can be left behind.
+    run(call,"document.body.append('z\\ud83d','\\u{1f600}'.repeat(11000));document.querySelector('button').setAttribute('role','r\\ud800')")
+    snapshot = call('preview_snapshot')
+    assert 'error' not in snapshot and snapshot['accessibilityTree'][0]['name']=='a\ufffdb', str(snapshot)[:300]
+    assert snapshot['accessibilityTree'][0]['role']=='r\ufffd'
+    assert 'z\ufffd' in snapshot['visibleText'] and 'z\ufffd' in snapshot['dom']
     call('preview_close')
 
 
