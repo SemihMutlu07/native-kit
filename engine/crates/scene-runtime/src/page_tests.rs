@@ -901,3 +901,193 @@ fn scrolling_into_view_leaves_what_cannot_scroll() {
     assert_eq!(moved["value"], true, "{moved}");
     assert!(moved["scrolled"].is_null());
 }
+
+fn keys(e: &mut EngineState, tab: &str) -> Vec<String> {
+    let frame = e.call("scene_query", &json!({"tabId":tab,"maxNodes":5000}));
+    let nodes = frame["nodes"].as_array().unwrap().iter();
+    nodes
+        .map(|n| n["nodeKey"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn key(e: &mut EngineState, selector: &str) -> String {
+    node(e, selector)["nodeKey"].as_str().unwrap().to_owned()
+}
+
+/// Click by reference and return what the page says was hit.
+fn hit(e: &mut EngineState, key: &str) -> Value {
+    turns(e, &["window.hit = null"]);
+    let locator = format!("scene-node={key}");
+    let acted = e.call("preview_act", &json!({"action":"click","locator":locator}));
+    let seen = turns(e, &["return window.hit"]);
+    assert_eq!(acted["error"].is_null(), !seen.is_null(), "{key}: {acted}");
+    seen
+}
+
+const HITS: &str =
+    "document.body.addEventListener('click', e => window.hit = e.target.textContent)";
+
+#[test]
+fn a_replaced_node_takes_its_key_with_it() {
+    let new = "const n = document.createElement('button'); n.id = 'b'; n.textContent = 'New';";
+    for (markup, old, change) in [
+        (
+            "<button id=b>Old</button>",
+            "#b",
+            "document.getElementById('b').replaceWith(n)",
+        ),
+        (
+            "<button id=b>Old</button>",
+            "#b",
+            "document.body.innerHTML = '<button id=b>New</button>'",
+        ),
+        (
+            "<button>Old</button>",
+            "html[0]>body[0]>button[0]",
+            "n.id = ''; document.body.firstChild.replaceWith(n)",
+        ),
+    ] {
+        let mut e = page_with(markup);
+        turns(&mut e, &[HITS]);
+        assert_eq!(key(&mut e, "button"), old);
+        assert_eq!(hit(&mut e, old), "Old");
+        turns(&mut e, &[&format!("{new} {change}")]);
+        let fresh = key(&mut e, "button");
+        assert!(fresh.starts_with(&format!("{old}~")), "{fresh}");
+        assert_eq!(hit(&mut e, old), Value::Null, "{change}");
+        assert_eq!(hit(&mut e, &fresh), "New", "{change}");
+        // A CSS locator means whatever matches now.
+        assert!(
+            e.call("preview_act", &json!({"action":"click","locator":"button"}))["error"].is_null()
+        );
+        // The second node is gone too, and its key is not handed on either.
+        turns(
+            &mut e,
+            &["document.body.innerHTML = '<button id=b>Third</button>'"],
+        );
+        assert!(![old, &fresh].contains(&key(&mut e, "button").as_str()));
+    }
+}
+
+#[test]
+fn a_key_stays_with_its_node_until_it_leaves() {
+    let changes = [
+        "document.body.prepend(document.createElement('button'))",
+        "document.body.prepend(document.body.children[2])",
+        "K.id = 'renamed'",
+        "K.removeAttribute('id')",
+        "const s = document.createElement('section'); document.body.append(s); s.append(K)",
+        "K.remove(); document.body.append(K)",
+        "document.body.replaceChildren(K)",
+    ];
+    for id in ["", "id=k"] {
+        let mut e = page_with(&format!(
+            "<button>One</button><button {id}>Two</button><button>Three</button>"
+        ));
+        turns(&mut e, &[HITS, "globalThis.K = document.body.children[1]"]);
+        let held = keys(&mut e, "default")[2].clone();
+        for change in changes {
+            turns(&mut e, &[change]);
+            assert_eq!(hit(&mut e, &held), "Two", "{id}: {change}");
+        }
+        // Out for a whole turn. The engine dropped the node, so the element comes back as a new one.
+        turns(&mut e, &["K.remove()"]);
+        assert_eq!(hit(&mut e, &held), Value::Null);
+        turns(&mut e, &["document.body.append(K)"]);
+        assert_eq!(hit(&mut e, &held), Value::Null);
+        assert_eq!(
+            e.call("preview_act", &json!({"action":"click","locator":"button"}))["value"],
+            true
+        );
+    }
+}
+
+#[test]
+fn a_page_cannot_forge_a_key() {
+    let mut e = page_with("");
+    let long = "x".repeat(2000);
+    let mut names: Vec<String> = [
+        "b",
+        "b~2",
+        "~5",
+        "a\"b",
+        "p>q",
+        "a',\"nodeKey\":\"#b",
+        "é\u{1}",
+    ]
+    .map(String::from)
+    .to_vec();
+    names.push(long);
+    names.extend((0..12).map(|n| format!("b~{n}")));
+    let build = format!(
+        "document.body.replaceChildren(...{}.map((id, i) => {{
+            const n = document.createElement('button'); n.id = id; n.textContent = i; return n; }}))",
+        json!(names)
+    );
+    let mut seen = std::collections::HashSet::new();
+    turns(&mut e, &[HITS]);
+    for round in 0..3 {
+        turns(&mut e, &[&build]);
+        let now: Vec<_> = keys(&mut e, "default").split_off(1);
+        assert_eq!(now.len(), names.len());
+        for key in &now {
+            assert!(
+                key.len() < 1100 && seen.insert(key.clone()),
+                "{round}: {key}"
+            );
+        }
+        for i in [0, 1, 2, 3, 4, 5, 6, 7, 19] {
+            assert_eq!(hit(&mut e, &now[i]), i.to_string(), "{}", now[i]);
+        }
+    }
+    let first = names.iter().take(7).map(|name| format!("#{name}"));
+    assert!(first.into_iter().all(|key| seen.contains(&key)));
+}
+
+#[test]
+fn replay_reissues_the_same_keys() {
+    let mut e = page_with("<button id=b>A</button><div id=list style='height:50px;overflow:auto'><p style='height:400px'></p><button id=go>Go</button></div>");
+    turns(
+        &mut e,
+        &[
+            HITS,
+            "const n = document.createElement('button'); n.id = 'b'; n.textContent = 'B'; document.getElementById('b').replaceWith(n)",
+            "const l = document.getElementById('list'); l.outer = l.cloneNode(true); l.replaceWith(l.outer)",
+            "document.body.prepend(document.createElement('button'))",
+        ],
+    );
+    let state = |e: &mut EngineState, tab: &str| {
+        let hash = e.call("scene_query", &json!({"tabId":tab}))["contentHash"].clone();
+        (keys(e, tab), hash)
+    };
+    // Recorded steps that name reissued keys.
+    let fresh = key(&mut e, "#b");
+    assert_ne!(fresh, "#b");
+    assert_eq!(hit(&mut e, &fresh), "B");
+    let go = format!("aria-ref={}", key(&mut e, "#go"));
+    let shown = e.call("preview_act", &json!({"action":"scroll","locator":go}));
+    assert_eq!(shown["scrolled"], 1, "{shown}");
+    let tip = state(&mut e, "default");
+    let last = e.call("scene_timeline", &json!({}))["lastStep"]
+        .as_u64()
+        .unwrap();
+    assert!(e.call("tab_fork", &json!({"newTabId":"copy"}))["error"].is_null());
+    assert_eq!(state(&mut e, "copy"), tip);
+    for step in 0..=last {
+        assert!(e.call("scene_seek", &json!({"step":step}))["error"].is_null());
+        let tab = format!("at{step}");
+        let forked = e.call("tab_fork", &json!({"newTabId":tab,"step":step}));
+        assert!(forked["error"].is_null(), "{forked}");
+        assert_eq!(state(&mut e, "default"), state(&mut e, &tab), "{step}");
+        e.call("preview_close", &json!({"tabId":tab}));
+    }
+    assert_eq!(state(&mut e, "default"), tip);
+    // New nodes after the fork get the same keys on both sides, and never an old one.
+    for tab in ["default", "copy"] {
+        let add =
+            json!({"tabId":tab,"expression":"document.body.innerHTML = '<button id=b>C</button>'"});
+        assert!(e.call("preview_evaluate", &add)["error"].is_null());
+    }
+    assert_eq!(state(&mut e, "default"), state(&mut e, "copy"));
+    assert!(!tip.0.contains(&key(&mut e, "#b")));
+}

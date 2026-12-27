@@ -282,10 +282,14 @@ impl SceneTab {
     fn index_dom(&mut self) {
         self.by_key.clear();
         for n in &self.dom.nodes {
-            if self.dom.tag_name(n.id).is_some() {
-                self.by_key.entry(self.dom.node_key(n.id)).or_insert(n.id);
+            let key = self.dom.node_key(n.id);
+            // Template contents and nodes off the page have none.
+            if !key.is_empty() {
+                self.by_key.insert(key, n.id);
             }
         }
+        // A key is never issued again, so the offset of a node that left is of no use.
+        self.scrolls.retain(|key, _| self.by_key.contains_key(key));
     }
 
     // Static queries and forks need neither a JS heap nor a second layout pass.
@@ -471,6 +475,7 @@ impl SceneTab {
             dom.discard(id);
         }
         dom.check()?;
+        dom.issue_keys();
         if let Some(root) = self.local_root.as_deref() {
             let mut assets = self.assets.borrow_mut();
             assets.images(dom, root, &self.url)?;

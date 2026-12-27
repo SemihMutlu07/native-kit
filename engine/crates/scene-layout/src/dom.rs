@@ -5,12 +5,15 @@ use html5ever::{
 };
 use std::borrow::Cow;
 use std::cell::{Ref, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
 pub type NodeId = usize;
 const MAX_DOM_NODES: usize = 8192;
 const MAX_DOM_DEPTH: usize = 48;
+/// Readable keys remembered per document. Past this a key is its serial alone.
+const MAX_ISSUED_KEYS: usize = 16_384;
 
 #[derive(Debug, Clone)]
 pub enum NodeKind {
@@ -30,6 +33,10 @@ pub struct DomNode {
     pub parent: Option<NodeId>,
     pub children: Vec<NodeId>,
     pub kind: NodeKind,
+    /// Unlike the ID, never given to another node in this document.
+    serial: u64,
+    /// Set once by `issue_keys`. Empty until then, and again when the node is freed.
+    key: String,
 }
 
 #[derive(Debug, Clone)]
@@ -41,11 +48,15 @@ pub struct DomArena {
     pub quirks_mode: bool,
     vacant: Vec<NodeId>,
     keys: OnceLock<DocumentKeys>,
+    serial: u64,
+    /// Hashes of the keys issued so far. A false match only costs a key its short form.
+    issued: HashSet<u64>,
 }
 
 #[derive(Debug, Clone, Default)]
 struct DocumentKeys {
-    nodes: Vec<String>,
+    /// Elements that have no key yet, with the readable form each would like.
+    unissued: Vec<(NodeId, String)>,
     type_positions: Vec<u32>,
     ids: BTreeMap<String, NodeId>,
     labels: BTreeMap<String, Vec<NodeId>>,
@@ -65,6 +76,8 @@ impl DomArena {
                 parent: None,
                 children: Vec::new(),
                 kind: NodeKind::Document,
+                serial: 0,
+                key: String::new(),
             }],
             doc_id: 0,
             quirks_mode: false,
@@ -72,6 +85,8 @@ impl DomArena {
             fonts: BTreeMap::new(),
             vacant: Vec::new(),
             keys: OnceLock::new(),
+            serial: 0,
+            issued: HashSet::new(),
         }
     }
 
@@ -84,7 +99,9 @@ impl DomArena {
             arena: RefCell::new(Self::new()),
             names: RefCell::new(BTreeMap::new()),
         };
-        Self::parse_bounded(parse_document(sink, ParseOpts::default()), html)
+        let mut dom = Self::parse_bounded(parse_document(sink, ParseOpts::default()), html)?;
+        dom.issue_keys();
+        Ok(dom)
     }
 
     fn parse_bounded(
@@ -152,8 +169,10 @@ impl DomArena {
     }
 
     fn allocate(&mut self, kind: NodeKind) -> NodeId {
+        self.serial += 1;
         if let Some(id) = self.vacant.pop() {
             self.nodes[id].kind = kind;
+            self.nodes[id].serial = self.serial;
             return id;
         }
         let id = self.nodes.len();
@@ -162,6 +181,8 @@ impl DomArena {
             parent: None,
             children: Vec::new(),
             kind,
+            serial: self.serial,
+            key: String::new(),
         });
         id
     }
@@ -245,6 +266,7 @@ impl DomArena {
             }
             node.kind = NodeKind::Document;
             node.parent = None;
+            node.key = String::new();
             self.vacant.push(id);
         }
     }
@@ -515,19 +537,54 @@ impl DomArena {
     }
 
     fn keys(&self) -> &DocumentKeys {
-        self.keys.get_or_init(|| {
-            let mut keys = DocumentKeys {
-                nodes: vec![String::new(); self.nodes.len()],
-                type_positions: vec![0; self.nodes.len()],
-                ..Default::default()
-            };
-            self.collect_keys(self.doc_id, "", &mut keys);
-            keys
-        })
+        self.keys.get_or_init(|| self.index())
     }
 
+    fn index(&self) -> DocumentKeys {
+        let mut keys = DocumentKeys {
+            type_positions: vec![0; self.nodes.len()],
+            ..Default::default()
+        };
+        self.collect_keys(self.doc_id, "", &mut keys);
+        keys
+    }
+
+    /// Give each element in the document that has no key one of its own, in document order.
+    /// It keeps that key until it is freed, and no later node gets it, so a reference to a
+    /// node that left cannot reach its replacement. Run this after every commit: a replay
+    /// repeats the commits, and so the keys.
+    pub fn issue_keys(&mut self) {
+        let mut keys = self.index();
+        for (id, base) in std::mem::take(&mut keys.unissued) {
+            let serial = self.nodes[id].serial;
+            // A page can write an ID that looks like a reissued key. It cannot write the last
+            // form: every readable key starts with `#` or a tag name and `[`.
+            self.nodes[id].key = if self.claim(&base) {
+                base
+            } else {
+                let reissued = format!("{base}~{serial}");
+                if self.claim(&reissued) {
+                    reissued
+                } else {
+                    format!("~{serial}")
+                }
+            };
+        }
+        self.keys = OnceLock::from(keys);
+    }
+
+    fn claim(&mut self, key: &str) -> bool {
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        self.issued.len() < MAX_ISSUED_KEYS && self.issued.insert(hasher.finish())
+    }
+
+    /// The key a node holds now, or nothing if it was never issued one.
     pub fn node_key(&self, id: NodeId) -> String {
-        self.keys().nodes.get(id).cloned().unwrap_or_default()
+        self.nodes
+            .get(id)
+            .map(|n| n.key.clone())
+            .unwrap_or_default()
     }
 
     pub(crate) fn type_position(&self, id: NodeId) -> u32 {
@@ -602,7 +659,7 @@ impl DomArena {
             };
             let index = siblings.entry(tag).or_insert(0);
             let path = if prefix.len() + tag.len() > 1024 {
-                format!("node[{id}]")
+                format!("node[{}]", self.nodes[id].serial)
             } else {
                 let separator = if prefix.is_empty() { "" } else { ">" };
                 format!("{prefix}{separator}{tag}[{index}]")
@@ -610,7 +667,7 @@ impl DomArena {
             *index += 1;
             keys.type_positions[id] = *index;
             // Only the first occurrence owns an HTML id. Keep later elements addressable.
-            keys.nodes[id] = match self.attr(id, "id") {
+            let base = match self.attr(id, "id") {
                 Some(key)
                     if !key.is_empty() && key.len() <= 1024 && !keys.ids.contains_key(key) =>
                 {
@@ -619,6 +676,9 @@ impl DomArena {
                 }
                 _ => path.clone(),
             };
+            if self.nodes[id].key.is_empty() {
+                keys.unissued.push((id, base));
+            }
             if tag == "label" {
                 if let Some(target) = self.attr(id, "for") {
                     keys.labels.entry(target.into()).or_default().push(id);
@@ -750,27 +810,14 @@ impl TreeSink for ArenaSink {
         }
         let mut arena = self.arena.borrow_mut();
         let template_contents = if flags.template {
-            let tid = arena.nodes.len();
-            arena.nodes.push(DomNode {
-                id: tid,
-                parent: None,
-                children: Vec::new(),
-                kind: NodeKind::Document,
-            });
-            Some(tid)
+            Some(arena.allocate(NodeKind::Document))
         } else {
             None
         };
-        let id = arena.nodes.len();
-        arena.nodes.push(DomNode {
-            id,
-            parent: None,
-            children: Vec::new(),
-            kind: NodeKind::Element {
-                tag: name.local.to_string().to_ascii_lowercase(),
-                attrs: attr_map,
-                template_contents,
-            },
+        let id = arena.allocate(NodeKind::Element {
+            tag: name.local.to_string().to_ascii_lowercase(),
+            attrs: attr_map,
+            template_contents,
         });
         drop(arena);
         self.names.borrow_mut().insert(id, name);
@@ -778,15 +825,9 @@ impl TreeSink for ArenaSink {
     }
 
     fn create_comment(&self, text: StrTendril) -> Self::Handle {
-        let mut arena = self.arena.borrow_mut();
-        let id = arena.nodes.len();
-        arena.nodes.push(DomNode {
-            id,
-            parent: None,
-            children: Vec::new(),
-            kind: NodeKind::Comment(text.to_string()),
-        });
-        id
+        self.arena
+            .borrow_mut()
+            .allocate(NodeKind::Comment(text.to_string()))
     }
 
     fn create_pi(&self, _target: StrTendril, data: StrTendril) -> Self::Handle {

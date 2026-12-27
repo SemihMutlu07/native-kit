@@ -1132,7 +1132,7 @@
     document._parts = [];
     const unread = new Set(held);
     held.clear();
-    // An element that left the page has no node in the engine now. Its old key names another.
+    // An element that left the page has no node in the engine now. Its old ID can name another.
     for (const el of globalThis.__dormerNodes) el.key = el.domId = el.box = undefined;
     for (const [i,n] of nodes.entries()) {
       const parent = byId.get(n.parentId) || document;

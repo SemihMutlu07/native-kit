@@ -2445,16 +2445,79 @@ mod tests {
         let ids = dom.collect_tags("div");
         assert_eq!(dom.node_key(ids[0]), "#x");
         assert_ne!(dom.node_key(ids[0]), dom.node_key(ids[1]));
+        // The first owner keeps its key when the ID changes hands.
         dom.remove_attr(ids[0], "id");
-        assert_eq!(dom.node_key(ids[1]), "#x");
+        dom.issue_keys();
+        assert_eq!(dom.node_key(ids[0]), "#x");
+        assert_eq!(dom.node_key(ids[1]), "html[0]>body[0]>div[1]");
         dom.set_attr(ids[0], "id", "x");
-        assert_ne!(dom.node_key(ids[0]), dom.node_key(ids[1]));
         let mut state = TransitionState::default();
         let a = frame_at(&dom, 0.0, &mut state);
         dom.set_attr(ids[0], "style", "width:51px");
         let b = frame_at(&dom, 1.0, &mut state);
         let diff = scene_ir::diff_frames(&a, &b, None);
         assert_eq!(diff.resized[0].node_key, "#x");
+    }
+
+    #[test]
+    fn a_key_the_page_guessed_is_not_issued_twice() {
+        let mut dom = DomArena::parse_html("<p id=b></p>");
+        let body = dom.find_first_tag("body").unwrap();
+        let mut seen = std::collections::HashSet::from([dom.node_key(dom.nodes[body].children[0])]);
+        let mut next = 0;
+        for round in 0..20 {
+            let old = dom.detach_children(body);
+            let markup = format!("<p id='b~{next}'></p><p id=b></p>");
+            dom.replace_children_from_html(body, &markup).unwrap();
+            old.into_iter().for_each(|id| dom.discard(id));
+            dom.issue_keys();
+            for &id in &dom.nodes[body].children {
+                let key = dom.node_key(id);
+                assert!(!key.is_empty() && seen.insert(key.clone()), "{key}");
+            }
+            let key = dom.node_key(dom.nodes[body].children[1]);
+            let serial: u64 = key.rsplit('~').next().unwrap().parse().unwrap();
+            // Two elements a round, so the page can work out the next serial and take that name.
+            assert_eq!(key.starts_with('~'), round > 0, "{key}");
+            next = serial + 2;
+        }
+    }
+
+    #[test]
+    fn issued_keys_stay_unique_and_bounded_past_the_cap() {
+        let mut dom = DomArena::parse_html("");
+        let body = dom.find_first_tag("body").unwrap();
+        let row = "<p id=a></p>".repeat(500);
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..40 {
+            dom.replace_children_from_html(body, &row).unwrap();
+            dom.issue_keys();
+            for &id in &dom.nodes[body].children {
+                assert!(seen.insert(dom.node_key(id)));
+            }
+        }
+        let last = dom.node_key(*dom.nodes[body].children.last().unwrap());
+        assert!(last.starts_with('~'), "{last}");
+        // A readable key issued before the cap stays with its node.
+        assert_eq!(dom.node_key(body), "html[0]>body[0]");
+    }
+
+    #[test]
+    fn paths_too_long_to_read_still_name_one_node() {
+        let tag = "x".repeat(300);
+        let dom = DomArena::parse_html(&format!("<{tag}><{tag}><{tag}><{tag}><{tag}>"));
+        let keys: Vec<_> = dom
+            .collect_tags(&tag)
+            .iter()
+            .map(|&id| dom.node_key(id))
+            .collect();
+        assert_eq!(keys.len(), 5);
+        assert!(keys.iter().all(|key| key.len() <= 1100));
+        assert!(keys[4].contains("node["), "{}", keys[4]);
+        assert_eq!(
+            std::collections::HashSet::<&String>::from_iter(&keys).len(),
+            5
+        );
     }
 
     #[test]
