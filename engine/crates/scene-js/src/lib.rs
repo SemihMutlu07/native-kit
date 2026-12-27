@@ -901,6 +901,31 @@ mod tests {
         }
     }
 
+    // Measured thread CPU, not forced deadlines. No interrupt runs inside the
+    // callback or after it, so only the check on return can see the overrun.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn finite_native_work_past_the_cpu_budget_cannot_return_success() {
+        let mut js = QuickJsEngine::new().unwrap();
+        let spend = Rc::new(Cell::new(Duration::ZERO));
+        let amount = Rc::clone(&spend);
+        js.bind_text(Box::new(move |_| {
+            let stop = Budget::thread_cpu().unwrap() + amount.get();
+            while Budget::thread_cpu().unwrap() < stop {
+                std::hint::spin_loop();
+            }
+            Some("done".into())
+        }))
+        .unwrap();
+        spend.set(JS_BUDGET / 4);
+        js.script("__dormerText(0)", 0.0).unwrap();
+        spend.set(JS_BUDGET + Duration::from_millis(5));
+        let error = js.script("__dormerText(0)", 0.0).unwrap_err();
+        assert!(error.contains("100 ms"), "{error}");
+        spend.set(JS_BUDGET / 4);
+        js.script("__dormerText(0)", 0.0).unwrap();
+    }
+
     #[test]
     fn expired_setup_cannot_start_the_module_body() {
         let mut js = QuickJsEngine::new().unwrap();

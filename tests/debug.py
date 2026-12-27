@@ -89,6 +89,58 @@ def reproduce(site):
         saved.write_text(json.dumps(dict(version=1,issues=[{**issue,**changes}])))
         failure = subprocess.run(cmd,input='eval 12345\n',text=True,capture_output=True,timeout=5)
         assert failure.returncode==2 and failure.stderr and not failure.stdout, failure
+    # A report is data. Encoded traversal and absolute URLs must never choose a file
+    # outside the build, and JSON smuggled into a step must stay a literal string.
+    inner = [CLI,'debug',folder,'--replay',saved]
+    for page in ['%2e%2e/index.html','..%2findex.html','..\\index.html','http://localhost/index.html','//localhost/index.html',
+                 'kit://app/index.html','file:///index.html','./index.html','index.html?a=.html','index.html#a.html']:
+        saved.write_text(json.dumps(dict(version=1,issues=[dict(issue,page=page,steps=[])])))
+        failure = subprocess.run(inner,input='show\n',text=True,capture_output=True,timeout=5)
+        assert failure.returncode==2 and failure.stderr and not failure.stdout, (page,failure)
+    smuggled = 'x","locator":"#go","clear":false,"native":true,"y":"'
+    saved.write_text(json.dumps(dict(version=1,issues=[dict(issue,steps=[dict(steps[0],text=smuggled),steps[1]])])))
+    result = subprocess.run(cmd,input=f'query {selector}\n',text=True,capture_output=True,timeout=8)
+    assert result.returncode==0 and json.loads(result.stdout.splitlines()[-1])['nodes'][0]['name']==smuggled, result
+    saved.write_text(json.dumps(dict(version=1,issues=[dict(issue,steps=[dict(action='click',selector='#q","native":true,"x":"')])])))
+    failure = subprocess.run(cmd,input='show\n',text=True,capture_output=True,timeout=5)
+    assert failure.returncode==2 and 'target' in failure.stderr and not failure.stdout, failure
+    # The checker scrolls before acting. Scene records that scroll and still rejects what it cannot reach.
+    saved.write_text(json.dumps(dict(version=1,issues=[dict(issue,page='index.html',width=390,
+        steps=[dict(action='click',selector='#go')])])))
+    def below(markup, commands='timeline\nquery #go\nback\nback\nforward\nforward\nquery #go\n'):
+        (site/'index.html').write_text('<!doctype html>'+markup)
+        return subprocess.run(cmd,input=commands,text=True,capture_output=True,timeout=8)
+    spacer = '<div style="height:1200px"></div>'
+    button = '<button id="go" onclick="this.textContent=`Done`">Go</button>'
+    result = below(spacer+button+spacer)
+    lines = result.stdout.splitlines()
+    assert result.returncode==0 and [l.split()[-1] for l in lines[1:6]]==['load','clock','scroll','#go','clock'], result
+    first, second = [json.loads(line) for line in lines if line.startswith('{')]
+    assert all(first[k]==second[k] for k in ('contentHash','nodes','clockMs')) and first['nodes'][0]['name']=='Done' and first['nodes'][0]['box']['y']==826, first
+    # Like the browser's nearest alignment, a control that already spans the viewport or
+    # starts before the page origin needs no scroll, so none is recorded.
+    for style in ['top:-100px;height:2000px','top:-10px;height:40px','left:-10px;width:60px']:
+        result = below(f'<button id="go" style="position:absolute;{style}" onclick="this.textContent=`Done`">Go</button>')
+        lines = result.stdout.splitlines()
+        assert result.returncode==0 and [l.split()[-1] for l in lines[1:5]]==['load','clock','#go','clock'], (style,result)
+    for markup, reason in [
+            (spacer+button+'<div style="position:fixed;inset:0;background:#fff"></div>','occluded'),
+            ('<button id="go" style="position:fixed;top:2000px">Go</button>','could not scroll'),
+            ('<button id="go" style="position:absolute;left:-500px">Go</button>','could not scroll'),
+            ('<div style="height:100px;overflow:clip">'+spacer+button+'</div>','could not scroll')]:
+        failure = below(markup,'eval 12345\n')
+        assert failure.returncode==2 and reason in failure.stderr and not failure.stdout, (markup,failure)
+    # A control inside a box that scrolls needs the box scrolled, then the page. A script can
+    # scroll hidden overflow too. Each scroll is its own step, and history rebuilds both.
+    for overflow in ['auto','hidden']:
+        result = below(spacer+f'<div id="list" style="height:100px;overflow:{overflow}">'+spacer+button+'</div>'+spacer,
+            'timeline\nquery #go\nback\nback\nback\nforward\nforward\nforward\nquery #go\n')
+        lines = result.stdout.splitlines()
+        assert result.returncode==0 and [l.split()[-1] for l in lines[1:7]]==['load','clock','#list','scroll','#go','clock'], (overflow,result)
+        assert lines[3].endswith('scroll #list'), lines
+        first, second = [json.loads(line) for line in lines if line.startswith('{')]
+        assert all(first[k]==second[k] for k in ('contentHash','nodes','clockMs')) and first['nodes'][0]['name']=='Done', (overflow,first)
+    (site/'index.html').write_text(HTML)
     for invalid in ['{}', '[]', '{', json.dumps(dict(version=1,issues=[issue])) + ' trailing']:
         saved.write_text(invalid)
         failure=subprocess.run(cmd,input='exit\n',text=True,capture_output=True,timeout=5)

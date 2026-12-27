@@ -214,7 +214,11 @@ pub fn script(name: str) -> str {
               el.click(); el.click(); el.dispatchEvent(new MouseEvent('dblclick',{detail:2,bubbles:true}));
             }
             if (action==='right_click') el.dispatchEvent(new MouseEvent('contextmenu',{button:2,bubbles:true,cancelable:true}));
-            if (action==='scroll') el.scrollBy({left:deltaX,top:deltaY,behavior:'instant'});
+            // A locator with no distance asks for that element to be brought into view.
+            if (action==='scroll') {
+              if (locator && !deltaX && !deltaY) el.scrollIntoView({block:'nearest',behavior:'instant'});
+              else el.scrollBy({left:deltaX,top:deltaY,behavior:'instant'});
+            }
             if (action==='click') {
               el.scrollIntoView({block:'nearest'});
               await focusElement(el);
@@ -273,7 +277,7 @@ pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
         "upload_file" => if !locator || a.get_field("path")?.is_none() { "Pass locator and path" } else { "" },
         "click" | "double_click" | "right_click" | "hover" => if !point && !locator { "Click requires a target" } else { "" },
         "type" => if a.get_field("text")?.is_none() { "Type requires text" } else { "" },
-        "scroll" => if a.get_field("deltaX")?.is_none() && a.get_field("deltaY")?.is_none() { "Scroll requires a delta" } else { "" },
+        "scroll" => if !locator && a.get_field("deltaX")?.is_none() && a.get_field("deltaY")?.is_none() { "Scroll requires a distance or a locator" } else { "" },
         _ => "Invalid action",
     }
 }

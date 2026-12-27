@@ -129,7 +129,7 @@ def declarations(catalog):
             '  | {action: "type"; text: string} | {action: "select"; index: number});',
             'export interface CheckIssue {',
             '  page: string; selector: string; check: string; detail: string; variant: "original" | "long-text";',
-            '  width: number; height: number; widths: Array<[number, number]>; startWidth?: number;',
+            '  width: number; height: number; widths: Array<[number, number]>; startWidth?: number; freshWidths?: number[];',
             '  steps: CheckStep[]; screenshot?: string; screenshotY?: number;',
             '}',
             'export interface ComparisonIssue extends CheckIssue {',
@@ -152,10 +152,7 @@ def declarations(catalog):
             fields.append(f'  {name}{optional}: {ts_type(prop)};')
         required = '' if schema['required'] else '?'
         args = tool['name'] + '_args'
-        if tool['name'] == 'media_transcode' and 'audioPath' not in schema['properties']:
-            lines.extend([f'export type {args} = {{', *fields,
-                          '} & {path: string; fps?: never; iosurfaceIds?: never; sceneTabId?: never; frameCount?: never};'])
-        elif tool['name'] == 'media_transcode':
+        if tool['name'] == 'media_transcode' and 'sceneTabId' in schema['properties']:
             lines.extend([f'export type {args} = {{', *fields, '} & (',
                           '  | { path: string; iosurfaceIds?: never; sceneTabId?: never; frameCount?: never; fps?: never; audioPath?: never; audioOffsetMs?: never }',
                           '  | { path?: never; iosurfaceIds: number[]; sceneTabId?: never; frameCount?: never }',

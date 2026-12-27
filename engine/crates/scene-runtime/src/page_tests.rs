@@ -783,3 +783,121 @@ fn each_equal_deadline_timer_gets_a_microtask_checkpoint() {
         );
     }
 }
+
+fn node(e: &mut EngineState, selector: &str) -> Value {
+    e.call("scene_query", &json!({"selector":selector}))["nodes"][0].clone()
+}
+
+#[test]
+fn scrolling_a_target_into_view_moves_each_scroller_then_the_page() {
+    let mut e = page_with(
+        "<div style='height:2000px'></div>\
+         <div id=list style='height:100px;overflow:auto'><div style='height:600px'></div>\
+         <button id=go onclick=\"this.textContent='Done'\">Go</button></div>",
+    );
+    let click = json!({"action":"click","locator":"#go"});
+    let show = json!({"action":"scroll","locator":"#go"});
+    assert_eq!(e.call("preview_act", &click)["error"], "Clipped target");
+    let hidden = e.call("scene_query", &json!({}))["contentHash"].clone();
+    let shown = e.call("preview_act", &show);
+    assert_eq!(shown["scrolled"], 2, "{shown}");
+    assert_eq!(e.call("preview_act", &click)["value"], true);
+    assert_eq!(node(&mut e, "#go")["name"], "Done");
+
+    // Each scroll is its own step, and the list names itself.
+    let log = e.call("scene_timeline", &json!({}));
+    let last = log["lastStep"].as_u64().unwrap();
+    let steps = log["entries"].as_array().unwrap();
+    let kinds: Vec<_> = steps[steps.len() - 3..]
+        .iter()
+        .map(|s| &s["kind"])
+        .collect();
+    assert_eq!(kinds, ["scroll", "scroll", "click"], "{log}");
+    assert_eq!(steps[steps.len() - 3]["target"], "#list", "{log}");
+    assert!(steps[steps.len() - 2]["target"].is_null(), "{log}");
+
+    // Nothing is left to scroll, so nothing is recorded.
+    assert_eq!(e.call("preview_act", &show)["scrolled"], 0);
+    assert_eq!(e.call("scene_timeline", &json!({}))["lastStep"], last);
+
+    // History rebuilds the same scroll state, and a fork inherits it.
+    let before = e.call("scene_seek", &json!({"step": last - 3}));
+    assert!(before["error"].is_null(), "{before}");
+    assert_eq!(e.call("scene_query", &json!({}))["contentHash"], hidden);
+    let box_at = |e: &mut EngineState, tab: &str| {
+        e.call("scene_query", &json!({"tabId":tab,"selector":"#go"}))["nodes"][0]["box"].clone()
+    };
+    assert!(e.call("scene_seek", &json!({"step": last}))["error"].is_null());
+    let end = box_at(&mut e, "default");
+    assert!(e.call("tab_fork", &json!({"newTabId":"copy"}))["error"].is_null());
+    assert_eq!(box_at(&mut e, "copy"), end);
+    assert_eq!(
+        e.call(
+            "preview_act",
+            &json!({"tabId":"copy","action":"scroll","locator":"#go"})
+        )["scrolled"],
+        0
+    );
+}
+
+#[test]
+fn scrolling_into_view_leaves_what_cannot_scroll() {
+    for (markup, scrolled, reason) in [
+        // Hidden overflow still scrolls for a script, as scrollIntoView does.
+        ("<div style='height:100px;overflow:hidden'><div style='height:600px'></div><button id=go>Go</button></div>", 1, ""),
+        // Clip overflow never scrolls.
+        ("<div style='height:100px;overflow:clip'><div style='height:600px'></div><button id=go>Go</button></div>", 0, "Clipped target"),
+        // A fixed box does not move with the page, so the page stays put.
+        ("<div style='height:3000px'></div><button id=go style='position:fixed;top:5000px'>Go</button>", 0, "Clipped target"),
+        // Nothing lies before the page origin.
+        ("<button id=go style='position:absolute;left:-500px'>Go</button>", 0, "Clipped target"),
+        // In view already.
+        ("<button id=go>Go</button>", 0, ""),
+    ] {
+        let mut e = page_with(markup);
+        let shown = e.call("preview_act", &json!({"action":"scroll","locator":"#go"}));
+        assert_eq!(shown["scrolled"], scrolled, "{markup}: {shown}");
+        let click = e.call("preview_act", &json!({"action":"click","locator":"#go"}));
+        if reason.is_empty() {
+            assert_eq!(click["value"], true, "{markup}: {click}");
+        } else {
+            assert_eq!(click["error"], reason, "{markup}: {click}");
+        }
+    }
+    // A page cannot make one call lay it out without bound.
+    let deep = "<div style='height:50px;overflow:auto'><div style='height:90px'></div>".repeat(40);
+    let mut e = page_with(&format!(
+        "{deep}<button id=go>Go</button>{}",
+        "</div>".repeat(40)
+    ));
+    let shown = e.call("preview_act", &json!({"action":"scroll","locator":"#go"}));
+    // The 32 innermost boxes, then the page.
+    assert_eq!(shown["scrolled"], 33, "{shown}");
+    let click = e.call("preview_act", &json!({"action":"click","locator":"#go"}));
+    assert_eq!(click["error"], "Clipped target");
+    for locator in [
+        "scene-node=",
+        "scene-node=#nope",
+        "aria-ref=\u{0}",
+        "#go, body",
+        ":not(",
+        "",
+    ] {
+        let odd = e.call("preview_act", &json!({"action":"scroll","locator":locator}));
+        assert!(
+            odd["error"].is_string() || odd["scrolled"].is_u64(),
+            "{locator}: {odd}"
+        );
+    }
+    let mut e = page_with("<p>None</p>");
+    let missing = e.call("preview_act", &json!({"action":"scroll","locator":"#go"}));
+    assert_eq!(missing["error"], "Missing or stale target");
+    // A distance still scrolls the page, with or without a locator.
+    let mut e = page_with("<div style='height:3000px'></div><button id=go>Go</button>");
+    let moved = e.call(
+        "preview_act",
+        &json!({"action":"scroll","locator":"#go","deltaY":40}),
+    );
+    assert_eq!(moved["value"], true, "{moved}");
+    assert!(moved["scrolled"].is_null());
+}

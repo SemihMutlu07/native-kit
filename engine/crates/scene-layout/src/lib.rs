@@ -32,6 +32,8 @@ pub struct LayoutInput<'a> {
     pub viewport: Viewport,
     pub scroll_x: f32,
     pub scroll_y: f32,
+    /// Scroll offsets of elements that scroll their own content, by node key.
+    pub scrolls: &'a BTreeMap<String, (f32, f32)>,
 }
 
 struct MeasureCtx {
@@ -269,6 +271,7 @@ pub fn build_scene_with_overrides(
         &styles,
         &taffy,
         &dom_to_taffy,
+        input.scrolls,
         &mut nodes,
         &mut display_items,
         &mut mark_count,
@@ -1080,6 +1083,7 @@ fn collect_scene_nodes(
     styles: &BTreeMap<NodeId, ComputedStyle>,
     taffy: &TaffyTree<MeasureCtx>,
     dom_to_taffy: &BTreeMap<NodeId, taffy::NodeId>,
+    scrolls: &BTreeMap<String, (f32, f32)>,
     nodes: &mut Vec<SceneNode>,
     items: &mut Vec<DisplayItem>,
     mark_count: &mut usize,
@@ -1104,6 +1108,7 @@ fn collect_scene_nodes(
         });
     }
     let clips = clips_children(dom, id, style);
+    let own_items = items.len();
     let my_idx = emit_node(
         dom,
         id,
@@ -1136,13 +1141,27 @@ fn collect_scene_nodes(
             (s.z_index, s.position != PositionMode::Static)
         })
     });
+    // A scrolled element moves its content, and what it positions, under its clip.
+    let mut content = rect;
+    if clips && style.overflow_scrolls {
+        if let Some(&(x, y)) = scrolls.get(&nodes[my_idx].node_key) {
+            content.x -= x;
+            content.y -= y;
+            for item in &mut items[own_items..] {
+                if let DisplayItem::TextLine { x: tx, y: ty, .. } = item {
+                    *tx -= x;
+                    *ty -= y;
+                }
+            }
+        }
+    }
     let absolute = if style.position != PositionMode::Static {
-        rect
+        content
     } else {
         basis.absolute
     };
     let child_basis = PositionBasis {
-        flow: rect,
+        flow: content,
         absolute,
         fixed: basis.fixed,
     };
@@ -1186,6 +1205,7 @@ fn collect_scene_nodes(
             styles,
             taffy,
             dom_to_taffy,
+            scrolls,
             nodes,
             items,
             mark_count,
@@ -1520,6 +1540,8 @@ fn emit_node(
         style_sources: style.style_sources.clone(),
         locator,
         mark,
+        scrolls: style.overflow_scrolls && clips_children(dom, id, style),
+        fixed: style.position == PositionMode::Fixed,
     });
     scene_id
 }
@@ -1580,6 +1602,7 @@ mod tests {
             },
             scroll_x: 0.0,
             scroll_y: 0.0,
+            scrolls: &BTreeMap::new(),
         })
     }
 
@@ -1906,6 +1929,7 @@ mod tests {
                 },
                 scroll_x: 0.0,
                 scroll_y: 0.0,
+                scrolls: &BTreeMap::new(),
             },
             state,
         )
@@ -2205,6 +2229,82 @@ mod tests {
     }
 
     #[test]
+    fn a_scrolled_element_moves_its_content_and_nothing_else() {
+        let dom = DomArena::parse_html(
+            "<style>body{margin:0}.box{height:100px}#auto{overflow:auto}#hidden{overflow:hidden}
+            #clip{overflow:clip}.tall{height:600px}.item{height:20px}
+            #abs{position:absolute;left:300px;top:40px;width:10px;height:10px}
+            #fixed{position:fixed;left:400px;top:50px;width:10px;height:10px}</style>
+            <div id=auto class=box><div class=tall></div><div id=a class=item></div>
+            <div id=abs></div><div id=fixed></div></div>
+            <div id=hidden class=box><div class=tall></div><div id=h class=item></div></div>
+            <div id=clip class=box><div class=tall></div><div id=c class=item></div></div>
+            <div id=words class=box style='overflow:auto'>Words</div>",
+        );
+        let scene = |scrolls: &BTreeMap<String, (f32, f32)>| {
+            build_scene(LayoutInput {
+                dom: &dom,
+                extra_css: &[],
+                tab_id: "t",
+                scene_id: "s",
+                frame_seq: 1,
+                clock_ms: 0.0,
+                clock_mode: ClockMode::Manual,
+                viewport: Viewport {
+                    width: 800.0,
+                    height: 450.0,
+                    dpr: 1.0,
+                },
+                scroll_x: 0.0,
+                scroll_y: 0.0,
+                scrolls,
+            })
+        };
+        fn node<'a>(frame: &'a SceneFrame, key: &str) -> &'a SceneNode {
+            frame.nodes.iter().find(|n| n.node_key == key).unwrap()
+        }
+        let still = scene(&BTreeMap::new());
+        let down = (0.0, 550.0);
+        let moved = scene(&BTreeMap::from([
+            ("#auto".to_string(), down),
+            ("#hidden".to_string(), down),
+            ("#clip".to_string(), down),
+            ("#words".to_string(), (3.0, 5.0)),
+        ]));
+        // Its own text moves with the rest of its content.
+        let words = |frame: &SceneFrame| {
+            frame.display_list.items.iter().find_map(|item| match item {
+                DisplayItem::TextLine { text, x, y, .. } if text == "Words" => Some((*x, *y)),
+                _ => None,
+            })
+        };
+        let (before, after) = (words(&still).unwrap(), words(&moved).unwrap());
+        assert_eq!(after, (before.0 - 3.0, before.1 - 5.0));
+        for key in ["#a", "#h"] {
+            let (before, after) = (node(&still, key), node(&moved, key));
+            assert_eq!(after.box_rect.y, before.box_rect.y - 550.0, "{key}");
+            assert!(
+                before.box_rect.intersection(&before.clip).is_none(),
+                "{key}"
+            );
+            assert!(after.box_rect.intersection(&after.clip).is_some(), "{key}");
+        }
+        // Clip overflow cannot scroll. The page positions #abs, and the viewport #fixed.
+        for key in ["#auto", "#hidden", "#clip", "#c", "#abs", "#fixed"] {
+            assert_eq!(
+                node(&moved, key).box_rect,
+                node(&still, key).box_rect,
+                "{key}"
+            );
+        }
+        assert!(node(&still, "#auto").scrolls && node(&still, "#hidden").scrolls);
+        assert!(!node(&still, "#clip").scrolls && !node(&still, "#a").scrolls);
+        assert!(node(&still, "#fixed").fixed && !node(&still, "#abs").fixed);
+        assert_eq!(still.content_hash, scene(&BTreeMap::new()).content_hash);
+        assert_ne!(still.content_hash, moved.content_hash);
+    }
+
+    #[test]
     fn fixed_and_sticky_boxes_account_for_scroll_and_containing_blocks() {
         let dom = DomArena::parse_html(
             "<style>body{margin:0}main{height:1000px;margin-left:50px;padding-top:120px}
@@ -2228,6 +2328,7 @@ mod tests {
             },
             scroll_x: 0.0,
             scroll_y: 160.0,
+            scrolls: &BTreeMap::new(),
         });
         let rect = |key| {
             frame
@@ -2479,6 +2580,7 @@ article{border-radius:8px;padding:12px;background:linear-gradient(125deg,#4573ac
             },
             scroll_x: 0.0,
             scroll_y: 0.0,
+            scrolls: &BTreeMap::new(),
         });
         let articles: Vec<_> = frame.nodes.iter().filter(|n| n.tag == "article").collect();
         assert_eq!(articles.len(), 2);

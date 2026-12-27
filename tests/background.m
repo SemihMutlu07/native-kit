@@ -2,7 +2,7 @@
 #include <assert.h>
 #include <unistd.h>
 
-// Independently sample activation, pointer location and on-screen windows.
+// Independently sample activation, pointer location, on-screen windows and clipboard writes.
 int main(int argc, char **argv) {
     @autoreleasepool {
         assert(argc == 2 || argc == 3);
@@ -18,6 +18,7 @@ int main(int argc, char **argv) {
         }
         assert(visible == (argc == 3));
         NSPoint cursor = NSEvent.mouseLocation;
-        printf("%d %.2f %.2f\n",NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier,cursor.x,cursor.y);
+        printf("%d %.2f %.2f %ld\n",NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier,cursor.x,cursor.y,
+               (long)NSPasteboard.generalPasteboard.changeCount);
     }
 }

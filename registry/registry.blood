@@ -20,12 +20,18 @@ pub fn platform_entries(macos: bool) -> Vec<Entry> {
 }
 
 /// Names a Scene-only option the Linux backend cannot honour, or returns "".
-pub fn unsupported(data: std.json.Cursor) -> str fails { std.json.Bad } {
-    if std.os.macos() { return "" }
+pub fn unsupported(data: std.json.Cursor) -> str fails { std.json.Bad } { platform_unsupported(std.os.macos(), data)? }
+
+pub fn platform_unsupported(macos: bool, data: std.json.Cursor) -> str fails { std.json.Bad } {
+    if macos { return "" }
     if data.str_or("backend", "wk")? == "scene" { return "backend='scene' requires the macOS Scene engine" }
     if data.str_or("clock", "live")? == "manual" { return "Manual deterministic clock requires the macOS Scene engine" }
     if data.get_field("sceneTabId")?.is_some() { return "sceneTabId requires the macOS Scene engine" }
     if data.get_field("iosurfaceIds")?.is_some() { return "iosurfaceIds require the macOS Scene engine" }
+    // Both only apply to a Scene or surface source.
+    for key in ["frameCount", "fps"] {
+        if data.get_field(key)?.is_some() { return "$key requires the macOS Scene engine" }
+    }
     ""
 }
 

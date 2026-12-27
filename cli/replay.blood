@@ -39,11 +39,13 @@ fn debug_replay(path: str, network: str, source: str, index: u64) -> str needs {
     }
     if issue.field("variant")?.as_str()? != "original" { return kit.error("Use check --replay for label stress tests") }
     let actions: Vec<str> = []
+    let targets: Vec<str> = []
     let steps = issue.field("steps")?
     while steps.next_elem()? is .Some(step) {
         let selector = step.field("selector")?.as_str()?
         if actions.len() >= 3 || selector.is_empty() { return kit.error("Expected up to three recorded actions") }
         let locator = std.json.encode(selector)
+        targets.push(locator.clone())
         match step.field("action")?.as_str()? {
             "click" => actions.push("{\"action\":\"click\",\"locator\":$locator}"),
             "type" => {
@@ -56,10 +58,20 @@ fn debug_replay(path: str, network: str, source: str, index: u64) -> str needs {
     let state = debug_open(path, "$network,\"width\":$start,\"height\":$height", page)
     if std.json.Cursor.new(state).get_field("error")?.is_some() { return state }
     state = settle_replay()?
+    let i: u64 = 0
     for action in actions {
         if std.json.Cursor.new(state).get_field("error")?.is_some() { return state }
+        // The checker scrolls a control into view before using it. Scene records each
+        // scroll as its own step, then judges clipping and cover as usual. A missing
+        // target is reported by the action itself.
+        kit.call("preview_act", "{\"action\":\"scroll\",\"locator\":${targets[i]}}")
+        i += 1
         let response = kit.call("preview_act", action)
-        if std.json.Cursor.new(response).get_field("error")?.is_some() { return response }
+        let failed = std.json.Cursor.new(response)
+        if failed.str_or("error", "")? == "Clipped target" {
+            return kit.error("Scene could not scroll a recorded control into view. Use check --replay to confirm it in WebKit")
+        }
+        if failed.get_field("error")?.is_some() { return response }
         state = settle_replay()?
     }
     if start == width || std.json.Cursor.new(state).get_field("error")?.is_some() { return state }

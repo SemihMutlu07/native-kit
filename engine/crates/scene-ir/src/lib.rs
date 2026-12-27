@@ -273,6 +273,11 @@ pub struct SceneNode {
     pub locator: Option<String>,
     #[serde(rename = "mark", skip_serializing_if = "Option::is_none")]
     pub mark: Option<usize>,
+    /// Layout facts for scrolling a node into view. Not part of an observation.
+    #[serde(skip)]
+    pub scrolls: bool,
+    #[serde(skip)]
+    pub fixed: bool,
 }
 
 fn pointer_default() -> bool {
@@ -1351,6 +1356,8 @@ mod tests {
             style_sources: Arc::default(),
             locator: None,
             mark: None,
+            scrolls: false,
+            fixed: false,
         }
     }
 

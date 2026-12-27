@@ -2,7 +2,7 @@ BLOOD ?= $(HOME)/.local/bin/blood
 CARGO ?= $(HOME)/.cargo/bin/cargo
 JOBS ?= 2
 UNAME := $(shell uname -s)
-.PHONY: all check test bench clean phase1 adapters package verify
+.PHONY: all check test bench clean phase1 adapters package verify bench-core
 all:
 	mkdir -p build
 	$(BLOOD) build cli.main --release -o build/dormer
@@ -15,6 +15,9 @@ phase1: verify
 bench: all
 phase1 bench:
 	BLOOD="$(BLOOD)" python3 -B bench/run.py
+# Model-free tasks, payload bytes and latency. Needs no rival browsers.
+bench-core: all
+	python3 -B bench/core.py --save
 clean:
 	rm -rf build runtime/build
 
@@ -54,18 +57,28 @@ test-scene: adapters check test-worker
 	BLOOD_NO_VERDICT_CACHE=1 $(BLOOD) test --release --all-reaching
 	build/abi
 	build/scene_view
+# The Blood half of the Linux build has to compile from a Mac too. Its C half needs Linux headers.
+.PHONY: check-linux
+check: check-linux
+check-linux:
+	mkdir -p build
+	$(BLOOD) build cli.main --release --emit ir --target x86_64-unknown-linux-gnu -o build/linux-ir
 test-check: all
 	python3 -B tests/check.py
 	python3 -B tests/minimize.py
 	python3 -B tests/observations.py
 	python3 -B tests/compare.py
+	python3 -B tests/future.py --known
+# Milestone 1 acceptance. Fails until identity and observation deltas are fixed.
+test-future: all
+	python3 -B tests/future.py
 test-audio: all
 	python3 -B tests/audio.py
 test: test-scene test-check test-audio
 	clang -fobjc-arc -Wall -Wextra -Werror tests/background.m -framework AppKit -framework CoreGraphics -o build/background
 	python3 tests/integration.py
 # Opt-in renderer verification. Default build stays independent of wgpu.
-.PHONY: test-metal test-react test-wpt test-leaks test-check test-audio
+.PHONY: test-metal test-react test-wpt test-leaks test-check test-audio test-future
 test-metal:
 	$(MAKE) GPU=1 adapters
 	$(CARGO) test --manifest-path engine/Cargo.toml --locked -p scene-gpu --features vello -j$(JOBS)

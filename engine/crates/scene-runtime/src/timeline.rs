@@ -30,7 +30,7 @@ impl Point {
         let kind = match &self.operation {
             None => "load",
             Some(ReplayEntry::Tick(..)) => "clock",
-            Some(ReplayEntry::Scroll(..)) => "scroll",
+            Some(ReplayEntry::Scroll(..) | ReplayEntry::ScrollNode(..)) => "scroll",
             Some(ReplayEntry::Resize(..)) => "resize",
             Some(ReplayEntry::Eval(_)) => "evaluate",
             Some(ReplayEntry::Style(_)) => "css",
@@ -50,6 +50,10 @@ impl Point {
             }
             Some(ReplayEntry::Resize(vp)) => out["viewport"] = json!(vp),
             Some(ReplayEntry::Scroll(x, y)) => out["scroll"] = json!({"x":x,"y":y}),
+            Some(ReplayEntry::ScrollNode(key, x, y)) => {
+                out["target"] = json!(key.chars().take(160).collect::<String>());
+                out["scroll"] = json!({"x":x,"y":y});
+            }
             _ => {}
         }
         out
@@ -105,6 +109,7 @@ impl SceneTab {
             Some(ReplayEntry::Eval(code)) => code.len(),
             Some(ReplayEntry::Style(css)) => css.len(),
             Some(ReplayEntry::Event(key, _, detail)) => key.len() + detail.to_string().len(),
+            Some(ReplayEntry::ScrollNode(key, ..)) => key.len(),
             _ => 0,
         };
         let url = match previous.filter(|p| p.url.as_ref() == self.visible_url) {

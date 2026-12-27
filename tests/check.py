@@ -33,7 +33,9 @@ def command(page):
     issue, = [x for x in report['issues'] if x['check'] == 'offscreen']
     assert issue['page'] == 'index.html' and issue['selector'] == '#save', issue
     assert issue['width'] <= 420 and issue['steps'] == [], issue
-    assert '#save' in run(page, code=1)
+    # Every sweep starts at 320 px. The text report names a start only where a path depends on it.
+    output = run(page, code=1)
+    assert '#save' in output and 'start at' not in output and 'resize to' not in output, output
     page.write_text('<button id="save">Save</button>')
     assert json.loads(run(site, '--json'))['status'] == 'pass'
 
@@ -127,6 +129,78 @@ def responsive(page):
     assert actual == expected, report
 
 
+def load_replay(page):
+    proof = page.parent/'proof'
+    def startup(widths):
+        page.write_text(f'''<!doctype html><button id="go">Go</button>
+            <script>if ({widths}.includes(innerWidth))
+                document.getElementById('go').style.cssText='position:absolute;left:1800px'</script>''')
+
+    def failed(report):
+        return {w for issue in report['issues'] if issue['selector']=='#go'
+                for a,b in issue['widths'] for w in range(a,b+1)}
+
+    startup([390,1280])
+    original = scan(page,'--save',proof)
+    assert failed(original)=={390,1280}
+    for widths in ([1280],[390],[]):
+        startup(widths)
+        code = 1 if widths else 0
+        replayed = scan(page,'--replay',proof/'report.json',code=code)
+        assert failed(replayed)==failed(scan(page,code=code))==set(widths)
+        assert replayed['states']==2
+
+    # Older reports did not say whether an empty path was loaded or resized.
+    legacy = page.parent/'old.json'
+    issue = dict(page='index.html',height=844,width=390,steps=[],variant='original',
+                 widths=[[390,390],[1280,1280]])
+    legacy.write_text(json.dumps(dict(version=1,issues=[issue])))
+    startup([1280])
+    assert failed(scan(page,'--replay',legacy))=={1280}
+    startup([])
+    legacy.write_text(json.dumps(dict(version=1,issues=[dict(issue,widths=[[320,1440]])])))
+    wide = scan(page,'--replay',legacy,code=2)
+    assert wide['incomplete'] and wide['states']<=2
+    legacy.write_text(json.dumps(dict(version=1,issues=[dict(issue,page='removed.html')])))
+    assert scan(page,'--replay',legacy,code=2)['incomplete']
+    for fresh in ([319],[1441],[390],[390,390],['390'],[],None):
+        legacy.write_text(json.dumps(dict(version=1,issues=[dict(issue,freshWidths=fresh)])))
+        assert 'error' in json.loads(run(page,'--replay',legacy,'--json',code=2))
+
+    # The same selector can fail in the sweep and on an independent page load.
+    # Removing the CSS defect must not conceal the remaining startup failure.
+    startup([1280])
+    css = '<style>@media (min-width:501px) {body.sweep #go {position:absolute;left:1800px}}</style>'
+    page.write_text(page.read_text()+css+'<script>if(innerWidth===320)document.body.className="sweep"</script>')
+    mixed = page.parent/'mixed'
+    assert 501 in failed(scan(page,'--save',mixed))
+    sized = scan(page,'--replay',mixed/'report.json')
+    assert 501 in failed(sized) and sized['states']<=4
+    startup([1280])
+    assert failed(scan(page,'--replay',mixed/'report.json'))=={1280}
+    startup([])
+    scan(page,'--replay',mixed/'report.json',code=0)
+    # A different initial height must not be lost to a group at the same width.
+    page.write_text('''<button id="go">Go</button>
+        <script>if(innerWidth===320)document.getElementById('go').style.cssText='position:fixed;top:1100px'</script>''')
+    heights = page.parent/'heights'
+    deep = scan(page,'--deep','--save',heights)
+    assert {i['height'] for i in deep['issues'] if i['selector']=='#go'}=={568,844}
+    page.write_text(page.read_text().replace('innerWidth===320','innerHeight===568'))
+    assert failed(scan(page,'--replay',heights/'report.json'))=={320}
+
+    # A startup finding and a later click can affect the same control.
+    def combined(widths):
+        startup(widths)
+        page.write_text(page.read_text()+'''<button id="move" onclick="if(innerWidth===1280)
+            document.getElementById('go').style.cssText='position:absolute;left:1800px'">Move</button>''')
+    combined([390])
+    actions = page.parent/'actions'
+    assert failed(scan(page,'--save',actions))=={390,1280}
+    combined([])
+    assert failed(scan(page,'--replay',actions/'report.json'))=={1280}
+
+
 def replay(page):
     site = page.parent
     # Only reachable via a menu and a delayed second action. Sibling branches
@@ -163,6 +237,28 @@ def replay(page):
         assert 'error' in json.loads(run(page, '--replay', saved, '--json', code=2))
     assert 'error' in json.loads(run(page, '--json', '--replay', code=2))
 
+    # A control covered once it scrolls into view is a finding in its own right.
+    # Replaying it reproduces a failure. It is inconclusive only when the cover
+    # hides the trigger of some other recorded finding.
+    page.write_text('''<!doctype html><div style="height:1500px"></div>
+        <button id="go" onclick="document.querySelector('#lost').hidden=false">Go</button>
+        <button id="lost" hidden style="position:absolute;left:1700px">Lost</button>
+        <div style="position:fixed;left:0;right:0;bottom:0;height:300px;background:#ccc"></div>''')
+    report = scan(page)
+    covered, = [x for x in report['issues'] if x['check'] == 'occluded']
+    assert covered['selector'] == '#go' and covered['steps'] == [{'action':'click','selector':'#go'}], report
+    saved.write_text(json.dumps(report))
+    again = scan(page, '--replay', saved)
+    assert again['status'] == 'fail' and [(x['check'],x['selector'],x['widths']) for x in again['issues']] == \
+        [('occluded','#go',covered['widths'])], again
+    page.write_text(page.read_text().replace('height:300px','height:0'))
+    report = scan(page)
+    assert any(x['selector'] == '#lost' and x['steps'] == covered['steps'] for x in report['issues']), report
+    saved.write_text(json.dumps(report))
+    page.write_text(page.read_text().replace('height:0','height:300px'))
+    stale = scan(page, '--replay', saved, code=2)
+    assert stale['status'] == 'incomplete' and any(x['check'] == 'occluded' for x in stale['issues']), stale
+
     # These actions cannot be covered by clicking at two fixed viewport sizes.
     page.write_text('''<!doctype html><style>
       #filters {display:none}
@@ -182,6 +278,8 @@ def replay(page):
     report = scan(page)
     issue, = [x for x in report['issues'] if x['selector'] == '#copy']
     assert issue['widths'] == [[864,869]] and issue['startWidth'] == 390, report
+    output = run(page, code=1)
+    assert 'start at 390px' in output and 'resize to 864-869px' in output, output
     saved.write_text(json.dumps(report))
     replay = scan(page, '--replay', saved)
     assert any(x['selector'] == '#copy' and x['widths'] == issue['widths'] for x in replay['issues'])
@@ -195,6 +293,19 @@ def replay(page):
     assert issue['widths'] == [[390,390],[523,523],[1280,1280]], report
     saved.write_text(json.dumps(report))
     assert json.loads(run(page, '--json', '--replay', saved, code=1))['status'] == 'fail'
+
+
+def form_names(page):
+    # A form exposes its controls by name, which shadows the form's own DOM
+    # properties. Ancestor walks and selectors must not follow a control instead.
+    path = 'html > body:nth-of-type(1) > form:nth-of-type(1) > button:nth-of-type(1)'
+    for name in ['parentElement','previousElementSibling','localName','id']:
+        page.write_text(f'''<!doctype html><form><input name="{name}" aria-label="Field">
+            <button type="button" style="position:absolute;left:1800px">Lost</button></form>''')
+        report = scan(page,'--save',page.parent/f'form {name}')
+        assert [x['selector'] for x in report['issues'] if x['check']=='offscreen']==[path], (name,report)
+        again = scan(page,'--replay',page.parent/f'form {name}'/'report.json')
+        assert any(x['selector']==path for x in again['issues']), (name,again)
 
 
 def interactions(page):
@@ -417,7 +528,7 @@ def evidence(page):
 
 
 if __name__ == '__main__':
-    for check in (command, responsive, replay, interactions, accessibility, diagnostics, protocol, evidence):
+    for check in (form_names, command, responsive, load_replay, replay, interactions, accessibility, diagnostics, protocol, evidence):
         with tempfile.TemporaryDirectory(prefix='dormer check ') as directory:
             check(Path(directory)/'index.html')
         print(f'check {check.__name__} passed', flush=True)

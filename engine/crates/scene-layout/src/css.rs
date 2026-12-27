@@ -879,6 +879,8 @@ pub struct ComputedStyle {
     pub disabled: bool,
     pub opacity: f32,
     pub overflow_hidden: bool,
+    /// A script or the user can scroll hidden, auto and scroll overflow. Clip cannot move.
+    pub overflow_scrolls: bool,
     pub border_box: bool,
     pub z_index: i32,
     pub color: Rgba,
@@ -943,6 +945,7 @@ impl Default for ComputedStyle {
             disabled: false,
             opacity: 1.0,
             overflow_hidden: false,
+            overflow_scrolls: false,
             border_box: false,
             z_index: 0,
             color: Rgba::BLACK,
@@ -1446,7 +1449,8 @@ fn apply_declaration(
             _ => {}
         },
         "overflow" | "overflow-x" | "overflow-y" => {
-            s.overflow_hidden = matches!(lower.as_str(), "hidden" | "clip" | "scroll" | "auto")
+            s.overflow_hidden = matches!(lower.as_str(), "hidden" | "clip" | "scroll" | "auto");
+            s.overflow_scrolls = matches!(lower.as_str(), "hidden" | "scroll" | "auto");
         }
         "z-index" => {
             if let Ok(n) = lower.parse::<i32>() {

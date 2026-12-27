@@ -63,7 +63,7 @@ test "protocol rejects unsupported routes and ambiguous scene operations" {
             _ => [],
         }
         for bad in cases { assert !registry.validate(item, std.json.Cursor.new(bad))?.is_empty() }
-        if item.tool.name == "media_transcode" {
+        if item.tool.name == "media_transcode" && std.os.macos() {
             assert item.tool.schema().contains("oneOf")
             assert registry.validate(item, std.json.Cursor.new(r#"{"output":"/tmp/out.mp4","codec":"hevc","sceneTabId":"demo","fps":30,"frameCount":120}"#))?.is_empty()
             assert registry.validate(item, std.json.Cursor.new(r#"{"output":"/tmp/out.mp4","codec":"h264","iosurfaceIds":[1,2],"fps":60}"#))?.is_empty()
@@ -104,7 +104,22 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
     for item in linux {
         assert item.domain != "scene"
         assert item.tool.name != "preview_check" && item.tool.name != "preview_compare"
-        for key in ["network", "audioPath", "audioOffsetMs"] { assert !item.tool.optional.contains(key) }
+        for key in ["network", "audioPath", "audioOffsetMs", "iosurfaceIds", "sceneTabId", "frameCount", "fps"] { assert !item.tool.optional.contains(key) }
+        // The advertised schema must not offer what dispatch rejects.
+        let schema = item.tool.schema_for_version(item.domain, item.version)
+        for word in ["scene", "Scene", "manual", "iosurface", "IOSurface"] { assert !schema.contains(word) }
+        if item.tool.name == "media_transcode" {
+            assert !schema.contains("oneOf") && item.tool.required.contains("path")
+            assert registry.validate(item, std.json.Cursor.new(r#"{"output":"/tmp/out.mp4","codec":"h264","path":"/tmp/in.mp4","bitrate":64000}"#))?.is_empty()
+            for bad in [r#"{"output":"/tmp/out.mp4","codec":"h264"}"#, r#"{"output":"/tmp/out.mp4","codec":"h264","path":"/tmp/in.mp4","fps":30}"#] {
+                assert !registry.validate(item, std.json.Cursor.new(bad))?.is_empty()
+            }
+        }
+        if item.tool.name == "preview_open" {
+            let fields = std.json.Cursor.new(schema).field("inputSchema")?.field("properties")?
+            assert (std.text.from_utf8_slice(fields.field("backend")?.field("enum")?.raw()?) ?? "") == r#"["auto","wk"]"#
+            assert (std.text.from_utf8_slice(fields.field("clock")?.field("enum")?.raw()?) ?? "") == r#"["live"]"#
+        }
     }
     assert registry.platform_entries(true).len() == 37
     for args in [
@@ -123,5 +138,27 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
     }
     for args in [r#"{"url":"about:blank","backend":"auto"}"#, r#"{"path":"/tmp/in.mp4"}"#] {
         assert registry.unsupported(std.json.Cursor.new(args))?.is_empty()
+    }
+    // The Linux decision runs on every platform, so macOS proves it too.
+    for args in [
+        r#"{"url":"about:blank","backend":"scene"}"#,
+        r#"{"url":"about:blank","clock":"manual"}"#,
+        r#"{"output":"/tmp/out.mp4","codec":"h264","iosurfaceIds":[1,2]}"#,
+        r#"{"output":"/tmp/out.mp4","codec":"h264","sceneTabId":"demo","frameCount":2}"#,
+        r#"{"output":"/tmp/out.mp4","codec":"h264","path":"/tmp/in.mp4","fps":30}"#,
+        r#"{"output":"/tmp/out.mp4","codec":"h264","path":"/tmp/in.mp4","frameCount":2}"#,
+    ] {
+        assert registry.platform_unsupported(false, std.json.Cursor.new(args))?.contains("the macOS Scene engine")
+        assert registry.platform_unsupported(true, std.json.Cursor.new(args))?.is_empty()
+    }
+    // Arguments reach this check before the schema does. Bad shapes name nothing
+    // and are left for validation to refuse.
+    for item in registry.platform_entries(false) {
+        if item.tool.name != "preview_open" && item.tool.name != "media_transcode" { continue }
+        for args in ["[]", "7", "null", r#""scene""#, r#"{"backend":7}"#, r#"{"clock":["manual"]}"#, r#"{"backend":"wk","clock":"live"}"#] {
+            let data = std.json.Cursor.new(args)
+            assert (registry.platform_unsupported(false, data) ?? "").is_empty()
+            assert !(registry.validate(item, data) ?? "Invalid arguments").is_empty()
+        }
     }
 }

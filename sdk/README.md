@@ -33,7 +33,11 @@ The interaction pass starts at 390 and 1280 px and adds up to four widths where 
 
 `--save` needs a new folder. It writes a replayable `report.json` and up to eight PNGs, which may show private content. Replay checks the recorded widths and actions against the current build. A missing trigger makes the result incomplete. Keep a report with findings to replay, since a passing report contains no failures. Run the full check again to catch new failures.
 
-For agents, use `--json` or call `preview_check` with `{"path":"./dist","deep":true}`. Optional `directory` and `replay` map to `--save` and `--replay`. The CLI exits **0** for a pass, **1** for findings, and **2** for an incomplete run or invalid request. Width ranges include both endpoints. Use the finding’s `height`. When `startWidth` is present, run the steps at that width before resizing. MCP clients can set `timeoutMs` from 100 to 60000.
+For agents, use `--json` or call `preview_check` with `{"path":"./dist","deep":true}`. Optional `directory` and `replay` map to `--save` and `--replay`. The CLI exits **0** for a pass, **1** for findings, and **2** for an incomplete run or invalid request. MCP clients can set `timeoutMs` from 100 to 60000.
+
+Width ranges include both endpoints. Replay keeps each finding’s height. With `startWidth`, it opens once at that width, performs the recorded steps and resizes through the failing widths. Without it, each width gets a fresh document. `freshWidths` records independent startup failures, including those also seen during a resize.
+
+Older version 1 reports can mix startup and resize failures. For ambiguous paths without actions, replay checks both a sweep from 320 px and fresh loads. Label stress uses only the sweep. More than eight fresh widths for one path returns `incomplete`. Run a new full check to record the exact triggers.
 
 ### Test a slow or offline API
 
@@ -70,7 +74,11 @@ bin/dormer check ./dist --replay small/repro.json
 
 For up to eight findings, Dormer tries shorter subsequences of the original actions at one failing width. It keeps the shortest path that still triggers the same check on the same selector. The original report stays intact.
 
-When possible, Dormer also removes unrelated elements and CSS rules from a static copy. It saves HTML only after reloading it and reproducing the finding. The HTML contains no app scripts or form values. Review visible text and styles before sharing. Use `repro.json` against the app for interactive failures.
+When possible, Dormer also builds a static copy from an allow list, then removes what the finding does not need: unrelated elements, ids, classes, inline styles and CSS rules. It replaces text with `x` filler wherever the finding survives that. The copy can keep numeric size attributes, control types, open `details`, five control roles and CSS rules that load nothing and hold no URL. It drops scripts, event handlers, comments, the title, form values, checked and selected state, ARIA and data attributes, names, link targets, SVG, images' sources and frames. A node hidden by `hidden`, `inert`, `aria-hidden` or CSS becomes an empty hidden shell, so a positional selector still names the same control. A content security policy keeps the file inert.
+
+Dormer saves HTML only after reloading the serialised file and reproducing the finding. When the finding depends on something the copy drops, it saves no HTML, adds a warning and keeps the path in `repro.json`. Use `repro.json` against the app for interactive failures.
+
+Text, ids, class names and styles the finding depends on stay in the file. So does every value in a CSS rule it needs, including custom properties. Quoted CSS strings are blanked a rule at a time where the finding survives that. Each removal pass stops after 80 trials, so a large page can keep some of this without needing it. Screenshots saved to the same folder show the page as rendered. Review both before sharing.
 
 ## Time travel
 
@@ -78,7 +86,7 @@ Run `bin/dormer debug ./index.html` on a trusted Scene page. Use `show` to read 
 
 To inspect a saved finding, run `bin/dormer debug ./dist --replay proof/report.json`. It starts with the first issue. Add `--issue 2` to select the second. A reduced `repro.json` works too. Supply the original `--network` file if the check used one.
 
-Scene opens the recorded page, replays clicks and typing, then resizes to the first failing width. It advances in 45 ms steps through short simulated requests. Use WebKit’s `check --replay` to confirm the result and for keyboard, select and long-label cases.
+Scene opens the recorded page, replays clicks and typing, then resizes to the first failing width. Before each action it scrolls the control into view as the checker does: each box that scrolls its own content, from the inside out, then the page. Every scroll is its own step. Covered controls and controls no scroll can reach still fail. Scene scrolling moves layout only: pages get no scroll events and read no scroll positions. It advances in 45 ms steps through short simulated requests. Use WebKit’s `check --replay` to confirm the result and for keyboard, select and long-label cases.
 
 ```text
 click #menu
@@ -126,6 +134,8 @@ Call `scene_query` with `{"compact":true}` to get small rows keyed by `nodeKey`.
 
 Boxes are `[x,y,width,height]`. The projection covers roles, labels, interaction, disabled state and geometry. Scene also sets `contentChanged` for other render changes. Use a full query for style provenance. Keep these queries unfiltered. On `truncated` or an expired ID, take a new compact snapshot and increase `maxNodes` if needed.
 
+Three gaps remain, and `make test-future` tracks them. Scene builds `nodeKey` from the HTML id or position, so a replaced element can keep its key and a `scene-node=` locator can reach the replacement. WebKit references reject a replaced element. Rows carry no ARIA state, so a change such as `aria-expanded` gives an empty patch on both backends. Compact rows drop the label of a parent that is not interactive, such as a named `nav`. Use a full query for that label.
+
 ## Discover and run
 
 `bin/dormer list` prints the same input schemas as `tools.json` and MCP `tools/list`. Send only the listed keys. Use a single command for a media job or keep a process open for a sequence. This offline example uses one tab and no network access.
@@ -155,7 +165,7 @@ Send `{"v":2,"id":7,"name":"preview_status","arguments":{"tabId":"demo"}}`. Read
 
 ## Scene backend
 
-Linux lists only the 24 web and media tools. It rejects Scene-only options with `unsupported_backend`. Use WebKit with a Wayland or X11 display.
+Linux lists only the 24 web and media tools. Its schemas offer the `wk` and `auto` backends, a live clock and a file `path` for `media_transcode`. It rejects Scene-only options, including `fps` and `frameCount`, with `unsupported_backend`. Use WebKit with a Wayland or X11 display.
 
 `preview_open` defaults to `backend: "wk"`. Use WebKit for HTTP(S), native views, cookies, uploads, IPC and trusted input. WebKit exposes approximate queries, structural diffs, basic audits and current viewport PNGs with `capability: "wk_approx"`. Check `skippedChecks` before treating an empty audit as a pass. A WebKit audit covers the first 500 visible elements and sets `truncated` when more remain.
 

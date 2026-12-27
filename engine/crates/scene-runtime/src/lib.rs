@@ -56,6 +56,8 @@ enum ReplayEntry {
     Tick(ClockMode, f64),
     Resize(Viewport),
     Scroll(f32, f32),
+    /// An element that scrolls its own content, by node key.
+    ScrollNode(String, f32, f32),
 }
 
 struct SceneTab {
@@ -75,6 +77,7 @@ struct SceneTab {
     viewport: Viewport,
     scroll_x: f32,
     scroll_y: f32,
+    scrolls: BTreeMap<String, (f32, f32)>,
     clock_mode: ClockMode,
     clock_ms: f64,
     last_live_tick: Instant,
@@ -215,6 +218,7 @@ impl SceneTab {
             viewport: frame.viewport,
             scroll_x: 0.0,
             scroll_y: 0.0,
+            scrolls: BTreeMap::new(),
             clock_mode: frame.clock_mode,
             clock_ms: frame.clock_ms,
             start,
@@ -395,6 +399,7 @@ impl SceneTab {
                 viewport: self.viewport,
                 scroll_x: self.scroll_x,
                 scroll_y: self.scroll_y,
+                scrolls: &self.scrolls,
             },
             &mut self.transitions,
             &self.overrides,
@@ -552,13 +557,25 @@ impl SceneTab {
                 self.scroll_y = *y;
                 scene_js::noop_output()
             }
+            ReplayEntry::ScrollNode(key, x, y) => {
+                if *x == 0.0 && *y == 0.0 {
+                    self.scrolls.remove(key);
+                } else {
+                    self.scrolls.insert(key.clone(), (*x, *y));
+                }
+                scene_js::noop_output()
+            }
         };
-        if !matches!(entry, ReplayEntry::Resize(_) | ReplayEntry::Scroll(..)) {
+        let layout_only = matches!(
+            entry,
+            ReplayEntry::Resize(_) | ReplayEntry::Scroll(..) | ReplayEntry::ScrollNode(..)
+        );
+        if !layout_only {
             self.next_timer_ms = out.next_timer_ms;
         }
         let dirty = self.apply_js_output(&out)?;
         if dirty
-            || matches!(entry, ReplayEntry::Resize(_) | ReplayEntry::Scroll(..))
+            || layout_only
             || (matches!(entry, ReplayEntry::Tick(..))
                 && self.transitions.is_animating(previous_clock))
         {
@@ -594,6 +611,7 @@ impl SceneTab {
         let frame = self.latest_frame.clone();
         let prev = self.prev_frame.clone();
         let scroll = (self.scroll_x, self.scroll_y);
+        let scrolls = self.scrolls.clone();
         let url = self.visible_url.clone();
         let result = self.apply(&entry, sid, None);
         if result.is_ok() && self.latest_frame.frame_seq != frame.frame_seq {
@@ -609,6 +627,7 @@ impl SceneTab {
             self.clock_mode = self.latest_frame.clock_mode;
             self.clock_ms = self.latest_frame.clock_ms;
             (self.scroll_x, self.scroll_y) = scroll;
+            self.scrolls = scrolls;
             self.index_dom();
             self.js = None;
             self.needs_reload = true;
@@ -1138,6 +1157,7 @@ impl EngineState {
                 viewport,
                 scroll_x: 0.0,
                 scroll_y: 0.0,
+                scrolls: &BTreeMap::new(),
             },
             &mut transitions,
         );
@@ -1207,6 +1227,14 @@ impl EngineState {
                 "unsupported_operation",
                 "Native events require backend='wk'",
             );
+        }
+        // A locator with no distance asks for that element to be brought into view.
+        if action == "scroll"
+            && args.get("locator").is_some()
+            && args["deltaX"].as_f64().unwrap_or(0.0) == 0.0
+            && args["deltaY"].as_f64().unwrap_or(0.0) == 0.0
+        {
+            return self.reveal(id, args);
         }
         let entry = if action == "scroll" {
             let x = (tab.scroll_x + args["deltaX"].as_f64().unwrap_or(0.0) as f32).max(0.0);
@@ -1287,6 +1315,77 @@ impl EngineState {
             Ok(_) => json!({"value":true,"dispatch":"scene"}),
             Err(e) => e,
         }
+    }
+
+    /// Scroll a target into view as `scrollIntoView({block:'nearest'})` would: each
+    /// scrolling ancestor from the inside out, then the page. Every scroll is its
+    /// own timeline step. Clipping and cover are still judged by the action after.
+    fn reveal(&mut self, id: &str, args: &Value) -> Value {
+        let tab = &self.tabs[id];
+        let frame = &tab.latest_frame;
+        let key = resolve_target_key(&tab.dom, frame, args);
+        let Some(node) = key
+            .as_ref()
+            .and_then(|key| frame.nodes.iter().find(|n| &n.node_key == key))
+        else {
+            return err("operation_failed", "Missing or stale target");
+        };
+        let key = node.node_key.clone();
+        // A fixed box does not move with the page or with anything outside it.
+        let mut pinned = node.fixed;
+        let mut scrollers = Vec::new();
+        let mut parent = node.parent;
+        while !pinned && parent >= 0 {
+            let ancestor = &frame.nodes[parent as usize];
+            // Each scroll lays the page out again, so a page cannot ask for thousands.
+            if ancestor.scrolls && scrollers.len() < MAX_REVEAL_SCROLLERS {
+                scrollers.push(Some(ancestor.node_key.clone()));
+            }
+            pinned = ancestor.fixed;
+            parent = ancestor.parent;
+        }
+        if !pinned {
+            scrollers.push(None);
+        }
+        let mut steps = 0;
+        for scroller in scrollers {
+            let tab = &self.tabs[id];
+            let frame = &tab.latest_frame;
+            let Some(target) = frame.nodes.iter().find(|n| n.node_key == key) else {
+                break;
+            };
+            let (view, at) = match &scroller {
+                Some(k) => match frame.nodes.iter().find(|n| &n.node_key == k) {
+                    Some(n) => (n.box_rect, tab.scrolls.get(k).copied().unwrap_or_default()),
+                    None => continue,
+                },
+                None => (
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: tab.viewport.width,
+                        h: tab.viewport.height,
+                    },
+                    (tab.scroll_x, tab.scroll_y),
+                ),
+            };
+            let rect = target.box_rect;
+            // Content cannot scroll before its origin.
+            let x = (at.0 + nearest(rect.x - view.x, rect.w, view.w)).max(0.0);
+            let y = (at.1 + nearest(rect.y - view.y, rect.h, view.h)).max(0.0);
+            if (x, y) == at || !x.is_finite() || !y.is_finite() {
+                continue;
+            }
+            let entry = match scroller {
+                Some(k) => ReplayEntry::ScrollNode(k, x, y),
+                None => ReplayEntry::Scroll(x, y),
+            };
+            if let Err(e) = self.mutate(id, entry) {
+                return e;
+            }
+            steps += 1;
+        }
+        json!({"value":true,"dispatch":"scene","scrolled":steps})
     }
 
     fn snapshot(&mut self, args: &Value) -> Value {
@@ -1951,6 +2050,24 @@ fn find_dom_node_by_selector(dom: &DomArena, selector: &str) -> Option<usize> {
         pending.extend(dom.nodes[id].children.iter().rev());
     }
     None
+}
+
+/// The innermost scrolling ancestors one reveal will move. Deeper nesting stays clipped.
+const MAX_REVEAL_SCROLLERS: usize = 32;
+
+/// CSS "nearest" alignment: move the least that brings a box into view, and
+/// leave one that already spans it.
+fn nearest(start: f32, size: f32, extent: f32) -> f32 {
+    let end = start + size;
+    if (start >= 0.0) == (end <= extent) {
+        return 0.0;
+    }
+    // One edge is outside. A box that fits aligns that edge, a larger one the other.
+    if (start < 0.0) == (size <= extent) {
+        start
+    } else {
+        end - extent
+    }
 }
 
 fn resolve_target_key(dom: &DomArena, frame: &SceneFrame, args: &Value) -> Option<String> {

@@ -15,18 +15,28 @@ fn check_script() -> str {
     const tolerance = 0.5; // One backing pixel at 2x.
     const controls = 'a[href], button, input, textarea, select, summary, [role=button], [role=link], [role=tab], [role=switch], [role=checkbox], [onclick], [tabindex]';
 
+    // A form exposes its controls by name, shadowing its own properties. Read
+    // structure through the prototype so a walk cannot follow a control instead.
+    const read = key => {
+        const get = Object.getOwnPropertyDescriptor(key === 'parentElement' ? Node.prototype : Element.prototype, key).get;
+        return node => get.call(node);
+    };
+    const parentOf = read('parentElement'), before = read('previousElementSibling');
+    const tagOf = read('localName'), idOf = read('id');
+
     function selector(el) {
         const path = [];
-        for (let node = el; node; node = node.parentElement) {
-            if (node.id && node.ownerDocument.getElementById(node.id) === node) {
-                path.unshift('#' + CSS.escape(node.id));
+        for (let node = el; node; node = parentOf(node)) {
+            const id = idOf(node);
+            if (id && node.ownerDocument.getElementById(id) === node) {
+                path.unshift('#' + CSS.escape(id));
                 break;
             }
-            const tag = CSS.escape(node.localName);
+            const tag = tagOf(node);
             let index = 1;
-            for (let n = node.previousElementSibling; n; n = n.previousElementSibling)
-                if (n.localName === node.localName) index++;
-            path.unshift(tag + (node.parentElement ? ':nth-of-type(' + index + ')' : ''));
+            for (let n = before(node); n; n = before(n))
+                if (tagOf(n) === tag) index++;
+            path.unshift(CSS.escape(tag) + (parentOf(node) ? ':nth-of-type(' + index + ')' : ''));
         }
         return path.join(' > ');
     }
@@ -39,10 +49,19 @@ fn check_script() -> str {
         const {page, width, steps, height = report.height} = state;
         // The stress pass adds only failures that the real label did not have.
         if (state.variant === 'long-text') {
-            const base = groups.get(JSON.stringify([page, check, target, 'original']));
-            if (base?.height === height && !base.steps.length && base.widths.has(width)) return;
+            const base = groups.get(JSON.stringify([page, check, target, 'original', height]));
+            if (base && !base.steps.length && base.widths.has(width)) return;
         }
-        const key = JSON.stringify([page, check, target, state.variant]);
+        let key = JSON.stringify([page, check, target, state.variant, height]);
+        const initial = groups.get(key);
+        // Do not attribute an existing defect to every later click. A new failing
+        // width after a click still needs its own path.
+        if (steps.length) {
+            if (initial?.widths.has(width) || groups.get(key+':load')?.widths.has(width)) return;
+            key += ':action';
+        } else if (!state.startWidth && initial?.startWidth && !initial.widths.has(width)) {
+            key += ':load';
+        }
         let issue = groups.get(key);
         if (!issue) {
             if (groups.size >= 64) return incomplete('Finding limit reached');
@@ -51,7 +70,9 @@ fn check_script() -> str {
             report.issues.push(issue);
         }
         // A group describes one reproducible path, never a union of unrelated actions.
-        if (height === issue.height && state.startWidth === issue.startWidth && JSON.stringify(steps) === JSON.stringify(issue.steps))
+        if (!steps.length && !state.startWidth && !options.reference)
+            (issue.freshWidths ??= new Set()).add(width);
+        if (state.startWidth === issue.startWidth && (steps === issue.steps || JSON.stringify(steps) === JSON.stringify(issue.steps)))
             issue.widths.add(width);
     }
 
@@ -160,7 +181,7 @@ fn check_script() -> str {
             const box = el.getBoundingClientRect();
             if (box.width <= 1 || box.height <= 1 || win.getComputedStyle(el).visibility !== 'visible') continue;
             let scroller = false, scrollY = false, fixed = false, hidden = false, clip;
-            for (let p = el; p && p !== root; p = p.parentElement) {
+            for (let p = el; p && p !== root; p = parentOf(p)) {
                 const style = win.getComputedStyle(p);
                 if (Number(style.opacity) === 0 || style.contentVisibility === 'hidden' ||
                     (p.localName === 'details' && !p.open && !p.querySelector(':scope > summary')?.contains(el))) {
@@ -348,6 +369,12 @@ fn check_script() -> str {
                 record({page, width, height, steps:steps.slice(0, index+1), variant:'original'},
                     'occluded', step.selector, 'Covered after scrolling by ' + selector(result.blocker));
                 await capture(start, width, height);
+                // The cover is the recorded finding itself, or it hides whatever came after it.
+                const recorded = index === steps.length-1 && options.replay?.some(issue =>
+                    issue.check === 'occluded' && issue.page === page && issue.selector === step.selector &&
+                    JSON.stringify(issue.steps) === JSON.stringify(steps) &&
+                    issue.widths.some(([from,to]) => from <= width && width <= to));
+                if (options.replay && !recorded) incomplete(page + ' could not reach a recorded control');
             } else incomplete(page + ' could not replay ' + step.action + ' ' + step.selector);
             frame.remove();
             return;
@@ -450,7 +477,7 @@ fn check_script() -> str {
         const appearances = !options.replay && variant === 'original' && widths.length > 1 ? new Map() : null;
         if (options.replay) report.states++;
         const state = {page, width, height, steps, variant};
-        if (startWidth) state.startWidth = startWidth;
+        if (startWidth || widths.length > 1) state.startWidth = width;
         await measure(frame, state, widths, appearances);
         const extra = new Set();
         // A menu visible only between two breakpoints deserves its own branch.
@@ -467,28 +494,55 @@ fn check_script() -> str {
         // Replay is data, never code. Re-discover allowable actions before
         // applying each one and use only pages in this build.
         const runs = new Map(), pages = new Set();
-        for (const {page, variant, steps, widths, startWidth, height} of options.replay) {
+        for (const {page, variant, steps, widths, startWidth, freshWidths, height} of options.replay) {
             if ((startWidth != null && (!Number.isInteger(startWidth) || startWidth < 320 || startWidth > 1440)) ||
                 !Number.isInteger(height) || height < 320 || height > 1024 ||
-                !options.pages.includes(page) || !['original','long-text'].includes(variant) ||
-                !Array.isArray(steps) || steps.length > 3 || !Array.isArray(widths) || !widths.length ||
+                typeof page !== 'string' || !['original','long-text'].includes(variant) ||
+                !Array.isArray(steps) || steps.length > 3 || !Array.isArray(widths) || !widths.length || widths.length > allWidths.length ||
                 !steps.every(s => s && ['click','press','type','select'].includes(s.action) && typeof s.selector === 'string'))
                 throw Error('Invalid check replay case for this build');
-            const key = JSON.stringify([page, variant, steps, startWidth, height]);
-            if (!runs.has(key)) runs.set(key, {page, variant, steps, startWidth, height, sizes: new Set()});
+            if (!options.pages.includes(page)) {
+                if (!/\.html?$/i.test(page) || page.split('/').some(s=>!s || s==='.' || s==='..'))
+                    throw Error('Invalid replay page');
+                incomplete('A recorded page is missing from this build');
+                continue;
+            }
+            const sizes = new Set();
             let previous = 0;
-            for (const [start,end] of widths) {
+            for (const span of widths) {
+                if (!Array.isArray(span) || span.length !== 2) throw Error('Invalid replay widths');
+                const [start,end] = span;
                 if (!Number.isInteger(start) || !Number.isInteger(end) || start < 320 || start <= previous ||
                     end < start || end > 1440) throw Error('Invalid replay widths');
-                for (let i = start; i <= end; i++) runs.get(key).sizes.add(i);
+                for (let i = start; i <= end; i++) sizes.add(i);
                 previous = end;
             }
+            function schedule(origin, targets) {
+                const key = JSON.stringify([page, variant, steps, origin, height]);
+                if (!runs.has(key)) runs.set(key, {page, variant, steps, startWidth:origin, height, sizes:new Set()});
+                const run = runs.get(key);
+                for (const width of targets) run.sizes.add(width);
+            }
+            if (freshWidths !== undefined && (steps.length || !Array.isArray(freshWidths) ||
+                !freshWidths.length || freshWidths.length > 8 || !freshWidths.every(w=>sizes.has(w)) ||
+                new Set(freshWidths).size !== freshWidths.length || (!startWidth && sizes.size !== freshWidths.length)))
+                throw Error('Invalid fresh load widths');
+            // Earlier v1 reports merged fresh loads with a sweep starting at 320.
+            // Check both interpretations unless it was a label-only sweep.
+            const legacy = !startWidth && !steps.length && !freshWidths && height === report.height;
+            if (legacy) schedule(320, sizes);
+            if (!legacy || variant !== 'long-text') schedule(startWidth, sizes);
+            if (startWidth && freshWidths) schedule(undefined, freshWidths);
             pages.add(page);
         }
-        for (const run of runs.values()) {
+        // Match discovery order so a fresh load can join an existing resize finding.
+        for (const run of Array.from(runs.values()).sort((a,b)=>Number(!a.startWidth)-Number(!b.startWidth))) {
             const widths = Array.from(run.sizes).sort((a,b) => a-b);
-            if (run.steps.length && !run.startWidth) {
-                if (widths.length > 8) throw Error('Too many replay widths');
+            if (!run.startWidth) {
+                if (widths.length > 8) {
+                    incomplete(run.page + ' exceeded eight fresh replay widths. Run a fresh check');
+                    continue;
+                }
                 for (const width of widths) await sweep({...run, widths:[width]});
             } else await sweep({...run, widths});
         }
@@ -511,7 +565,10 @@ fn check_script() -> str {
     return finish();
 
     function finish() {
-        for (const issue of report.issues) issue.widths = ranges(issue.widths);
+        for (const issue of report.issues) {
+            issue.widths = ranges(issue.widths);
+            if (issue.freshWidths) issue.freshWidths = Array.from(issue.freshWidths).sort((a,b)=>a-b);
+        }
         report.status = report.incomplete.length ? 'incomplete' : report.issues.length ? 'fail' : 'pass';
         return report;
     }

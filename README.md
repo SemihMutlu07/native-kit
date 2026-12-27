@@ -84,6 +84,6 @@ Linux offers 24 tools. The check, compare, debug and render commands, Scene, the
 
 ## Run the tests
 
-On macOS, `make test-check` covers local builds and `make test-scene` covers the engine and embedding. `make test-audio` checks MP4 timing. Run `make verify` for the full browser, media and SDK suite, including temporary local HTTP fixtures. Full verification on macOS also needs Swift 5.9+, Python 3.9+, Node.js 24 and FFmpeg.
+On macOS, `make test-check` covers local builds and `make test-scene` covers the engine and embedding. `make test-audio` checks MP4 timing. Run `make verify` for the full browser, media and SDK suite, including temporary local HTTP fixtures. Full verification on macOS also needs Swift 5.9+, Python 3.9+, Node.js 24 and FFmpeg. On Linux it needs Python 3, Node.js 24 and rustc. Debian 13's own Node.js 20 cannot run the TypeScript example.
 
 [Report a bug](https://github.com/danielwh2/dormer/issues) · [MIT license](LICENSE)

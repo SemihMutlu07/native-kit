@@ -24,16 +24,22 @@ fn minimize_script() -> str {
                     if (variant === 'long-text') expandLabels(doc);
                     const example = {page, width, height, variant, selector, check, steps, widths:[[width,width]]};
                     if (startWidth) example.startWidth = startWidth;
+                    else if (!steps.length) example.freshWidths = [width];
                     probe.found = false;
                     diagnostics(doc, example);
                     inspect(doc, example);
                     if (!probe.found) continue;
                     if (options.save && !['script_error', 'rejection', 'resource'].includes(check)) {
-                        const source = reduceLayout(doc, example);
+                        // A page can shadow DOM methods on its forms. Lose the copy, never the report.
+                        let source;
+                        try { source = reduceLayout(doc, example); } catch {}
                         if (source) {
                             if (!examples.has(source))
                                 examples.set(source, await window.webkit.messageHandlers.evidence.postMessage(source));
                             example.html = examples.get(source);
+                        } else {
+                            const warning = 'Skipped HTML where a safe static copy could not reproduce the finding';
+                            if (!report.warnings.includes(warning)) report.warnings.push(warning);
                         }
                     }
                     reduced.push(example);
@@ -50,33 +56,75 @@ fn minimize_script() -> str {
     }
 
     function reduceLayout(source, example) {
-        // Build an inert copy, then check the serialized file again. Sandboxing
-        // also applies during reduction, before any example is saved.
-        const root = document.implementation.createHTMLDocument().importNode(source.documentElement,true);
-        const head = root.querySelector('head');
-        if (!head) return;
-        head.replaceChildren();
-        const policy = document.createElement('meta');
-        policy.httpEquiv = 'Content-Security-Policy';
-        policy.content = "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'";
-        head.append(policy);
-        root.querySelectorAll('script,link,style,base,object,embed,iframe,template,noscript,meta:not(head meta),svg,math').forEach(n=>n.remove());
-        const retained = new Set('class id style role dir lang type disabled hidden inert width height open checked selected for colspan rowspan tabindex'.split(' '));
-        for (const el of [root,...root.querySelectorAll('body,body *')]) {
-            if (el.localName === 'textarea' || el.hasAttribute('contenteditable')) el.textContent = '';
-            for (const key of el.getAttributeNames()) {
-                if (!retained.has(key) && !key.startsWith('aria-')) el.removeAttribute(key);
+        // Copy layout into a new document. Never import application nodes, form
+        // state, comments or raw HTML, including attributes on the original head.
+        const clean = document.implementation.createHTMLDocument();
+        const root = clean.documentElement;
+        const head = clean.head;
+        head.innerHTML = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">`;
+        const tags = new Set(('a abbr address article aside b bdi bdo blockquote br button caption cite code col colgroup ' +
+            'dd del details div dl dt em fieldset figure figcaption footer form h1 h2 h3 h4 h5 h6 header hr i img input ' +
+            'label legend li main mark menu nav ol output p pre section select small span strong sub summary sup ' +
+            'table tbody td textarea tfoot th thead time tr u ul wbr').split(' '));
+        const safeCSS = text => !/(?:url|image-set|src)\s*\(|@import|<\/style|:\/\//i.test(text);
+        const quoted = /"(?:[^"\\\n]|\\[^])*"|'(?:[^'\\\n]|\\[^])*'/g;
+        function attributes(from, to) {
+            for (const key of ['class','id']) if (from.hasAttribute(key)) to.setAttribute(key,from.getAttribute(key));
+            for (const key of ['width','height','colspan','rowspan','tabindex']) {
+                const value = from.getAttribute(key);
+                if (/^-?\d{1,6}%?$/.test(value)) to.setAttribute(key,value);
             }
-            if (el.localName === 'a') el.setAttribute('href','#');
+            // Read attributes. A form control named style or dir shadows the property.
+            const css = from.getAttribute('style');
+            if (css) {
+                to.style.cssText = css;
+                if (!safeCSS(to.style.cssText)) to.removeAttribute('style');
+            }
+            const dir = from.getAttribute('dir');
+            if (/^(ltr|rtl|auto)$/i.test(dir)) to.setAttribute('dir',dir);
+            if (from.matches('input[type],button[type]')) to.type = from.type;
+            if (from.matches('a[href]')) to.href = '#';
+            if (from.matches('details[open]')) to.open = true;
+            if (from.matches('[role=button],[role=link],[role=tab],[role=switch],[role=checkbox]'))
+                to.setAttribute('role',from.getAttribute('role'));
+        }
+        attributes(source.documentElement,root);
+        const pending = [[source.body,clean.body]];
+        let remaining = 20000;
+        while (pending.length) {
+            const [from,to] = pending.pop();
+            attributes(from,to);
+            if (from.isContentEditable || from.matches('textarea,select,output,[contenteditable],[role=textbox]')) continue;
+            for (const child of from.childNodes) {
+                if (!remaining--) return;
+                if (child.nodeType === Node.TEXT_NODE) {
+                    to.append(child.data);
+                    continue;
+                }
+                if (child.namespaceURI !== root.namespaceURI || !tags.has(child.localName)) continue;
+                const el = clean.createElement(child.localName);
+                to.append(el);
+                const css = source.defaultView.getComputedStyle(child);
+                if (child.matches('[hidden],[inert],[aria-hidden=true],input[type=hidden]') || css.display==='none' ||
+                    css.visibility!=='visible' || css.opacity==='0' || css.contentVisibility==='hidden') {
+                    // Selectors count siblings of one tag and prefer a unique id. Leave an
+                    // empty shell so a dropped node cannot hand its place to a neighbour.
+                    el.hidden = true;
+                    if (child.hasAttribute('id')) el.id = child.getAttribute('id');
+                } else pending.push([child,el]);
+            }
         }
         let rules = [];
         for (const sheet of source.styleSheets) {
             try {
-                for (const rule of sheet.cssRules)
-                    if (!/url\s*\(|@import|<\/style/i.test(rule.cssText)) rules.push(rule.cssText);
+                for (const rule of sheet.cssRules) {
+                    // A quoted URL is never layout. A bare one cannot be cut out, so its rule goes.
+                    const text = rule.cssText.replace(quoted, string => string.includes('://') ? '""' : string);
+                    if (safeCSS(text)) rules.push(text);
+                }
             } catch { return; }
         }
-        const style = document.createElement('style');
+        const style = clean.createElement('style');
         style.textContent = rules.join('\n');
         head.append(style);
         const frame = document.createElement('iframe');
@@ -86,10 +134,12 @@ fn minimize_script() -> str {
         frame.style.border = 'none';
         document.body.replaceChildren(frame);
         const doc = frame.contentDocument;
+        let target;
+        // The same selector must keep naming the same element, not a sibling that took its place.
         const verify = () => {
             probe.found = false;
             inspect(doc, example);
-            return probe.found;
+            return probe.found && (!target || doc.querySelector(example.selector) === target);
         };
         const load = markup => {
             doc.open();
@@ -99,7 +149,7 @@ fn minimize_script() -> str {
             return verify();
         };
         if (!load('<!doctype html>'+root.outerHTML)) return;
-        const target = doc.querySelector(example.selector);
+        target = doc.querySelector(example.selector);
         if (!target) return;
         // Delete groups first, then individual siblings and style rules.
         function shrink(items, remove) {
@@ -117,8 +167,24 @@ fn minimize_script() -> str {
         shrink(nodes, (i,n) => {
             const chunk=nodes.slice(i,i+n).filter(el=>el.isConnected);
             const positions=chunk.map(el=>[el,el.parentNode,el.nextSibling]);
-            for (const el of chunk) el.remove();
+            for (const el of chunk) Element.prototype.remove.call(el);
             return () => {for (const [el,parent,next] of positions.reverse()) parent.insertBefore(el,next);};
+        });
+        // Ids, classes and inline styles stay only where the finding depends on them.
+        const marks = Array.from(doc.querySelectorAll('[class],[id],[style]'))
+            .flatMap(el => ['class','id','style'].filter(key => el.hasAttribute(key)).map(key => [el,key]));
+        shrink(marks, (i,n) => {
+            const chunk = marks.slice(i,i+n).map(([el,key]) => [el,key,el.getAttribute(key)]);
+            for (const [el,key] of chunk) el.removeAttribute(key);
+            return () => {for (const [el,key,value] of chunk) el.setAttribute(key,value);};
+        });
+        // Text is evidence only where the finding depends on it. Mask the rest.
+        const texts = [], walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) if (/\S/.test(walker.currentNode.data)) texts.push(walker.currentNode);
+        shrink(texts, (i,n) => {
+            const chunk = texts.slice(i,i+n), previous = chunk.map(text => text.data);
+            for (const text of chunk) text.data = text.data.replace(/\S/g,'x');
+            return () => chunk.forEach((text,k) => {text.data = previous[k];});
         });
         const output = doc.head.querySelector('style');
         shrink(rules,(i,n)=>{
@@ -126,8 +192,23 @@ fn minimize_script() -> str {
             output.textContent = rules.slice(0,i).concat(rules.slice(i+n)).join('\n');
             return () => {output.textContent = previous;};
         });
+        // Strings in the rules that remain can name people or hosts. Blank them, a
+        // rule at a time, wherever the finding survives it.
+        const worded = rules.map((rule,k) => k).filter(k => /["']/.test(rules[k]));
+        shrink(worded,(i,n)=>{
+            const chunk = worded.slice(i,i+n), previous = chunk.map(k => rules[k]);
+            for (const k of chunk) rules[k] = rules[k].replace(quoted,'""');
+            output.textContent = rules.join('\n');
+            return () => {
+                chunk.forEach((k,j) => {rules[k] = previous[j];});
+                output.textContent = rules.join('\n');
+            };
+        });
         const html = '<!doctype html>'+doc.documentElement.outerHTML;
-        if (new TextEncoder().encode(html).length <= 131072 && load(html)) return html;
+        // Reloading replaces every node, so the selector and the fixed point carry the identity.
+        target = null;
+        if (new TextEncoder().encode(html).length <= 131072 && load(html) &&
+            html === '<!doctype html>'+doc.documentElement.outerHTML) return html;
     }
     "#
 }
