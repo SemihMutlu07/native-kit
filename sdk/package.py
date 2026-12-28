@@ -209,6 +209,8 @@ def declarations(catalog):
         '  | { type: "handoff.shown" | "handoff.hidden" | "handoff.closed" | "process.terminated"; data: object }))',
         '  | { v: 3; tabId: string; type: "backend.fallback"; data: {reason: string; detail: string; origin: string} };',
     ])
+    codes = ' | '.join(json.dumps(code) for code in catalog[0]['_meta']['codes'])
+    lines.append(f'/** Every code an error can carry. */\nexport type DormerCode = {codes};')
     if any(tool['name'] == 'scene_timeline' for tool in catalog):
         lines.extend([
             'export interface TimelineEntry {',

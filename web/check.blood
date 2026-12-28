@@ -5,7 +5,7 @@ namespace web
 fn check_script() -> str {
     r#"
     const report = {
-        version: 1, dormerVersion: '2.0.0', backend: 'wk', networkMocked:!!options.networkMocked, input: 'synthetic', height: 844, limited: false,
+        version: 1, dormerVersion: 'DORMER_VERSION', backend: 'wk', networkMocked:!!options.networkMocked, input: 'synthetic', height: 844, limited: false,
         pages: 0, layouts: 0, states: 0, actions: 0, issues: [], incomplete: [], warnings: [],
     };
     if (options.networkFingerprint) report.networkFingerprint = options.networkFingerprint;
@@ -663,5 +663,5 @@ fn check_script() -> str {
         else report.status = report.issues.length ? 'fail' : 'pass';
         return report;
     }
-    "#
+    "#.replace("DORMER_VERSION", contract.version())
 }

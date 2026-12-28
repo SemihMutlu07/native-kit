@@ -17,9 +17,13 @@ pub fn take(size: u64) -> str needs { Native } {
     bytes.to_str() ?? ""
 }
 
+/// Every tool with its schema. The first entry also carries the codes an error can have, in _meta.codes.
 pub fn catalog() -> str {
+    let codes: Vec<str> = []
+    for (code, _) in contract.codes() { codes.push("\"$code\"") }
     let entries: Vec<str> = []
     for item in registry.entries() { entries.push(item.tool.schema_for_version(item.domain, item.version)) }
+    entries[0] = entries[0].replace("{\"_meta\":{", "{\"_meta\":{\"codes\":[${std.text.join(codes, ",")}],")
     "[${std.text.join(entries, ",")}]"
 }
 

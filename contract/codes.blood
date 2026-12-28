@@ -1,0 +1,36 @@
+namespace contract
+
+/// The version every surface reports.
+pub fn version() -> str { "2.0.0" }
+
+/// Every code an answer can carry and what it means. tests/source.py holds this list to the sources.
+pub fn codes() -> Vec<(str, str)> {
+    [
+        ("ambiguous_target", "Several elements fit, so nothing was sent"),
+        ("cancelled", "The call was called off"),
+        ("history_read_only", "The Scene tab is at an earlier step"),
+        ("human_control", "A person has the tab"),
+        ("invalid_arguments", "The arguments were refused"),
+        ("javascript", "A page script failed"),
+        ("navigation_failed", "The page did not load"),
+        ("occluded_target", "Another element covers the target"),
+        ("operation_failed", "It failed for the reason in error"),
+        ("policy", "The tab's settings do not allow it"),
+        ("process_terminated", "The page's process ended"),
+        ("profile_in_use", "Another tab or process has the profile"),
+        ("reload_required", "A Scene change failed halfway, so reload"),
+        ("replay_failed", "Scene could not rebuild the recorded state"),
+        ("result_too_large", "The step ran, but its answer was too large"),
+        ("stale_target", "The element is gone or has changed"),
+        ("stale_timeline", "The timeline belongs to an earlier document"),
+        ("timeout", "The time ran out"),
+        ("unexpected_outcome", "An action in a run ended another way"),
+        ("unknown_scene", "The observation has expired"),
+        ("unknown_surface", "The IOSurface is used up or has expired"),
+        ("unknown_tab", "No open tab has that ID"),
+        ("unsupported_backend", "This engine or platform cannot do it"),
+        ("unsupported_feature", "Scene cannot run this page or option"),
+        ("unsupported_operation", "It needs WebKit or a manual Scene clock"),
+        ("worker_lost", "The Scene worker ended with all its tabs"),
+    ]
+}
