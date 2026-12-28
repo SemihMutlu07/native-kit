@@ -632,17 +632,17 @@ impl SceneTab {
     /// focus move and took the target away, and the event was not sent.
     fn event(&mut self, key: &str, kind: &str, detail: &Value, sid: &str) -> Result<Value, String> {
         let mut detail = detail.clone();
-        if matches!(kind, "click" | "input") {
+        if matches!(kind, "click" | "input" | "keydown") {
             // The caller said what it expects, by an observation or by role and name. What the target says has to outlive the focus
             // move. Its state need not: focus can open a menu button.
             let same = detail.as_object_mut().and_then(|d| d.remove("same"));
             let says =
                 |n: &SceneNode| (n.tag.clone(), n.role.clone(), n.name.clone(), n.interactive);
             let said = self.node(key).map(says);
-            let holder = if kind == "input" {
-                key.to_owned()
-            } else {
+            let holder = if kind == "click" {
                 self.focus_holder(key)
+            } else {
+                key.to_owned()
             };
             self.dispatch(&holder, "focus", &Value::Null, sid)?;
             let Some(node) = self.node(key) else {
@@ -671,6 +671,13 @@ impl SceneTab {
             };
             value.push_str(detail["data"].as_str().unwrap_or(""));
             detail["value"] = json!(value);
+        }
+        if kind == "keydown" {
+            let sent = self.dispatch(key, kind, &detail, sid)?;
+            return Ok(match sent == true {
+                true => Value::Null,
+                false => err("operation_failed", "Focus left the target before the key"),
+            });
         }
         if kind != "click" {
             return self.dispatch(key, kind, &detail, sid);
@@ -1512,6 +1519,12 @@ impl EngineState {
             "right_click" => "contextmenu",
             "hover" => "mousemove",
             "type" => "input",
+            "press_key"
+                if matches!(args["key"].as_str(), Some("Enter" | "Escape" | "Space"))
+                    && args.get("modifiers").is_none() =>
+            {
+                "keydown"
+            }
             _ => {
                 return Err(err(
                     "unsupported_operation",
@@ -1536,8 +1549,12 @@ impl EngineState {
             detail["data"] = json!(text);
             detail["clear"] = json!(args["clear"] == true);
         }
+        if kind == "keydown" {
+            detail["code"] = args["key"].clone();
+            detail["key"] = json!(args["key"].as_str().map(|k| k.replace("Space", " ")));
+        }
         let said = args.get("sceneId").or(args.get("target"));
-        if said.is_some() && matches!(kind, "click" | "input") {
+        if said.is_some() && matches!(kind, "click" | "input" | "keydown") {
             detail["same"] = json!(true);
         }
         // A target in view stays where it is. One found by x and y is in view already.

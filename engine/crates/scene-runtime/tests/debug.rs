@@ -229,6 +229,42 @@ fn generated_mixed_history_matches_every_saved_frame_and_branch() {
 }
 
 #[test]
+fn a_key_reaches_the_focused_control_and_history_repeats_it() {
+    let mut e = manual();
+    let page = r#"document.body.innerHTML='<div id=go role=button tabindex=0>Go</div><p id=log></p>';
+        for (const t of ['focus','keydown','keyup','click']) document.querySelector('#go').addEventListener(t,
+            e=>document.querySelector('#log').textContent+=t+(e.key?'['+e.key+']':'')+';')"#;
+    call(&mut e, "preview_evaluate", json!({"expression":page}));
+    let press = |key: &str| json!({"action":"press_key","locator":"#go","key":key});
+    call(&mut e, "preview_act", press("Enter"));
+    call(&mut e, "preview_act", press("Space"));
+    let log = |e: &mut EngineState| {
+        call(e, "scene_query", json!({"selector":"#log"}))["nodes"][0]["name"].clone()
+    };
+    let all = "focus;keydown[Enter];keyup[Enter];keydown[ ];keyup[ ];";
+    assert_eq!(log(&mut e), all);
+    let steps = call(&mut e, "scene_timeline", json!({}));
+    assert_eq!(steps["entries"][2]["kind"], "press_key");
+    assert!(!steps.to_string().contains("Enter"));
+    call(&mut e, "scene_seek", json!({"step":2}));
+    assert_eq!(log(&mut e), "focus;keydown[Enter];keyup[Enter];");
+    call(&mut e, "scene_seek", json!({"step":3}));
+    assert_eq!(log(&mut e), all);
+    // A browser gives these a meaning of their own, or they go to no named control.
+    for args in [
+        press("Tab"),
+        json!({"action":"press_key","locator":"#go","key":"Enter","modifiers":"Shift"}),
+        json!({"action":"press_key","key":"Enter"}),
+    ] {
+        assert_eq!(
+            e.call("preview_act", &args)["outcome"],
+            "rejected",
+            "{args}"
+        );
+    }
+}
+
+#[test]
 fn live_history_does_not_tick_on_inspection_and_randomness_blocks_seek() {
     let mut e = EngineState::new();
     call(&mut e, "preview_open", json!({"url":"about:blank"}));

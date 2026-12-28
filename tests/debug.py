@@ -85,7 +85,8 @@ def reproduce(site):
     assert all(s['nodes'][0]['name']=='Dormer test' for s in states)
     for changes in [dict(steps=[dict(action='eval',selector='1')]),dict(steps=steps*2),
                     dict(width=0),dict(variant='long-text'),dict(page='../index.html'),dict(page='/index.html'),
-                    dict(steps=[dict(action='press',key='Enter',selector='#q')])]:
+                    dict(steps=[dict(action='press',key='Tab',selector='#q')]),dict(steps=[dict(action='press',selector='#q')]),
+                    dict(steps=[dict(action='select',index=1,selector='#q')])]:
         saved.write_text(json.dumps(dict(version=1,issues=[{**issue,**changes}])))
         failure = subprocess.run(cmd,input='eval 12345\n',text=True,capture_output=True,timeout=5)
         assert failure.returncode==2 and failure.stderr and not failure.stdout, failure
@@ -147,6 +148,30 @@ def reproduce(site):
         assert failure.returncode==2 and failure.stderr and not failure.stdout, failure
 
 
+def keys(site):
+    """The checker sends a key to a focused control as two events and no default action."""
+    (site/'index.html').write_text("""<!doctype html><button id="tab" role="tab">Tab</button><p id="log"></p><button id="last">Last</button><script>
+        const log = text => document.getElementById('log').textContent += text + ';';
+        const tab = document.getElementById('tab');
+        for (const type of ['focus','keydown','keyup','click']) tab.addEventListener(type, e => log(type + (e.key ? ':' + e.key + ':' + e.code : '')));
+        document.getElementById('last').addEventListener('focus', () => tab.focus());
+        document.getElementById('last').addEventListener('keydown', () => log('stray'));
+    </script>""")
+    saved = site/'keys.json'
+    def press(*steps):
+        saved.write_text(json.dumps(dict(version=1,issues=[dict(page='index.html',variant='original',width=390,height=844,check='clipped',selector='#tab',
+            steps=[dict(action='press',selector=selector,key=key) for selector,key in steps])])))
+        return subprocess.run([CLI,'debug',site,'--replay',saved],input='query #log\ntimeline\nback\nback\nquery #log\n',text=True,capture_output=True,timeout=8)
+    result = press(('#tab','Enter'),('#tab','Space'),('#tab','Escape'))
+    assert result.returncode==0 and result.stdout.count('press_key #tab')==3, result
+    after, before = [json.loads(line)['nodes'][0]['name'] for line in result.stdout.splitlines() if line.startswith('{')]
+    first = 'focus;keydown:Enter:Enter;keyup:Enter:Enter;keydown: :Space;keyup: :Space;'
+    assert after==first+'keydown:Escape:Escape;keyup:Escape:Escape;' and before==first, (after,before)
+    # Focus moved on, so the key has nowhere to go.
+    moved = press(('#last','Enter'))
+    assert moved.returncode==2 and 'focus' in moved.stderr.lower() and not moved.stdout, moved
+
+
 def time_travel(site, env):
     args = dict(url='kit://app/index.html', root=str(site), clock='manual', backend='scene')
     outputs = session([
@@ -189,6 +214,8 @@ if __name__ == '__main__':
         debug(site)
         experiments(site)
         reproduce(site)
+        keys(site)
+        (site/'index.html').write_text(HTML)
         time_travel(site, os.environ)
         for engine in ['quickjs','jsc']:
             time_travel(site, dict(os.environ,DORMER_SCENE_WORKER=str(CLI.with_name('dormer-worker')),

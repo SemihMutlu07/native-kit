@@ -52,7 +52,14 @@ fn debug_replay(path: str, network: str, source: str, index: u64) -> str needs {
                 let value = std.json.encode(step.field("text")?.as_str()?)
                 actions.push("{\"action\":\"type\",\"locator\":$locator,\"text\":$value,\"clear\":true}")
             },
-            _ => { return kit.error("Scene replays clicks and typing. Use check --replay for other inputs") },
+            "press" => {
+                let key = step.str_or("key", "")?
+                if key != "Enter" && key != "Escape" && key != "Space" { return kit.error("Scene replays the keys Enter, Escape and Space") }
+                actions.push("{\"action\":\"press_key\",\"locator\":$locator,\"key\":\"$key\"}")
+            },
+            // Scene lays a select list out from its markup and goes on showing the old option.
+            "select" => { return kit.error("Scene does not show a choice in a select list. Use check --replay for this finding") },
+            _ => { return kit.error("Scene replays clicks, typing and key presses. Use check --replay for other inputs") },
         }
     }
     let state = debug_open(path, "$network,\"width\":$start,\"height\":$height", page)

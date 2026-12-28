@@ -497,6 +497,7 @@
     event.isTrusted = !!detail?.isTrusted;
     event.data = detail?.data;
     event.button = 0;
+    if (detail?.key) Object.assign(event, {key: detail.key, code: detail.code});
     return dispatchEvent.call(target, event);
   }
 
@@ -1274,6 +1275,13 @@
     const target = globalThis.__dormerNodes.find(n => n.key === key);
     if (type === 'focus') return moveFocus(target || null);
     if (!target) throw Error('Stale event target');
+    // Both halves of a key, with nothing that a browser would do by itself. They need the focus.
+    if (type === 'keydown') {
+      if (active !== target) return false;
+      fire(target, 'keydown', detail);
+      fire(target, 'keyup', detail);
+      return true;
+    }
     const {choice, ...shown} = detail;
     if (type === 'input') target.value = detail.value;
     // The page hears the click with the new state in place, and can still call it off.
