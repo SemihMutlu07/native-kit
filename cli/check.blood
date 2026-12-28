@@ -169,5 +169,8 @@ fn check_summary(report: std.json.Cursor) -> str fails { std.json.Bad } {
     let status = report.field("status")?.as_str()?
     let totals = std.text.join([quantity(layouts, "layout"), quantity(states, "state"), quantity(actions, "action")], ", ")
     lines.push("$status  ${quantity(count, "issue")} in ${quantity(pages, "page")}  $totals")
-    std.text.join(lines, "\n")
+    // File names, selectors and details come from the build. None may steer the terminal.
+    let safe: Vec<str> = []
+    for line in lines { safe.push(shown(line)) }
+    std.text.join(safe, "\n")
 }

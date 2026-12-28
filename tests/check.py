@@ -391,11 +391,13 @@ def verdicts(page):
             disabled=fixed.replace(' hidden style',' hidden disabled style'),
             replaced=broken.replace(lost,'<p id="lost">Lost</p>')).items():
         found, report = judge(html,2)
-        assert found == {'overflow':'not_reproduced','offscreen':'target_missing'}, (name,report)
+        # Gone, or there and not tested. Neither says anything about the defect.
+        verdict = 'target_missing' if name in ('deleted','renamed','twice') else 'not_tested'
+        assert found == {'overflow':'not_reproduced','offscreen':verdict}, (name,report)
         assert report['status'] == 'incomplete' and report['incomplete'], (name,report)
     # Shown at some of the recorded widths only. The others say nothing.
     found, report = judge(fixed+'<style>@media (width:390px) {#lost {display:none}}</style>',2)
-    assert found['offscreen'] == 'target_missing', report
+    assert found['offscreen'] == 'not_tested', report
     found, report = judge('<!doctype html><p>Shop</p>',2)
     assert set(found.values()) == {'unreached'}, report
     # A step that leaves the page busy did not reach the recorded state.
@@ -427,7 +429,7 @@ def verdicts(page):
         <div id="mask" style="position:absolute;inset:0;height:60px"></div>"""
     recording(cover)
     assert judge(cover.replace('60px','0'),0)[0] == {'occluded':'not_reproduced'}
-    assert judge(cover.replace('id="go"','id="go" style="pointer-events:none"'),2)[0] == {'occluded':'target_missing'}
+    assert judge(cover.replace('id="go"','id="go" style="pointer-events:none"'),2)[0] == {'occluded':'not_tested'}
     # Here the cover is met by scrolling to the control before the click.
     cover = """<!doctype html><div style="height:1500px"></div>
         <button id="go" onclick="this.hidden=true">Go</button>

@@ -626,9 +626,11 @@ fn check_script() -> str {
             if (!cases.length || cases.some(item => item.run.broken || item.reached.size < item.widths.size))
                 return {...row, verdict:'unreached'};
             if (!untested.length) return {...row, verdict:'not_reproduced'};
-            incomplete(untested.some(item => item.lost) ? 'A recorded element is gone or its selector no longer names it alone' :
+            // An element that is there and was not tested is another matter than one that is gone.
+            const lost = untested.some(item => item.lost);
+            incomplete(lost ? 'A recorded element is gone or its selector no longer names it alone' :
                 'A recorded element could not be tested. It may be hidden, disabled, behind a dialog or out of view');
-            return {...row, verdict:'target_missing'};
+            return {...row, verdict: lost ? 'target_missing' : 'not_tested'};
         });
         report.pages = pages.size;
     } else {

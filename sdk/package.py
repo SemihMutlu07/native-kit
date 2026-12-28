@@ -163,7 +163,7 @@ def declarations(catalog):
             '}',
             'export interface ReplayedFinding {',
             '  id: string; check: string; selector: string; page: string;',
-            '  verdict: "reproduced" | "not_reproduced" | "target_missing" | "unreached";',
+            '  verdict: "reproduced" | "not_reproduced" | "target_missing" | "not_tested" | "unreached";',
             '}',
             'export interface ComparisonIssue extends CheckIssue {',
             '  properties?: string[]; values?: Record<string, [string, string]>; before?: number[]; after?: number[];',
