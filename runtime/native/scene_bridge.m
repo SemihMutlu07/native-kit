@@ -54,13 +54,6 @@ Object SceneRustCall(NSString *name, Object args) {
     if (dormer_scene_abi_version() != 1) return Failure(@"Incompatible Scene ABI");
     static dispatch_once_t once;
     dispatch_once(&once, ^{ dormer_scene_set_png_encoder(DMRScenePNG); });
-    // Match WebKit: save without output writes a fresh temporary PNG.
-    if ([name isEqual:@"preview_snapshot"] && [args[@"save"] boolValue] && !args[@"output"]) {
-        NSMutableDictionary *saved = [args mutableCopy];
-        saved[@"output"] = [NSTemporaryDirectory() stringByAppendingPathComponent:
-            [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"png"]];
-        args = saved;
-    }
     NSData *nameData = [name dataUsingEncoding:NSUTF8StringEncoding];
     NSData *argData = [NSJSONSerialization dataWithJSONObject:args ?: @{} options:0 error:NULL];
     if (!nameData || !argData) return Failure(@"Failed to encode scene arguments");

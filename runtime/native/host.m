@@ -137,10 +137,22 @@ void Invoke(NSString *domain, NSString *name, Object args, NSString *script, Rep
     } @catch (NSException *e) { done(Failure(e.reason)); }
 }
 
+static BOOL busy;
+
+uint64_t dormer_host_shutdown(void) {
+    @autoreleasepool {
+        if (!NSThread.isMainThread || busy || Streaming()) return 0;
+        // Waiting for the downloads runs the app's events, and none of them may call in here.
+        busy = YES;
+        CloseTabs();
+        busy = NO;
+        return 1;
+    }
+}
+
 uint64_t dormer_host_perform(const void *cap, size_t capLen, const void *cmd, size_t n,
                              const void *json, size_t length, const void *script, size_t len) {
     @autoreleasepool {
-        static BOOL busy;
         NSString *domain = Text(cap,capLen), *name = Text(cmd,n), *body = Text(script,len);
         Object (^refused)(Object) = ^(Object problem) {
             return [name isEqual:@"preview_act"] ? Outcome(problem,@"rejected") : problem;

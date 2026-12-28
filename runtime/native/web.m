@@ -69,6 +69,24 @@ uint64_t dormer_host_scene_view(const void *bytes, size_t length) {
     }
 }
 
+// The PNGs that save without output wrote, by tab. They go when the tab does.
+static NSMutableDictionary<NSString *,NSMutableArray<NSString *> *> *shots;
+
+static Object KeepShot(NSString *key, Object args) {
+    NSMutableDictionary *saved = [args mutableCopy];
+    saved[@"output"] = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"png"]];
+    if (!shots) shots = [NSMutableDictionary dictionary];
+    if (!shots[key]) shots[key] = [NSMutableArray array];
+    [shots[key] addObject:saved[@"output"]];
+    return saved;
+}
+
+static void DropShots(NSString *key) {
+    for (NSString *path in shots[key]) [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+    [shots removeObjectForKey:key];
+}
+
 static BOOL DMRCanAddTab(NSString *key) {
     return !tabs[key] && ![sceneTabs containsObject:key] && ![pendingSceneTabs containsObject:key]
         && tabs.count + sceneTabs.count + pendingSceneTabs.count < 32;
@@ -153,6 +171,7 @@ void DispatchScene(NSString *name, Object args, Reply done) {
         DMRSceneView *view = sceneViews[key];
         if ([name isEqual:@"preview_close"] && result[@"closed"]) {
             [sceneTabs removeObject:key];
+            DropShots(key);
             view.tabId = nil;
             [view removeFromSuperview];
             view.layer.contents = nil;
@@ -217,6 +236,7 @@ static NSUInteger stopping;
     _web.UIDelegate = nil;
     [_web removeFromSuperview];
     [_window close];
+    DropShots(_key);
     [tabs removeObjectForKey:_key];
 }
 @end
@@ -229,6 +249,12 @@ void DisposeTabs(void) {
     while (stopping && NSProcessInfo.processInfo.systemUptime < end) Pump();
     // An upload under way could stage its copy during that wait.
     for (DMRTab *tab in all) DMRCancelTransfers(tab);
+    for (NSString *key in shots.allKeys) DropShots(key);
+}
+
+void CloseTabs(void) {
+    for (NSString *key in sceneTabs.allObjects) DispatchScene(@"preview_close",@{@"tabId":key},^(Object closed) { (void)closed; });
+    DisposeTabs();
 }
 
 Reply Deadline(double seconds, Reply done) {
@@ -421,6 +447,8 @@ void WebCall(NSString *name, Object args, NSString *script, Reply done) {
     NSString *key = args[@"tabId"] ?: @"default";
     if (!key.length || key.length > 128) return done(Failure(@"Invalid tab ID"));
     DMRTab *tab = tabs[key];
+    if ([name isEqual:@"preview_snapshot"] && [args[@"save"] boolValue] && !args[@"output"] && (tab || [sceneTabs containsObject:key]))
+        args = KeepShot(key,args);
     double timeout = [args[@"timeoutMs"] ?: @15000 doubleValue] / 1000;
     if ([name isEqual:@"preview_profiles"]) return Profiles(args,Deadline(timeout,done));
     if ([name isEqual:@"preview_open"]) return Open(key,args,script,timeout,done);

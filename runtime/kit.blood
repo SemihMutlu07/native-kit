@@ -9,6 +9,7 @@ pub extern service Native {
     fn line() -> u64 = "dormer_host_line";
     fn scene_view(tab: [u8]) -> u64 = "dormer_host_scene_view";
     fn view(tab: [u8]) -> u64 = "dormer_host_view";
+    fn shutdown() -> u64 = "dormer_host_shutdown";
 }
 
 pub fn take(size: u64) -> str needs { Native } {

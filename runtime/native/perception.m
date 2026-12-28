@@ -95,8 +95,6 @@ void Perceive(DMRTab *tab, NSString *name, Object args, NSString *script, Reply 
         snapshot[@"consoleEntries"] = tab.console.copy;
         snapshot[@"networkEntries"] = tab.network.copy;
         NSString *output = args[@"output"];
-        if (!output && [args[@"save"] boolValue]) output = [NSTemporaryDirectory() stringByAppendingPathComponent:
-            [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"png"]];
         BOOL marks = [args[@"marks"] boolValue];
         if (!output && ![args[@"includeImage"] boolValue] && !marks) return done(snapshot);
         Capture(tab,output,marks ? snapshot[@"interactiveElements"] : nil,NSZeroRect,^(Object image) {
