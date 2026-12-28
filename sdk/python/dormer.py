@@ -60,8 +60,11 @@ class Session:
 
     def call(self, tool: str, **arguments: Any) -> dict[str, Any]:
         """Call any catalog tool. A failed command is never automatically replayed."""
-        request = json.dumps({'name': tool, 'arguments': arguments}, allow_nan=False,
-                             separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+        try:
+            request = json.dumps({'name': tool, 'arguments': arguments}, allow_nan=False,
+                                 separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+        except (TypeError, ValueError, RecursionError) as error:
+            raise DormerError(tool, str(error)) from error
         if len(request) > 1048576:
             raise DormerError(tool, 'Request exceeds 1 MiB')
         with self._lock:

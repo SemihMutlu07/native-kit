@@ -89,10 +89,16 @@ def ts_type(schema):
 def declarations(catalog):
     lines = ["// Generated from dormer list.",
              "export function call(name: 'list'): Array<{name: string, description: string, inputSchema: object}>;"]
-    async_calls = ['export class Session {', '  constructor(executable?: string);', '  close(): Promise<void>;']
+    async_calls = [
+        'export class Session {', '  constructor(executable?: string);',
+        '  close(): Promise<void>;']
     lines.extend([
-        '/** What a call throws when the tool answers with an error. result is that whole answer. */',
-        'export interface DormerError<Result = Record<string, unknown>> extends Error {code: string; result: Result}',
+        '/** What a call throws. result is the whole answer of the tool. It is undefined when the client itself gave up, with',
+        ' * code "client". */',
+        'export class DormerError<Result = Record<string, unknown>> extends Error {',
+        '  constructor(tool: string, message: string, code?: string, result?: Result);',
+        '  tool: string; code: string; result: Result | undefined;',
+        '}',
         'export type TabEvent = ({ v: 2; tabId: string } & (',
         '  | { type: "navigation.finished" | "popup.opened"; data: {tabId: string; url: string} }',
         '  | { type: "popup.failed" | "download.failed"; data: {code: string; error: string} }',
@@ -213,7 +219,6 @@ def declarations(catalog):
                           '} & ({ frames?: never; deltaMs?: never } | ({ mode: "manual" } & ({ frames?: never } | { deltaMs?: never })));'])
         else:
             lines.extend([f'export interface {args} {{', *fields, '}'])
-        signature = f"call(name: '{tool['name']}', args{required}: {args})"
         result = {'preview_events': '{events: TabEvent[]; dropped?: number}', 'preview_check': 'CheckReport', 'preview_compare': 'ComparisonReport',
                   'scene_query': 'Record<string, unknown> & {truncated: boolean}',
                   'scene_timeline': 'SceneTimeline', 'scene_motion': 'SceneMotion', 'scene_experiment': 'SceneExperiment',
@@ -221,8 +226,9 @@ def declarations(catalog):
                   'preview_run': 'RunCompleted',
                   'scene_export': '{output: string; steps: number; bytes: number; geometryOnly: true}'}.get(
             tool['name'], 'Record<string, unknown>')
-        lines.append(f'export function {signature}: {result};')
-        async_calls.append(f'  {signature}: Promise<{result}>;')
+        signature = f"call(name: '{tool['name']}', args{required}: {args}"
+        lines.append(f'export function {signature}): {result};')
+        async_calls.append(f'  {signature}): Promise<{result}>;')
     lines.extend([*async_calls, '}'])
     return '\n'.join(lines) + '\n'
 

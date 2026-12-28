@@ -1,78 +1,105 @@
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 
-function unwrap(result) {
-  if (typeof result.error === 'string') {
-    throw Object.assign(new Error(result.error), { code: result.code, result });
+/** What a call throws. result is the whole answer of the tool, or undefined when this client gave up on the call. */
+export class DormerError extends Error {
+  constructor(tool, message, code = 'client', result = undefined, options = undefined) {
+    super(message, options);
+    this.name = 'DormerError';
+    this.tool = tool;
+    this.code = code;
+    this.result = result;
   }
+}
+
+function unwrap(tool, result) {
+  if (typeof result.error === 'string') throw new DormerError(tool, result.error, result.code ?? 'operation_failed', result);
   return result;
+}
+
+/** Do the client's own part of a call. Whatever goes wrong there is a client error. */
+function attempt(tool, work) {
+  try {
+    return work();
+  } catch (cause) {
+    throw new DormerError(tool, cause.message, 'client', undefined, { cause });
+  }
 }
 
 /** Direct calls are synchronous and require the macOS main thread. */
 export function call(name, args = {}) {
-  const native = require('./dormer.node');
-  return unwrap(JSON.parse(native(name, JSON.stringify(args))));
+  return unwrap(name, attempt(name, () => JSON.parse(require('./dormer.node')(name, JSON.stringify(args)))));
 }
 
 /** One child, with independent request IDs and ordered operations per tab. */
 export class Session {
   #child;
-  #closed = false;
+  // Why no more calls are taken, once that is so.
+  #ended;
   #pending = new Map();
   #sequence = 0;
   #exit;
 
   constructor(executable = fileURLToPath(new URL('../bin/dormer', import.meta.url))) {
     const child = this.#child = spawn(executable, ['session'], { stdio: ['pipe', 'pipe', 'inherit'] });
-    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    const fail = error => {
-      this.#closed = true;
-      for (const request of this.#pending.values()) request.reject(error);
-      this.#pending.clear();
-      if (child.exitCode === null && !child.signalCode) child.kill();
-    };
-    child.on('error', fail);
-    child.stdin.on('error', fail);
-    lines.on('error', fail);
-    lines.on('line', line => {
-      try {
-        const { v, id, result } = JSON.parse(line);
-        const request = this.#pending.get(id);
-        if (v !== 2 || !request || !result) throw Error('Invalid session response');
-        this.#pending.delete(id);
-        request.resolve(result);
-      } catch (error) {
-        fail(error);
+    // A child that never started has a close event and no exit event.
+    this.#exit = new Promise(resolve => child.once('exit', resolve).once('close', resolve));
+    child.on('error', error => this.#end(error.message, error));
+    child.stdin.on('error', error => this.#end(error.message, error));
+    child.once('close', (code, signal) => this.#end(`Session exited (${signal ?? code})`));
+    // readline also ends a line at U+2028, which the title of a page can hold.
+    let rest = '';
+    child.stdout.setEncoding('utf8').on('data', text => {
+      const lines = text.split('\n');
+      while (lines.length > 1) {
+        this.#answer(rest + lines.shift());
+        rest = '';
       }
+      rest += lines[0];
     });
-    this.#exit = new Promise(resolve => child.once('close', (code, signal) => {
-      fail(Error(`Session exited (${signal ?? code})`));
-      resolve();
-    }));
+  }
+
+  #answer(line) {
+    try {
+      const { v, id, result } = JSON.parse(line);
+      const request = this.#pending.get(id);
+      if (v !== 2 || !request || !result) throw Error('Unexpected reply');
+      this.#pending.delete(id);
+      request.resolve(result);
+    } catch (error) {
+      this.#end('Lost or invalid session response', error);
+    }
+  }
+
+  /** Give up on every open call and end the input of the child. */
+  #end(reason, cause) {
+    if (this.#ended) return;
+    this.#ended = reason;
+    for (const { name, reject } of this.#pending.values()) {
+      reject(new DormerError(name, reason, 'client', undefined, { cause }));
+    }
+    this.#pending.clear();
+    this.#child.stdin.end();
   }
 
   async call(name, args = {}) {
-    if (this.#closed) throw Error('Session is closed');
-    if (this.#pending.size >= 32) throw Error('Session has 32 requests in flight');
     const id = ++this.#sequence;
-    const line = JSON.stringify({ v: 2, id, name, arguments: args });
-    if (Buffer.byteLength(line) > 1048576) throw RangeError('Request exceeds 1 MiB');
-    const result = await new Promise((resolve, reject) => {
-      this.#pending.set(id, { resolve, reject });
+    const line = attempt(name, () => JSON.stringify({ v: 2, id, name, arguments: args }));
+    if (this.#ended) throw new DormerError(name, this.#ended);
+    if (this.#pending.size >= 32) throw new DormerError(name, 'Session has 32 calls in flight');
+    if (Buffer.byteLength(line) > 1048576) throw new DormerError(name, 'Request exceeds 1 MiB');
+    return unwrap(name, await new Promise((resolve, reject) => {
+      this.#pending.set(id, { name, resolve, reject });
       this.#child.stdin.write(line + '\n');
-    });
-    return unwrap(result);
+    }));
   }
 
-  close() {
-    if (!this.#closed) {
-      this.#closed = true;
-      this.#child.stdin.end();
-    }
-    return this.#exit;
+  /** Reject every open call and wait for the child to end. */
+  async close() {
+    this.#end('Session is closed');
+    await this.#exit;
   }
 }

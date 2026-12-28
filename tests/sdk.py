@@ -212,6 +212,7 @@ def main():
         assert json.loads(run(package, 'node', '--input-type=module', '-e', node, output)) == catalog
         assert run(package, 'node', 'examples/preview.mts').strip() == '42'
         assert run(package, 'node', 'examples/session.mts').strip() == 'one, two'
+        subprocess.run([sys.executable, '-B', Path(__file__).with_name('clients.py').resolve(), package], timeout=300, check=True)
         assert all(item['_meta']['version'] == (3 if item['_meta']['capability'] == 'scene' else 2) for item in catalog)
         print('Extracted CLI, C, Python, Rust, Node, TypeScript and MCP passed', flush=True)
         if DARWIN:
