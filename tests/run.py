@@ -10,6 +10,8 @@ holds       Nothing else runs on the tab in between. Other tabs go on.
 large       An answer stays within 1 MiB.
 clock       A manual Scene clock is stepped between an action and what it leads to.
 breaks      A page that throws, hides events, hangs, navigates, reloads or closes itself.
+together    A role and name, something gone and one part of the page, as steps. A bad word anywhere sends nothing.
+dies        WebKit only. A page whose process ends stops the run at once, and the next run sends nothing.
 human       WebKit only. A person has the tab: reads go on and the first action ends the run.
 direct      The same through the C library and the command line, where nothing is queued.
 mcp         The same over MCP.
@@ -325,6 +327,64 @@ def breaks(s, backend):
         assert told['outcome']=='completed' or (told['stoppedAt']==1 and told['steps'][0]['outcome']=='ambiguous'), told
 
 
+PARTS = ('<section id=one><button id=a>Save</button><p id=p1>Draft</p></section>'
+    '<section id=two><button id=b>Delete</button><button id=c>Save copy</button></section><p id=s></p>')
+def named(name, **more): return dict(act=dict(action='click',target=dict(role='button',name=name),**more))
+
+
+def together(s, backend):
+    opened(s,backend)
+    page(s,PARTS,"""document.getElementById('a').addEventListener('click',()=>setTimeout(()=>{
+        document.getElementById('p1').remove();document.getElementById('s').textContent='Saved'},250));""")
+    gone = dict(condition='selector',value='#p1',timeoutMs=3000,**{'not':True})
+    told = s.ok('preview_run',steps=[named('Save',expect=gone),dict(wait=dict(condition='text',value='Draft',timeoutMs=1000,**{'not':True})),
+        dict(observe=dict(within='#two')),dict(observe=dict(within='#one',compact=True))])
+    assert told['outcome']=='completed' and told['verified'] is True and hits(s)==['a'], told
+    assert told['steps'][0]['outcome']=='verified' and told['steps'][0]['target']['name']=='Save', told
+    two = told['steps'][2]['result']
+    assert sorted(row['name'] for row in two['nodes'] if row.get('role')=='button')==['Delete','Save copy'] and two['truncated'] is False, two
+    # It is gone already, so the same list stops at its first step and sends nothing.
+    again = s.call('preview_run',steps=[named('Save',expect=gone),named('Delete')])
+    assert (again['code'],again['outcome'],again['stoppedAt'])==('operation_failed','stopped',1), again
+    assert again['steps'][0]['outcome']=='rejected' and len(again['steps'])==1 and hits(s)==['a'], again
+    # Two buttons alike stop the run before the second is sent.
+    s.value("document.getElementById('c').textContent='Delete'")
+    twice = s.call('preview_run',steps=[named('Save'),named('Delete'),named('Save')])
+    assert (twice['code'],twice['stoppedAt'])==('ambiguous_target',2) and hits(s)==['a','a'], twice
+    assert [step.get('outcome') for step in twice['steps']]==['dispatched','rejected'], twice
+    for bad in (dict(wait=dict(condition='network_idle',**{'not':True})),dict(act=dict(action='click',locator='#a',target=dict(role='button',name='Save'))),
+            dict(observe=dict(within='#one',sinceSceneId='x')),dict(wait=dict(condition='selector',value='('*40+'a'+')'*40)),
+            dict(act=dict(action='click',target=dict(role='',name='Save')))):
+        refused = s.call('preview_run',steps=[named('Save'),bad])
+        assert refused['code']=='invalid_arguments' and 'steps' not in refused and hits(s)==['a','a'], (bad,refused)
+    key = next(row['nodeKey'] for row in s.ok('scene_query')['nodes'] if row.get('name')=='Delete' and row['tag']=='button')
+    s.value("document.getElementById('two').remove()")
+    dead = s.call('preview_run',steps=[dict(observe=dict(within='scene-node='+key)),named('Save')])
+    assert (dead['code'],dead['stoppedAt'])==('stale_target',1) and hits(s)==['a','a'], dead
+    if backend=='scene':
+        # A selector Scene cannot read stops the run at that step.
+        told = s.call('preview_run',steps=[named('Save',expect=dict(condition='selector',value='a:nth-of-type(2n+1 of .x)')),named('Save')])
+        assert (told['code'],told['stoppedAt'])==('invalid_arguments',1) and told['steps'][0]['outcome']=='rejected' and hits(s)==['a','a'], told
+
+
+def dies():
+    with Session() as s:
+        opened(s,'wk')
+        # WebKit's selector parser runs out of stack, as a hostile page can have it do.
+        die = "document.querySelector(':is('.repeat(60000)+'b'+')'.repeat(60000))"
+        page(s,PARTS,"document.getElementById('b').addEventListener('click',()=>{"+die+"});")
+        start = time.monotonic()
+        told = s.call('preview_run',timeoutMs=20000,steps=[named('Save'),named('Delete',expect=shows('never',15000)),named('Save')])
+        took = time.monotonic()-start
+        assert (told['code'],told['outcome'],told['stoppedAt'])==('process_terminated','stopped',2) and took<8, (took,told)
+        assert [step.get('outcome') for step in told['steps']]==['dispatched','ambiguous'], told
+        after = s.call('preview_run',steps=[named('Save')])
+        assert (after['code'],after['stoppedAt'])==('process_terminated',1) and after['steps'][0]['outcome']=='rejected', after
+        assert s.ok('preview_status')['crashed'] is True
+        s.ok('preview_close')
+        s.quiet()
+
+
 def human():
     with profile() as own, Session() as s:
         opened(s,'wk',profile=own)
@@ -383,8 +443,8 @@ def mcp():
 
 if __name__=='__main__':
     failed = False
-    both = (steps,stops,refuses,times,called_off,holds,large,clock,breaks)
-    for case in (expecting,*both,human,direct,mcp):
+    both = (steps,stops,refuses,times,called_off,holds,large,clock,breaks,together)
+    for case in (expecting,*both,dies,human,direct,mcp):
         if sys.argv[1:] and case.__name__ not in sys.argv[1:]: continue
         for backend in ('scene','wk') if case in both else ('',):
             problem = None
