@@ -5,9 +5,9 @@
 extern id<WKURLSchemeHandler> Assets(NSString *path, BOOL offline);
 void CheckPages(Object args, NSString *script, Reply done);
 
-// Holds playback while nobody is shown the view.
+// Holds playback while nobody is shown the view, unless the tab was opened with media.
 @interface DMRWebView : WKWebView
-@property(readonly) BOOL shown;
+@property(readonly) BOOL plays;
 @end
 
 // Shows nothing a page asks AppKit for while the tab is hidden.
@@ -22,7 +22,7 @@ void CheckPages(Object args, NSString *script, Reply done);
 @property BOOL local;
 @property(strong) NSMutableArray *console, *messages, *network;
 @property(strong) WKNavigation *pending;
-@property BOOL persistent, offscreen, handoff, popups;
+@property BOOL persistent, offscreen, handoff, popups, media;
 // The window only keeps a detached tab rendering and loading media; it is not shown or owned as offscreen.
 @property BOOL mediaHost;
 @property(strong) NSMutableArray *events;

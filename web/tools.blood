@@ -7,7 +7,8 @@ pub fn tools(macos: bool) -> Vec<contract.Tool> {
     if macos {
         handing = "$handing While it is shown the tab answers reads, preview_handoff and preview_close, and refuses the rest with human_control."
         options.push("network")
-        opening = "$opening Use scene for trusted local fixtures, auto for fallback telemetry. A manual clock requires Scene. Network fixtures require an explicit manual Scene tab and never make HTTP requests."
+        options.push("media")
+        opening = "$opening Use scene for trusted local fixtures, auto for fallback telemetry. A manual clock requires Scene. Network fixtures require an explicit manual Scene tab and never make HTTP requests. A tab that is not shown plays no audio or video. Set media to play it anyway, sound included."
     } else { opening = "$opening auto reports a fallback to wk." }
     let acting: Vec<str> = ["tabId", "locator", "x", "y", "text", "clear", "deltaX", "deltaY", "timeoutMs", "native", "key", "modifiers", "path", "value"]
     let action = "Target a CSS locator, aria-ref= ID or x/y. Type takes text and optional clear. Scroll by deltaX/deltaY, or pass only a locator to bring it into view. Key chords use key and modifiers. Select by value. Upload relative to uploadRoot."

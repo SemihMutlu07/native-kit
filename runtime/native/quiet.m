@@ -75,7 +75,10 @@ static void KeepMenus(void) {
 void DMRQuiet(DMRTab *tab, WKWebViewConfiguration *config) {
     WKUserContentController *controller = config.userContentController;
     [controller addScriptMessageHandlerWithReply:tab contentWorld:WKContentWorld.pageWorld name:@"audio"];
-    for (NSString *source in Streaming() ? @[Sound] : @[Sound,Clipboards]) {
+    NSMutableArray *sources = [NSMutableArray array];
+    if (!tab.media) [sources addObject:Sound];
+    if (!Streaming()) [sources addObject:Clipboards];
+    for (NSString *source in sources) {
         [controller addUserScript:[[WKUserScript alloc] initWithSource:source
             injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
     }
@@ -98,24 +101,24 @@ void DMRQuiet(DMRTab *tab, WKWebViewConfiguration *config) {
 @implementation DMRWebView {
     BOOL _held;
 }
-- (BOOL)shown {
+- (BOOL)plays {
     DMRTab *tab = (id)self.UIDelegate;
     // An embedding app that has the view in its own window shows it to a person.
-    return self.window && !(self.window == tab.window && (tab.offscreen || tab.mediaHost));
+    return tab.media || (self.window && !(self.window == tab.window && (tab.offscreen || tab.mediaHost)));
 }
 - (void)viewDidMoveToWindow {
     [super viewDidMoveToWindow];
-    BOOL shown = self.shown;
+    BOOL plays = self.plays;
     // WebKit wants each hold ended once, and a view moves through several hidden windows.
-    if (_held == shown) [self setAllMediaPlaybackSuspended:_held = !shown completionHandler:nil];
-    if (shown) [(DMRTab *)self.UIDelegate answerAudio:nil];
+    if (_held == plays) [self setAllMediaPlaybackSuspended:_held = !plays completionHandler:nil];
+    if (plays) [(DMRTab *)self.UIDelegate answerAudio:nil];
 }
 @end
 
 @implementation DMRTab (Quiet)
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message
         replyHandler:(void (^)(id, NSString *))reply {
-    if (((DMRWebView *)self.web).shown) return reply(@YES,nil);
+    if (((DMRWebView *)self.web).plays) return reply(@YES,nil);
     if (!self.audio) self.audio = [NSMutableArray array];
     [self.audio addObject:reply];
     // Every reply has to be used. A page that keeps asking loses its oldest question.

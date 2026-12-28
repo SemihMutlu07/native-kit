@@ -185,6 +185,9 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
     let expecting = std.json.Cursor.new(r#"{"action":"click","locator":"a","expect":{"condition":"text","value":"Saved"}}"#)
     assert registry.platform_unsupported(false, expecting)? == "expect requires macOS"
     assert registry.platform_unsupported(true, expecting)?.is_empty()
+    let playing = std.json.Cursor.new(r#"{"url":"about:blank","media":true}"#)
+    assert registry.platform_unsupported(false, playing)? == "media requires macOS"
+    assert registry.platform_unsupported(true, playing)?.is_empty()
     // Arguments reach this check before the schema does. Bad shapes name nothing
     // and are left for validation to refuse.
     for item in registry.platform_entries(false) {

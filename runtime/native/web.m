@@ -240,6 +240,7 @@ void Popup(DMRTab *parent, NSURL *url) {
     if (!DMRCanAddTab(child.key)) return;
     child.origin = parent.origin;
     child.persistent = parent.persistent;
+    child.media = parent.media;
     WKWebViewConfiguration *config = parent.web.configuration;
     NSString *hook = config.userContentController.userScripts.firstObject.source;
     config.userContentController = [WKUserContentController new];
@@ -271,6 +272,9 @@ static void Open(NSString *key, Object args, NSString *hook, double timeout, Rep
     // This capability check is stateless. Only the owner thread loads a document.
     Object check = SceneRustCall(@"scene_can_open", args);
     if (check[@"error"]) return done(check);
+    // Scene plays no media, so asking for it is asking for WebKit.
+    if ([check[@"ok"] boolValue] && [args[@"media"] boolValue])
+        check = @{@"ok":@NO, @"reason":@"unsupported_feature", @"detail":@"wk_host_feature_requested"};
     if (![check[@"ok"] boolValue]) {
         if (![requestedBackend isEqual:@"auto"])
             return done(Problem(@"unsupported_backend", check[@"detail"] ?: @"Unsupported Scene option"));
@@ -316,6 +320,7 @@ static void OpenWK(NSString *key, Object args, NSString *hook, double timeout, O
     }
     tab.persistent = args[@"profile"] != nil;
     tab.popups = [args[@"popups"] boolValue];
+    tab.media = [args[@"media"] boolValue];
     tab.uploadRoot = args[@"uploadRoot"];
     tab.downloadDirectory = args[@"downloadDirectory"];
     for (NSString *field in @[@"uploadRoot",@"downloadDirectory"]) {

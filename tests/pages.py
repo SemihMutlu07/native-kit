@@ -6,7 +6,7 @@ denied     Camera, microphone and location are refused with permission.denied. W
 password   An HTTP password request gets no credentials and an auth.required event. A bad certificate fails the load.
 clipboard  No page reads or changes the clipboard of the person at this Mac.
 embedded   In an app that embeds Dormer a page is refused the clipboard, in every frame that has loaded.
-sound      Nothing plays until a handoff window shows the tab, and nothing plays after it.
+sound      Nothing plays until a handoff window shows the tab, and nothing plays after it. With media:true it does.
 handoff    A window that a person is shown keeps its pickers and validation messages.
 refused    A hidden tab gets no picker, and its fields still work.
 covered    A hidden tab keeps drawing, scrolling and taking clicks under the owner's windows. A shown one is
@@ -280,6 +280,27 @@ def sound(call, url, pages):
     after = call.value('state()')
     assert before[1]==after[1] and before[3]==after[3], (before,after)
     call.ok('preview_close')
+    # Asked for, a hidden tab plays as WebKit would, and so does a popup it opens. Still nothing to hear.
+    pages['/link'] = HTML('<a id=b href=/play target=_blank>Play</a>')
+    call.ok('preview_open',url=url+'/play',media=True)
+    call.act('click',native=True)
+    time.sleep(.6)
+    played = call.value('state()')
+    assert played[0] is False and played[1]>0 and played[2]=='running' and played[3]>0 and played[4], played
+    call.ok('preview_close')
+    for media in [True,False]:
+        call.ok('preview_open',url=url+'/link',popups=True,media=media)
+        call.act('click')
+        child = call.event('popup.opened')['tabId']
+        call.act('click',tabId=child)
+        time.sleep(.6)
+        assert (call.value('state()',tabId=child)[1]>0)==media, media
+        call.ok('preview_close',tabId=child)
+        call.ok('preview_close')
+    opened = call.ok('preview_open',url='about:blank',backend='auto',media=True)
+    assert opened['backend']=='wk'
+    call.ok('preview_close')
+    assert call('preview_open',url='about:blank',backend='scene',media=True)['code']=='unsupported_backend'
     assert set(left[0])=={'suspendedfalse'} and left[1]==0, left
 
 
