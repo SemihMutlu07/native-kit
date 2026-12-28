@@ -38,6 +38,8 @@ void DMREnqueue(NSString *domain, NSString *name, Object args, NSString *script)
 void Pump(void);
 uint64_t Store(NSData *data);
 NSData *Encoded(Object result);
+// A Scene answer comes as the engine's bytes. This is what it says, and any other answer as it is.
+Object Decoded(Object result);
 NSView *DMRView(NSString *tab);
 Object PrepareSceneFrames(Object args);
 Object MediaCall(NSString *name, Object args);

@@ -74,12 +74,16 @@ static BOOL DMRCanAddTab(NSString *key) {
         && tabs.count + sceneTabs.count + pendingSceneTabs.count < 32;
 }
 
-static void SubmitSceneCall(NSString *name, Object args, Reply done) {
-    SceneSubmit(^Object { return SceneRustCall(name,args); }, ^(Object result) {
+static void SubmitScene(Object (^operation)(void), Reply done) {
+    SceneSubmit(operation, ^(Object result) {
         // Pending opens may already be queued for the replacement worker.
         if ([result[@"code"] isEqual:@"worker_lost"]) [sceneTabs removeAllObjects];
         done(result);
     });
+}
+
+static void SubmitSceneCall(NSString *name, Object args, Reply done) {
+    SubmitScene(^Object { return SceneRustCall(name,args); }, done);
 }
 
 static void WaitForScene(Object probe, double deadline, Reply done) {
@@ -95,6 +99,33 @@ static void WaitForScene(Object probe, double deadline, Reply done) {
     });
 }
 
+// Scene would wait for the result on the one thread that serves every tab. Look first, act once without
+// expect, then wait as preview_wait_for does. The answers are the ones Scene gives.
+static void ActAndWait(Object args, Reply done) {
+    NSMutableDictionary *probe = [args[@"expect"] mutableCopy], *action = [args mutableCopy];
+    probe[@"tabId"] = args[@"tabId"];
+    probe[@"timeoutMs"] = @0;
+    [action removeObjectForKey:@"expect"];
+    SubmitScene(^Object {
+        Object seen = SceneRustCall(@"preview_wait_for",probe);
+        if (seen[@"error"] && ![seen[@"code"] isEqual:@"timeout"]) return Outcome(seen,@"rejected");
+        // An idle page says nothing about this action, so that alone may hold already.
+        if (!seen[@"error"] && ![probe[@"condition"] isEqual:@"network_idle"])
+            return Outcome(Failure(@"The expected result is already on the page"),@"rejected");
+        return Decoded(SceneRustCall(@"preview_act",action));
+    }, ^(Object sent) {
+        if (sent[@"error"]) return done(sent);
+        double deadline = NSProcessInfo.processInfo.systemUptime + [args[@"expect"][@"timeoutMs"] ?: @15000 doubleValue]/1000;
+        WaitForScene(probe,deadline,^(Object seen) {
+            if (!seen[@"error"]) return done(Outcome(sent,@"verified"));
+            // The event was sent, whatever kept the condition from holding.
+            NSMutableDictionary *told = [Outcome(seen,[seen[@"code"] isEqual:@"cancelled"] ? sent[@"outcome"] : @"timeout") mutableCopy];
+            told[@"scrolled"] = sent[@"scrolled"];
+            done(told);
+        });
+    });
+}
+
 void DispatchScene(NSString *name, Object args, Reply done) {
     if ([name isEqual:@"preview_wait_for"] && (Streaming() || getenv("DORMER_SCENE_WORKER"))) {
         // The tab lane remains reserved, while the worker can serve unrelated tabs.
@@ -103,6 +134,7 @@ void DispatchScene(NSString *name, Object args, Reply done) {
         double deadline = NSProcessInfo.processInfo.systemUptime + [args[@"timeoutMs"] ?: @15000 doubleValue]/1000;
         return WaitForScene(probe,deadline,done);
     }
+    if (args[@"expect"] && (Streaming() || getenv("DORMER_SCENE_WORKER"))) return ActAndWait(args,done);
     NSString *key = args[@"tabId"] ?: @"default";
     NSString *newKey = [name isEqual:@"preview_open"] ? key : args[@"newTabId"];
     if (newKey) {

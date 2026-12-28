@@ -106,6 +106,31 @@ def check_pipeline(env):
         assert close['closed'] == 'fresh' and proc.returncode == 0
 
 
+def check_expect(env):
+    # An action that waits for its result must not hold the worker past its watchdog, nor the other tabs.
+    with subprocess.Popen([BUILD / 'dormer', 'session'], env=env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        def send(i, name, **args):
+            print(json.dumps(dict(v=2, id=i, name=name, arguments=args)), file=proc.stdin, flush=True)
+        def read():
+            reply = json.loads(proc.stdout.readline())
+            return reply['id'], reply['result']
+
+        for tab in ('a', 'b'):
+            send(tab, 'preview_open', tabId=tab, url='about:blank', backend='scene')
+            assert read()[1]['worker']
+        send(1, 'preview_evaluate', tabId='a', expression="""(()=>{document.body.innerHTML='<button>Go</button><p></p>';
+            document.querySelector('button').onclick=()=>setTimeout(()=>{document.querySelector('p').textContent='Saved'},5000)})()""")
+        assert 'error' not in read()[1]
+        send(2, 'preview_act', tabId='a', action='click', locator='button', expect=dict(condition='text', value='Saved'))
+        send(3, 'preview_status', tabId='b')
+        first, later = read(), read()
+        assert first[0] == 3 and 'error' not in first[1], first
+        assert later[0] == 2 and later[1].get('outcome') == 'verified', later
+        proc.stdin.close()
+        assert proc.wait(timeout=8) == 0
+
+
 if __name__ == '__main__':
     if len(sys.argv) == 2:
         print(json.dumps(check(sys.argv[1])))
@@ -128,4 +153,5 @@ if __name__ == '__main__':
                 if engine == 'jsc':
                     assert hashes == reference, [name for name in hashes if reference[name] != hashes[name]]
                     check_pipeline(env)
+                    check_expect(env)
                 print(engine, 'worker checks passed')

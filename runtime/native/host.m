@@ -98,6 +98,13 @@ NSData *Encoded(Object result) {
     return [NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingWithoutEscapingSlashes error:nil];
 }
 
+Object Decoded(Object result) {
+    NSData *data = result[@"dormerEncodedReply"];
+    if (!data) return result;
+    id value = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    return [value isKindOfClass:NSDictionary.class] ? value : Failure(@"Invalid JSON from scene kernel");
+}
+
 static void RunMedia(NSString *name, Object args, Reply done) {
     static dispatch_queue_t worker;
     if (!worker) worker = dispatch_queue_create("dormer.media", DISPATCH_QUEUE_SERIAL);
