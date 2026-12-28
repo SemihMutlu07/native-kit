@@ -136,6 +136,9 @@ void DispatchScene(NSString *name, Object args, Reply done) {
 NSView *DMRView(NSString *tab) { return tabs[tab ?: @"default"].web; }
 DMRTab *DMRTabForKey(NSString *key) { return tabs[key ?: @"default"]; }
 
+// Downloads told to stop whose files are still there.
+static NSUInteger stopping;
+
 @implementation DMRTab
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     if (!message.frameInfo.isMainFrame) return;
@@ -160,6 +163,15 @@ DMRTab *DMRTabForKey(NSString *key) { return tabs[key ?: @"default"]; }
 - (void)dispose {
     _committed = nil;
     ForgetWKScenes(_key);
+    for (NSString *path in _downloads.allKeys) {
+        stopping++;
+        [_downloads[path] cancel:^(NSData *data) {
+            (void)data;
+            [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+            stopping--;
+        }];
+    }
+    [_downloads removeAllObjects];
     DMRCancelTransfers(self);
     [_web stopLoading];
     [_web.configuration.userContentController removeAllScriptMessageHandlers];
@@ -170,6 +182,16 @@ DMRTab *DMRTabForKey(NSString *key) { return tabs[key ?: @"default"]; }
     [tabs removeObjectForKey:_key];
 }
 @end
+
+// The process is about to end. A stopped download removes its file a moment later, so wait for that.
+void DisposeTabs(void) {
+    NSArray<DMRTab *> *all = tabs.allValues;
+    for (DMRTab *tab in all) [tab dispose];
+    double end = NSProcessInfo.processInfo.systemUptime + 2;
+    while (stopping && NSProcessInfo.processInfo.systemUptime < end) Pump();
+    // An upload under way could stage its copy during that wait.
+    for (DMRTab *tab in all) DMRCancelTransfers(tab);
+}
 
 Reply Deadline(double seconds, Reply done) {
     __block Reply pending = done;

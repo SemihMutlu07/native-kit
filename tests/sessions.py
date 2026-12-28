@@ -8,6 +8,7 @@ flood     Cancels for finished, unknown and wrongly typed ids change nothing. Ea
 scene     A queued Scene request is cancelled. A running one finishes and says so.
 mcp       notifications/cancelled does the same over MCP.
 profiles  A profile belongs to one process. It can be listed, and removed once nobody has it.
+leave     End of input, SIGTERM and SIGINT dispose of every tab: no staged upload, no partial download.
 """
 import contextlib
 import http.server
@@ -386,9 +387,75 @@ def profiles():
         a.ok('preview_close')
 
 
+def leave():
+    with site() as url, tempfile.TemporaryDirectory() as directory:
+        root, saved = Path(directory).resolve()/'root', Path(directory).resolve()/'saved'
+        root.mkdir()
+        saved.mkdir()
+        # The host stages a copy in a folder of its own under the user's temporary folder.
+        name = uuid.uuid4().hex+'.txt'
+        (root/'index.html').write_text('<!doctype html><input type=file id=f>')
+        (root/name).write_text('private')
+        staged = lambda: [path for path in Path(os.confstr(65537)).glob('*/'+name)]
+        def opened(s): s.ok('preview_open',url='kit://app/index.html',root=str(root),uploadRoot=str(root))
+        for ending in (None,'closed',signal.SIGTERM,signal.SIGINT):
+            with Session() as s:
+                opened(s)
+                s.ok('preview_act',action='upload_file',locator='#f',path=name)
+                s.ok('preview_open',tabId='d',url=url,downloadDirectory=str(saved))
+                s.ok('preview_act',tabId='d',action='click',locator='#save')
+                end = time.monotonic()+5
+                while not (any(saved.iterdir()) and staged()) and time.monotonic()<end: time.sleep(.05)
+                assert any(saved.iterdir()) and staged(), 'nothing to clean up'
+                start = time.monotonic()
+                if ending is None: s.process.stdin.close()
+                elif ending=='closed':
+                    ending = None
+                    s.start('preview_close',tabId='d')
+                    s.process.stdin.close()
+                else:
+                    # Queued work is not waited for.
+                    for _ in range(3): s.start('preview_evaluate',expression=BUSY,timeoutMs=20000)
+                    time.sleep(.1)
+                    s.process.send_signal(ending)
+                assert s.process.wait(timeout=8)==(-ending if ending else 0), s.process.returncode
+                assert time.monotonic()-start<4, f'{ending} took {time.monotonic()-start:.1f} s'
+            assert not staged(), f'{ending} left a staged upload'
+            assert not list(saved.iterdir()), f'{ending} left a partial download'
+        # During the upload itself, at any point of it.
+        for wait in (0,.01,.03,.06,.1):
+            with Session() as s:
+                opened(s)
+                s.start('preview_act',action='upload_file',locator='#f',path=name)
+                time.sleep(wait)
+                s.process.send_signal(signal.SIGTERM)
+                assert s.process.wait(timeout=5)==-signal.SIGTERM
+            assert not staged(), f'left a staged upload after {wait} s'
+        # A client that dies with a request open takes both ends with it.
+        with subprocess.Popen([CLI,'session'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as gone:
+            def tell(name, **args): print(json.dumps(dict(name=name,arguments=args)),file=gone.stdin,flush=True)
+            for tool, args in [('preview_open',dict(url='kit://app/index.html',root=str(root),uploadRoot=str(root))),
+                    ('preview_act',dict(action='upload_file',locator='#f',path=name))]:
+                tell(tool,**args)
+                assert 'error' not in json.loads(gone.stdout.readline())
+            assert staged(), 'nothing to clean up'
+            tell('preview_evaluate',expression='new Promise(done=>setTimeout(done,300))')
+            gone.stdout.close()
+            gone.stdin.close()
+            gone.wait(timeout=6)
+        assert not staged(), 'a dead client left a staged upload'
+        # A client that reads nothing cannot hold the process.
+        with subprocess.Popen([CLI,'session'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as stuck:
+            stuck.stdin.write(''.join(json.dumps(dict(v=2,id='x'*900,name='preview_status',arguments={}))+'\n' for _ in range(400)))
+            stuck.stdin.flush()
+            time.sleep(.5)
+            stuck.send_signal(signal.SIGTERM)
+            assert stuck.wait(timeout=6)==-signal.SIGTERM
+
+
 if __name__=='__main__':
     failed = False
-    for case in (human,closed,cancel,acts,flood,scene,mcp,profiles):
+    for case in (human,closed,cancel,acts,flood,scene,mcp,profiles,leave):
         if sys.argv[1:] and case.__name__ not in sys.argv[1:]: continue
         problem = None
         try: case()

@@ -23,6 +23,7 @@ static inline NSString *Text(const void *bytes, size_t size) {
 void WebCall(NSString *name, Object args, NSString *script, Reply done);
 void SceneSubmit(Object (^operation)(void), Reply done);
 void SceneShutdown(void);
+void DisposeTabs(void);
 void SceneCall(NSString *name, Object args, NSString *script, Reply done);
 // The session command being carried out, or nil. What it starts later goes on as that command with Resume.
 id Current(void);

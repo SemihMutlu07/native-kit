@@ -1,4 +1,5 @@
 #import "host.h"
+#include <poll.h>
 #include <stdatomic.h>
 #include <unistd.h>
 
@@ -22,6 +23,7 @@ static DMRJob *current;
 static dispatch_semaphore_t space;
 static NSData *ticket, *requestID;
 static BOOL eof, legacy;
+static int stopping;
 static NSUInteger outstanding;
 
 BOOL Streaming(void) { return incoming != nil; }
@@ -162,7 +164,30 @@ static void Reader(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ eof = YES; });
 }
 
+static void Die(int number) {
+    signal(number,SIG_DFL);
+    kill(getpid(),number);
+}
+
+// Clean up between two turns of the main loop. A main thread stuck on a client that does not read
+// gets three seconds.
+static void Catch(int number) {
+    static NSMutableArray *sources;
+    if (!sources) sources = [NSMutableArray array];
+    signal(number,SIG_IGN);
+    dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0);
+    dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,(uintptr_t)number,0,queue);
+    dispatch_source_set_event_handler(source, ^{
+        dispatch_async(dispatch_get_main_queue(), ^{ stopping = number; });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC),queue, ^{ Die(number); });
+    });
+    dispatch_resume(source);
+    [sources addObject:source];
+}
+
 static void Start(void) {
+    Catch(SIGTERM);
+    Catch(SIGINT);
     if (!getenv("DORMER_SYSTEM_DRAWING")) {
         [NSUserDefaults.standardUserDefaults registerDefaults:@{@"WebKitDebugAcceleratedDrawingEnabled":@NO}];
     }
@@ -226,6 +251,10 @@ uint64_t dormer_host_line(void) {
         if (!incoming) Start();
         ticket = nil;
         while (true) {
+            // A client that died with a request open has nobody to read the answer. Writing it would end this process.
+            struct pollfd out = {.fd = STDOUT_FILENO, .events = POLLHUP};
+            if (ready.count && poll(&out,1,0) > 0 && (out.revents & (POLLHUP | POLLERR))) stopping = SIGPIPE;
+            if (stopping) { DisposeTabs(); Die(stopping); }
             if (ready.count) {
                 NSArray *reply = ready.firstObject;
                 [ready removeObjectAtIndex:0];
@@ -240,7 +269,7 @@ uint64_t dormer_host_line(void) {
                 MakeRoom(line);
                 return Store(line);
             }
-            if (eof && !incoming.count && !outstanding) { SceneShutdown(); return 0; }
+            if (eof && !incoming.count && !outstanding) { DisposeTabs(); SceneShutdown(); return 0; }
             if (outstanding) { Pump(); continue; }
             @autoreleasepool {
                 // Drain already queued events before sleeping. The AppKit peek can
