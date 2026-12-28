@@ -22,24 +22,66 @@ priv fn raw(value: std.json.Cursor) -> str {
     std.text.from_utf8_slice(value.raw() ?? b"") ?? ""
 }
 
+/// An error as a client reads it that shows a model only text: what went wrong and how far it got. The
+/// message is cut at 1 KiB and an observation is left out, so that this stays under 16 KiB.
+priv fn problem(parsed: std.json.Cursor) -> str fails { std.json.Bad } {
+    let message = parsed.field("error")?.as_str()?
+    if message.len() > 1024 { message = "${message[0..message.floor_char_boundary(1024)]}..." }
+    let parts: Vec<str> = ["\"error\":${std.json.encode(message)}"]
+    if parsed.get_field("code")? is .Some(code) { parts.push("\"code\":${raw(code)}") }
+    let fields = parsed
+    while fields.next_field()? is .Some(f) {
+        let key = f.key_str()?
+        if key == "steps" {
+            let steps: Vec<str> = []
+            let list = f.value
+            while list.next_elem()? is .Some(step) {
+                let told: Vec<str> = []
+                for name in ["kind", "outcome", "code"] {
+                    if step.get_field(name)? is .Some(value) { told.push("\"$name\":${raw(value)}") }
+                }
+                steps.push("{${std.text.join(told, ",")}}")
+            }
+            parts.push("\"steps\":[${std.text.join(steps, ",")}]")
+        } else if key != "error" && key != "code" {
+            let value = raw(f.value)
+            if value.len() <= 512 { parts.push("\"$key\":$value") }
+        }
+    }
+    "{${std.text.join(parts, ",")}}"
+}
+
+/// The report of a check with its status in front, as a long one may be cut before a model reads it.
+priv fn status_first(response: str) -> str fails { std.json.Bad } {
+    let fields = std.json.Cursor.new(response)
+    let .Some(status) = fields.get_field("status")? else { return response.clone() }
+    let parts: Vec<str> = ["\"status\":${raw(status)}"]
+    while fields.next_field()? is .Some(f) {
+        let key = f.key_str()?
+        if key != "status" { parts.push("${std.json.encode(key)}:${raw(f.value)}") }
+    }
+    "{${std.text.join(parts, ",")}}"
+}
+
 priv fn content(response: str) -> str {
     let parsed = std.json.Cursor.new(response)
-    if (parsed.get_field("error") ?? .None) is .Some(e) {
-        return "{\"isError\":true,\"structuredContent\":$response,\"content\":[{\"type\":\"text\",\"text\":${raw(e)}}]}"
+    if (parsed.get_field("error") ?? .None).is_some() {
+        let told = problem(parsed) ?? r#"{"error":"Unreadable error"}"#
+        return "{\"isError\":true,\"structuredContent\":$response,\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(told)}}]}"
     }
     if (parsed.get_field("screenshot") ?? .None) is .Some(img) {
         if (img.get_field("data") ?? .None) is .Some(payload) {
-            let text = parsed.str_or("text", "PNG capture") ?? "PNG capture"
             let data = raw(payload)
             // Only the payload span belongs to the image. Equal text elsewhere is user data.
             let bytes: [u8] = response
             let start = payload.offset()
             let prefix = std.text.from_utf8_slice(bytes[0..start]) ?? ""
             let suffix = std.text.from_utf8_slice(bytes[start + data.len() .. bytes.len]) ?? ""
-            return "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}},{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":$data}],\"structuredContent\":${prefix}null$suffix}"
+            let told = "${prefix}null$suffix"
+            return "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(told)}},{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":$data}],\"structuredContent\":$told}"
         }
     }
-    "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(response)}}],\"structuredContent\":$response}"
+    "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(status_first(response) ?? response.clone())}}],\"structuredContent\":$response}"
 }
 
 priv fn route(request: std.json.Cursor, id: str, method: str) -> str needs { Native } fails { std.json.Bad } {

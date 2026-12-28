@@ -30,6 +30,30 @@ test "an agent is told the repair loop when it connects, in names that exist" {
     }
 }
 
+test "an error reaches a client that shows only text, and stays short" {
+    let long = "\\u0001é".repeat(4000)
+    let seen = "x".repeat(9000)
+    let extra = "y".repeat(600)
+    let steps = "{\"kind\":\"observe\",\"ms\":3,\"result\":{\"nodes\":\"$seen\"}},{\"kind\":\"act\",\"ms\":1,\"outcome\":\"rejected\",\"code\":\"stale_target\",\"error\":\"$long\"}"
+    let response = "{\"steps\":[$steps],\"clockMs\":16,\"extra\":\"$extra\",\"stoppedAt\":2,\"outcome\":\"stopped\",\"code\":\"stale_target\",\"error\":\"$long\"}"
+    let result = std.json.Cursor.new(kit.finish("1", response, true)).field("result")?
+    assert result.field("isError")?.as_bool()?
+    let text = result.field("content")?.index(0)?.field("text")?.as_str()?
+    assert text.len() < 16384 && text.starts_with("{\"error\":\"")
+    let told = std.json.Cursor.new(text)
+    assert told.field("code")?.as_str()? == "stale_target" && told.field("outcome")?.as_str()? == "stopped"
+    assert told.field("stoppedAt")?.as_u64()? == 2 && told.field("clockMs")?.as_u64()? == 16
+    assert told.field("error")?.as_str()?.ends_with("...") && told.get_field("extra")?.is_none()
+    assert (std.text.from_utf8_slice(told.field("steps")?.raw()?) ?? "") == r#"[{"kind":"observe"},{"kind":"act","outcome":"rejected","code":"stale_target"}]"#
+}
+
+test "the text of a check begins with its status and loses nothing" {
+    let response = r#"{"issues":[{"status":"x"}],"warnings":[],"status":"fail","pages":1}"#
+    let result = std.json.Cursor.new(kit.finish("1", response, true)).field("result")?
+    assert result.field("content")?.index(0)?.field("text")?.as_str()? == r#"{"status":"fail","issues":[{"status":"x"}],"warnings":[],"pages":1}"#
+    assert result.get_field("isError")?.is_none()
+}
+
 test "MCP removes only the inline payload and preserves equal strings and session bytes" {
     let response = r#"{"title":"café","text":"YWJj","screenshot":{"width":3,"data": "YWJj","mimeType":"image/png","height":2},"other":{"data":"YWJj"}}"#
     let reply = kit.finish("1", response, true)
@@ -39,6 +63,7 @@ test "MCP removes only the inline payload and preserves equal strings and sessio
     assert fields.field("text")?.as_str()? == "YWJj"
     assert fields.field("other")?.field("data")?.as_str()? == "YWJj"
     assert result.field("content")?.index(1)?.field("data")?.as_str()? == "YWJj"
+    assert result.field("content")?.index(0)?.field("text")?.as_str()? == (std.text.from_utf8_slice(fields.raw()?) ?? "")
     assert kit.finish("", response, false) == response
 }
 
