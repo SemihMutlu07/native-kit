@@ -1,5 +1,19 @@
 namespace kit
 
+/// What an agent is told when it connects. The tools it names exist on macOS only.
+priv fn instructions() -> str {
+    r#"Dormer checks local web builds in WebKit. Read status and outcome in every answer: an answer without error is not a pass.
+
+To repair a defect:
+1. Call preview_check with path and a new directory. It saves report.json there. Each issue has an id.
+2. Call preview_check with that report as replay, minimize true and another new directory. It saves shorter cases in repro.json.
+3. In a shell, run dormer debug BUILD --replay report.json --issue ID --json. It opens the finding on a Scene timeline. Scene is another engine, so use it to investigate and not to judge.
+4. Keep a copy of the old build. Edit the app and build it again.
+5. Call preview_check with report.json as replay. Read the verdict of each row in replayed: reproduced, not_reproduced, target_missing or unreached. Only not_reproduced means that the finding did not happen again.
+6. Call preview_check without replay to look for new failures.
+7. Call preview_compare with the old build as baseline and the new one as path. A difference has status fail and may be what you intended."#
+}
+
 priv fn failure(id: str, code: i32, message: str) -> str {
     "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}"
 }
@@ -36,7 +50,8 @@ priv fn route(request: std.json.Cursor, id: str, method: str) -> str needs { Nat
                 "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" => version.clone(),
                 _ => "2025-06-18",
             }
-            "{\"protocolVersion\":\"$selected\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"dormer\",\"version\":\"2.0.0\"}}"
+            let guide = if std.os.macos() { ",\"instructions\":${std.json.encode(instructions())}" } else { "" }
+            "{\"protocolVersion\":\"$selected\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"dormer\",\"version\":\"2.0.0\"}$guide}"
         },
         "ping" => "{}",
         "tools/list" => "{\"tools\":${catalog()}}",
