@@ -32,21 +32,16 @@ extern void dormer_scene_last_error(uint8_t *out, size_t cap, size_t *out_len);
 static DMRSceneThread *worker;
 
 void SceneSubmit(Object (^operation)(void), Reply done) {
-    if (!Streaming()) return done(operation());
-    if (!worker) {
-        worker = [DMRSceneThread new];
-        worker.name = @"dormer.scene";
-        worker.stackSize = 4 * 1024 * 1024;
-        worker.qualityOfService = NSQualityOfServiceUserInitiated;
-        [worker start];
-    }
-    dispatch_block_t job = ^{
-        Object result;
-        @try { result = operation(); }
-        @catch (NSException *e) { result = Failure(e.reason); }
-        dispatch_async(dispatch_get_main_queue(), ^{ done(result); });
-    };
-    [worker performSelector:@selector(execute:) onThread:worker withObject:job waitUntilDone:NO];
+    HandOver(operation, done, ^(dispatch_block_t work) {
+        if (!worker) {
+            worker = [DMRSceneThread new];
+            worker.name = @"dormer.scene";
+            worker.stackSize = 4 * 1024 * 1024;
+            worker.qualityOfService = NSQualityOfServiceUserInitiated;
+            [worker start];
+        }
+        [worker performSelector:@selector(execute:) onThread:worker withObject:work waitUntilDone:NO];
+    });
 }
 
 void SceneShutdown(void) {

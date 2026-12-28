@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bench'))
 from frames import exact
 
 DARWIN = sys.platform == 'darwin'
-MAC_ONLY = {'preview_check', 'preview_compare', 'tab_fork', 'clock_step', 'scene_query', 'scene_diff',
+MAC_ONLY = {'preview_check', 'preview_compare', 'preview_profiles', 'tab_fork', 'clock_step', 'scene_query', 'scene_diff',
             'scene_audit', 'scene_render', 'scene_timeline', 'scene_seek', 'scene_motion', 'scene_export', 'scene_experiment'}
 
 
@@ -189,6 +189,9 @@ def browser(call, directory, url):
     assert evaluate('document.cookie') == 'kit=yes'
     evaluate("document.cookie='kit=; max-age=0; path=/'")
     call('preview_close')
+    if DARWIN:
+        assert call('preview_profiles',remove=profile) == {'removed':profile}
+        assert profile not in call('preview_profiles')['profiles']
     call('preview_open',url=url,open=True)
     assert call('preview_status')['visible'] and not call('preview_cookies')['cookies']
     call('preview_close')
@@ -737,22 +740,26 @@ def linux_scene(server, tmp, url):
         server.call('preview_close')
     print('Linux catalog, same-document navigation and wheel distances passed')
 def detached_media(call, root, url):
-    # A default tab is detached, but its view still sits in a hidden window so media can load.
-    tone = Path(root)/'tone.wav'
-    run('ffmpeg','-v','error','-y','-f','lavfi','-i','sine=frequency=440','-t','3',str(tone))
+    # A default tab is detached, but its view still sits in a hidden window so media can load. It plays there only
+    # when the caller asked for media. The track is silent.
+    track = Path(root)/'silent.wav'
+    run('ffmpeg','-v','error','-y','-f','lavfi','-i','anullsrc=r=8000:cl=mono','-t','3',str(track))
     (Path(root)/'audio.html').write_text('<audio id="a"></audio>')
-    opened = call('preview_open', url=url+'audio.html')
-    assert not opened['visible'] and not opened['offscreen'], opened
-    call('preview_evaluate', expression='(()=>{const a=document.getElementById("a");a.src="tone.wav";a.play();return 1})()')
-    call('preview_wait_for', condition='text', value='never-there', timeoutMs=1500, fail=True)
-    state = json.loads(call('preview_evaluate', expression='(()=>{const a=document.getElementById("a");return JSON.stringify([a.paused,a.currentTime,a.readyState])})()')['value'])
-    assert state[0] is False and state[1] > 0.5 and state[2] >= 3, state
-    status = call('preview_status')
-    assert not status['visible'] and not status['offscreen'], status
-    call('preview_close')
-    tone.unlink()
+    for media in (False,True):
+        opened = call('preview_open', url=url+'audio.html', **(dict(media=True) if media else {}))
+        assert not opened['visible'] and not opened['offscreen'], opened
+        call('preview_evaluate', expression='(()=>{a.src="silent.wav";a.play().then(()=>window.said="played",e=>window.said=e.name);return 1})()')
+        call('preview_wait_for', condition='text', value='never-there', timeoutMs=1500, fail=True)
+        said, paused, time_, ready = call('preview_evaluate', expression='[said,a.paused,a.currentTime,a.readyState]')['value']
+        assert ready >= 3, ready
+        if media: assert said == 'played' and paused is False and time_ > 0.5, (said,paused,time_)
+        else: assert (said,paused,time_) == ('NotAllowedError',True,0), (said,paused,time_)
+        status = call('preview_status')
+        assert not status['visible'] and not status['offscreen'], status
+        call('preview_close')
+    track.unlink()
     (Path(root)/'audio.html').unlink()
-    print('Detached tab loads and plays media passed')
+    print('Detached tab loads media and plays it only on request passed')
 
 
 def main():
@@ -798,7 +805,7 @@ def main():
                 movie_concurrency(tmp)
             else:
                 linux_scene(server, tmp, url)
-            assert len(server.tools) == (37 if DARWIN else 24) and server.used == server.tools, server.tools-server.used
+            assert len(server.tools) == (38 if DARWIN else 24) and server.used == server.tools, server.tools-server.used
             print(f'All {len(server.tools)} MCP tools passed')
 
 

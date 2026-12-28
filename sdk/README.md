@@ -156,6 +156,7 @@ Every `preview_act` answer carries `outcome`. Read it before sending anything ag
 | `verified` | The event was sent and the condition in `expect` then held. | No. |
 | `timeout` | The event was sent and the condition did not hold in time. | Look at the page first. |
 | `ambiguous` | The event was handed over and nothing says whether it arrived. | Look at the page first. |
+| `cancelled` | It was called off before it began. Nothing was sent. | Yes. |
 
 A success also carries `target` with the `tag`, `role` and `name` of the element acted on, and its `nodeKey` where the engine has one. Compare it with what you meant to act on. A page scroll has no `target`.
 
@@ -165,7 +166,7 @@ A pointer action needs its target on top at the point it acts on. A target under
 
 Both engines bring a target into view before a click, a double click, a right click, a hover or typing. In Scene a click or typing moves focus first, with `blur`, `focusout`, `focus` and `focusin`. A click then checks a checkbox, moves a radio choice or follows a label to its control, with `input` and `change`, and a handler that cancels the click undoes it.
 
-`ambiguous` comes from WebKit's native input, which answers nothing: an event the page script did not see arrive within 150 ms, a click whose `mouseup` landed off the target, a point inside a frame, an upload whose file chooser never opened, or a script answer lost to a navigation. A Scene worker lost after the call was handed over answers `ambiguous` too.
+`ambiguous` comes from WebKit's native input, which answers nothing: an event the page script did not see arrive within 150 ms, a click whose `mouseup` landed off the target, a point inside a frame, an upload whose file chooser never opened, or a script answer lost to a navigation. A Scene worker lost after the call was handed over answers `ambiguous` too. An action called off while it runs answers code `cancelled` with the `outcome` it had reached: `dispatched` during its `expect` wait, `failed` for native input whose event was not sent, and `ambiguous` for a page script still running.
 
 Limits to know:
 
@@ -198,6 +199,10 @@ Each line produces one JSON object. The middle reply is `{"value":42}`. On `{"er
 
 Send `{"v":2,"id":7,"name":"preview_status","arguments":{"tabId":"demo"}}`. Read `{"v":2,"id":7,"result":{...}}` and check `result.error` and `result.code`. Use a unique number or string for each outstanding request. Results can arrive out of order. Runtime operations on one tab share a queue, media jobs share a worker and up to 32 commands can be outstanding. Validation errors can return immediately. MCP uses its own JSON-RPC IDs. The catalog carries `_meta.version` and `_meta.capability`.
 
+On macOS, send `{"v":2,"cancel":7}` to call off request 7. The line has no answer of its own. Request 7 answers `cancelled` at once and its tab is free for the next command. An id that is unknown or finished is ignored, and `7` and `"7"` are two ids. Over MCP send `notifications/cancelled` with `requestId`. A page script that is already running cannot be stopped. A Scene or media call that has begun finishes and gives its own answer. A cancelled capture or snapshot with `output` can still write its file. Linux ignores a cancel line.
+
+Closing stdin, SIGTERM and SIGINT close every tab and delete staged uploads and partial downloads before the process ends. A main thread stuck on a client that does not read gets three seconds and then ends without that cleanup.
+
 ### Browser actions
 
 - By default the view is detached. For background input use `offscreen:true` to attach it to a transparent window. `open:true` requests a visible window instead. Desktop hosts own their activation policy and attached views.
@@ -205,7 +210,14 @@ Send `{"v":2,"id":7,"name":"preview_status","arguments":{"tabId":"demo"}}`. Read
 - Background clicks, double clicks, key presses and wheel events use the responder chain. `native:true` also creates a backing window for a detached view. `type`, `select_option`, `right_click` and default `hover` use DOM events. `press_key` accepts Enter, Tab, Space, Escape or ArrowLeft/Right/Up/Down and `modifiers` such as `Shift+Command`.
 - `preview_wait_for` takes `condition` of `selector`, `text`, `url` with `value`, or `network_idle` for a 300 ms quiet interval based on the main document, fetch/XHR and resource timing. Use `timeoutMs` from 100 to 60000. `safari:true` sets a desktop Safari UA. `blockAssets:true` blocks images, fonts, media and a small set of ad/tracker URL patterns.
 - With `popups:true`, permitted GET links targeting a new window open a separate tab. Read `popup.opened` from `preview_events` on the parent. Pass an absolute `downloadDirectory` to save downloads under generated names. Read `download.finished` for the path. For `upload_file`, configure `uploadRoot` and `lockOrigin:true` or a local root, then provide a file input locator and a single regular filename up to 16 MiB. Close the tab to release staged copies.
-- Use a dedicated UUID `profile` for persistent state. `preview_handoff` with `show:true` reveals that tab for the operator. `show:false` returns the same view to the background. Cookie writes accept a `cookies` map of `dormer_test_` preferences on ephemeral 127.0.0.1 fixtures only. Keep authentication in WebKit and restrict access to sensitive tools in the host.
+- A hidden tab keeps drawing and taking input while other windows cover it. It plays no audio or video unless you open it with `media:true`: `play()` rejects with `NotAllowedError` and an `AudioContext` stays suspended until `preview_handoff` shows the tab. Speech is always off. With `media:true` the tab plays as soon as the page asks, sound included.
+- A page never waits for a person. `alert`, `confirm` and `prompt` are answered at once: acknowledged, false and null. Camera, microphone and location are denied, and an HTTP password prompt is cancelled, so the 401 page loads. Read `dialog`, `permission.denied` and `auth.required` from `preview_events`. Page text in an event is clipped to 200 characters. `beforeunload` cannot hold a tab and has no event.
+- In a session, pages copy and paste on a clipboard of their own, never yours. Menus, date and colour pickers, suggestions and validation bubbles do not open in a hidden tab. Use `select_option` and `type` there.
+- `preview_events` keeps 200 events for a tab. When more pile up, the oldest go and the next read carries `dropped` with their number.
+- Use a dedicated UUID `profile` for persistent state. One process can have a profile open at a time, and another gets `profile_in_use`. `preview_profiles` lists the profiles, and `{"remove":"<uuid>"}` deletes one that is not open.
+- While `preview_handoff` shows the tab, it belongs to the person: actions, navigation, evaluation, messages, cookie writes and resizing answer `human_control`, and `preview_act` adds `outcome: "rejected"`. Reads, `preview_handoff` and `preview_close` still work. If the person closes the window, the tab goes back to the background and `preview_events` carries `handoff.closed`.
+- Limits of all this: the clipboard, menu and picker guards apply to a session and switch off while the app is active, which is when a person is using a handoff window. An embedding app gets a page script that refuses clipboard calls and no menu guard. A frame whose first document has not loaded yet can start an `AudioContext`. Nothing caps the memory or CPU of WebKit's own processes, the size of a download or the number of profiles, and a crashed page is reported only as `process.terminated`. Ending the session closes a shown handoff window. Linux has none of these guards or events: its handoff blocks nothing and can take focus, and it has no `media` option and no `preview_profiles`.
+- `preview_handoff` with `show:true` reveals that tab for the operator. `show:false` returns the same view to the background. Cookie writes accept a `cookies` map of `dormer_test_` preferences on ephemeral 127.0.0.1 fixtures only. Keep authentication in WebKit and restrict access to sensitive tools in the host.
 
 ## Scene backend
 
@@ -345,6 +357,7 @@ Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)`
 | `preview_back`, `preview_forward`, `preview_reload`, `preview_handoff` | Tab status including `offscreen`, `visible` and `handoff` |
 | `preview_events` | Drains up to 200 `events` with `v`, `tabId`, `type` and `data`. See `TabEvent` in `lib/index.d.mts` |
 | `preview_close` | `closed` with the released ID |
+| `preview_profiles` | `profiles` with lowercase UUIDs, or `removed` with the deleted one |
 | `media_probe` | `type`, `width`, `height` and image `frames` or video `duration`, `fps`, `codec`, `audioTracks` |
 | `media_transcode`, `image_thumbnails` | Transcode returns `output`, `codec`, `hardware` and, for Scene inputs, `frames`. A supplied audio track adds `audioTracks`. Thumbnails returns `paths` |
 | `scene_query` | `sceneId`, `tabId`, `frameSeq`, `clockMs`, `clockMode`, `viewport`, `rasterized`, `capability`, flat `nodes` arena |

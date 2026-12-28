@@ -86,7 +86,8 @@ def footprint(pid):
 def outside(pid, backend):
     # Sampled by another process: no activation, no visible window, then the front app, pointer and clipboard count.
     # A Scene session is not an AppKit application, so there is nothing for the probe to sample.
-    if backend!='wk' or not PROBE.exists(): return None
+    if backend!='wk': return None
+    assert PROBE.exists(), 'Run make probes first'
     probe = subprocess.run([PROBE,str(pid)],capture_output=True,text=True)
     return probe.stdout.split() if probe.returncode==0 else 'visible or active'
 

@@ -16,7 +16,7 @@ bench: all
 phase1 bench:
 	BLOOD="$(BLOOD)" python3 -B bench/run.py
 # Model-free tasks, payload bytes and latency. Needs no rival browsers.
-bench-core: all
+bench-core: all $(if $(filter Darwin,$(UNAME)),probes)
 	python3 -B bench/core.py --save
 clean:
 	rm -rf build runtime/build
@@ -70,13 +70,21 @@ test-check: all
 	python3 -B tests/compare.py
 	python3 -B tests/identity.py
 	python3 -B tests/actions.py
+	python3 -B tests/sessions.py
 test-audio: all
 	python3 -B tests/audio.py
-test: test-scene test-check test-audio
+# What watches a session from outside, and what tells a test from inside it which window is key.
+probes:
+	mkdir -p build
 	clang -fobjc-arc -Wall -Wextra -Werror tests/background.m -framework AppKit -framework CoreGraphics -o build/background
+	clang -fobjc-arc -Wall -Wextra -Werror -dynamiclib tests/quiet.m -framework AppKit -o build/quiet.dylib
+test-quiet: all probes
+	python3 -B tests/pages.py
+	python3 -B tests/quiet.py
+test: test-scene test-check test-audio test-quiet
 	python3 tests/integration.py
 # Opt-in renderer verification. Default build stays independent of wgpu.
-.PHONY: test-metal test-react test-wpt test-leaks test-check test-audio
+.PHONY: test-metal test-react test-wpt test-leaks test-check test-audio test-quiet probes
 test-metal:
 	$(MAKE) GPU=1 adapters
 	$(CARGO) test --manifest-path engine/Cargo.toml --locked -p scene-gpu --features vello -j$(JOBS)

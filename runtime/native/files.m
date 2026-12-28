@@ -5,9 +5,42 @@
 // Referenced from the lifecycle unit so static consumers pull in the delegate category.
 void DMRCancelTransfers(DMRTab *tab) { [tab cancelTransfers]; }
 
+// Text from a page or a server, short enough for an event. Half a surrogate pair would not survive as JSON.
+NSString *Clip(NSString *text) {
+    if (text.length > 200) text = [text substringToIndex:200];
+    NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:YES];
+    return bytes ? [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding] : @"";
+}
+
 @implementation DMRTab (Files)
+// Nobody is there to answer, so a page never waits. The caller reads what was asked and answered.
+- (void)asked:(NSString *)kind message:(NSString *)message answer:(id)answer {
+    [self event:@"dialog" data:@{@"kind":kind,@"message":Clip(message),@"answer":answer}];
+}
+- (void)webView:(WKWebView *)view runJavaScriptAlertPanelWithMessage:(NSString *)message
+        initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))complete {
+    [self asked:@"alert" message:message answer:@YES];
+    complete();
+}
+- (void)webView:(WKWebView *)view runJavaScriptConfirmPanelWithMessage:(NSString *)message
+        initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))complete {
+    [self asked:@"confirm" message:message answer:@NO];
+    complete(NO);
+}
+- (void)webView:(WKWebView *)view runJavaScriptTextInputPanelWithPrompt:(NSString *)prompt defaultText:(NSString *)text
+        initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSString *))complete {
+    [self asked:@"prompt" message:prompt answer:NSNull.null];
+    complete(nil);
+}
 - (void)webView:(WKWebView *)view requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
         initiatedByFrame:(WKFrameInfo *)frame type:(WKMediaCaptureType)type decisionHandler:(void (^)(WKPermissionDecision))decide {
+    NSString *kind = type == WKMediaCaptureTypeCamera ? @"camera" : type == WKMediaCaptureTypeMicrophone ? @"microphone" : @"camera_and_microphone";
+    [self event:@"permission.denied" data:@{@"kind":kind}];
+    decide(WKPermissionDecisionDeny);
+}
+- (void)webView:(WKWebView *)view requestGeolocationPermissionForOrigin:(WKSecurityOrigin *)origin
+        initiatedByFrame:(WKFrameInfo *)frame decisionHandler:(void (^)(WKPermissionDecision))decide {
+    [self event:@"permission.denied" data:@{@"kind":@"geolocation"}];
     decide(WKPermissionDecisionDeny);
 }
 - (void)acceptDownload:(WKDownload *)download {
@@ -37,13 +70,8 @@ void DMRCancelTransfers(DMRTab *tab) { [tab cancelTransfers]; }
     }
     [self event:@"download.failed" data:Failure(error.localizedDescription)];
 }
+// Downloads are stopped by dispose, which waits for them.
 - (void)cancelTransfers {
-    for (NSString *path in self.downloads.allKeys) {
-        WKDownload *download = self.downloads[path];
-        download.delegate = nil;
-        [download cancel:^(NSData *data) { (void)data; [NSFileManager.defaultManager removeItemAtPath:path error:nil]; }];
-    }
-    [self.downloads removeAllObjects];
     for (NSURL *url in self.uploads) [NSFileManager.defaultManager removeItemAtURL:url error:nil];
 }
 - (Object)prepareUpload:(NSString *)name {

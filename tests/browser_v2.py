@@ -153,7 +153,8 @@ def browser_v2(server, root, url):
     assert call('preview_reload')['url']==url+'index.html'
     call('preview_handoff',show=True,fail=True)
     call('preview_close')
-    call('preview_open',url=url,profile=str(uuid.uuid4()),blockAssets=True)
+    profile = str(uuid.uuid4())
+    call('preview_open',url=url,profile=profile,blockAssets=True)
     assert not evaluate('fetch("/tracker/data").then(()=>true,()=>false)')
     evaluate('window.preserved=42')
     assert call('preview_handoff',show=True)['visible']
@@ -163,6 +164,7 @@ def browser_v2(server, root, url):
     assert [e['type'] for e in call('preview_events')['events']][-2:]==['handoff.shown','handoff.hidden']
     assert evaluate('window.preserved')==42
     call('preview_close')
+    if 'preview_profiles' in server.tools: call('preview_profiles',remove=profile)
     print('Background focus, trusted input, marked DOM, scoped files, preferences and handoff passed')
 
 

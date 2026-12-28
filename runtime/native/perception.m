@@ -16,14 +16,17 @@ void PageScript(DMRTab *tab, NSString *body, Object args, BOOL isolated, Reply d
 void WaitFor(DMRTab *tab, Object args, NSString *script, double expiry, BOOL patient, Reply done) {
     if (NSProcessInfo.processInfo.systemUptime >= expiry) return done(Problem(@"timeout",@"Condition timed out"));
     __block BOOL asked = YES;
+    __block __weak dispatch_block_t mine;
+    // Whoever waits clears committed when the wait is over, and a later wait sets its own.
     dispatch_block_t again = ^{
-        if (asked) WaitFor(tab,args,script,expiry,patient,done);
+        if (asked && tab.committed == mine) WaitFor(tab,args,script,expiry,patient,done);
         asked = NO;
     };
+    mine = again;
     // WebKit can drop the answer of a document that another replaces. Ask the new one.
     tab.committed = again;
     PageScript(tab,script,args,![args[@"condition"] isEqual:@"network_idle"],^(Object result) {
-        if (!asked) return;
+        if (!asked || tab.committed != again) return;
         if (result[@"error"] ? patient : ![result[@"value"] boolValue])
             return dispatch_after(dispatch_time(DISPATCH_TIME_NOW,40*NSEC_PER_MSEC),dispatch_get_main_queue(),again);
         asked = NO;

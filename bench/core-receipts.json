@@ -1,8 +1,8 @@
 {
- "utc": "2026-12-27T23:36:25Z",
+ "utc": "2026-12-28T02:40:18Z",
  "trials": 5,
- "cli_sha256": "ac3a7df74d6a6a38e1937b0c08cd0f99eb252c6381b6db78b7d590ae0f4d610a",
- "commit": "41344fde5e6969c2b759374cb5889947ce6e1c0d",
+ "cli_sha256": "053ff9e45c8c8f9dd8e4a1147bc6cff4e5bc79aaaedffb58a0f6e253875c241a",
+ "commit": "fda5e328c94e96254424ff2dc4f1178b785f4b20",
  "scene": {
   "tasks": {
    "click": {
@@ -93,17 +93,17 @@
    }
   },
   "medianMs": {
-   "clock_step": 0.48,
-   "preview_act": 0.43,
-   "preview_close": 0.28,
-   "preview_evaluate": 0.09,
-   "preview_open": 5.01,
-   "preview_snapshot": 0.14,
-   "preview_status": 0.16,
-   "scene_query": 0.08,
-   "scene_seek": 2.98
+   "clock_step": 0.52,
+   "preview_act": 0.47,
+   "preview_close": 0.3,
+   "preview_evaluate": 0.13,
+   "preview_open": 4.92,
+   "preview_snapshot": 0.16,
+   "preview_status": 0.19,
+   "scene_query": 0.11,
+   "scene_seek": 2.82
   },
-  "hostPeakBytes": 6193776,
+  "hostPeakBytes": 6095376,
   "sameHashesEveryTrial": true,
   "seekRestoresHash": true
  },
@@ -149,63 +149,63 @@
   "payloadBytes": {
    "article": {
     "snapshot": 5635,
-    "full": 6862,
-    "compact": 3851,
-    "patch": 591
+    "full": 6840,
+    "compact": 3833,
+    "patch": 587
    },
    "cards": {
     "snapshot": 4887,
-    "full": 7830,
-    "compact": 4018,
-    "patch": 586
+    "full": 7806,
+    "compact": 3995,
+    "patch": 582
    },
    "form": {
     "snapshot": 7068,
-    "full": 9345,
+    "full": 9344,
     "compact": 5226,
     "patch": 595
    },
    "nav": {
     "snapshot": 6485,
-    "full": 6211,
-    "compact": 3386,
-    "patch": 583
+    "full": 6192,
+    "compact": 3367,
+    "patch": 579
    },
    "report": {
-    "snapshot": 6353,
+    "snapshot": 6351,
     "full": 12565,
     "compact": 6963,
     "patch": 593
    },
    "settings": {
-    "snapshot": 6345,
-    "full": 9929,
+    "snapshot": 6309,
+    "full": 9928,
     "compact": 4943,
     "patch": 584
    },
    "table": {
     "snapshot": 2714,
-    "full": 8734,
+    "full": 8730,
     "compact": 4673,
     "patch": 589
    },
    "todo": {
     "snapshot": 5470,
-    "full": 7360,
-    "compact": 3944,
-    "patch": 584
+    "full": 7288,
+    "compact": 3875,
+    "patch": 572
    }
   },
   "medianMs": {
-   "preview_act": 0.61,
-   "preview_close": 2.13,
-   "preview_evaluate": 0.28,
-   "preview_open": 66.82,
-   "preview_snapshot": 1.16,
-   "preview_wait_for": 123.8,
-   "scene_query": 1.75
+   "preview_act": 0.8,
+   "preview_close": 2.7,
+   "preview_evaluate": 0.34,
+   "preview_open": 59.49,
+   "preview_snapshot": 1.39,
+   "preview_wait_for": 123.86,
+   "scene_query": 1.57
   },
-  "hostPeakBytes": 20579456,
+  "hostPeakBytes": 20513824,
   "interference": [
    {
     "hiddenAndInactive": true,

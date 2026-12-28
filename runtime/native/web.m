@@ -88,8 +88,9 @@ static void WaitForScene(Object probe, double deadline, Reply done) {
             return done(result);
         double left = deadline - NSProcessInfo.processInfo.systemUptime;
         if (left <= 0) return done(result);
+        id job = Current();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,MIN(0.016,left)*NSEC_PER_SEC),dispatch_get_main_queue(), ^{
-            WaitForScene(probe,deadline,done);
+            Resume(job, ^{ WaitForScene(probe,deadline,done); });
         });
     });
 }
@@ -135,6 +136,9 @@ void DispatchScene(NSString *name, Object args, Reply done) {
 NSView *DMRView(NSString *tab) { return tabs[tab ?: @"default"].web; }
 DMRTab *DMRTabForKey(NSString *key) { return tabs[key ?: @"default"]; }
 
+// Downloads told to stop whose files are still there.
+static NSUInteger stopping;
+
 @implementation DMRTab
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     if (!message.frameInfo.isMainFrame) return;
@@ -144,11 +148,15 @@ DMRTab *DMRTabForKey(NSString *key) { return tabs[key ?: @"default"]; }
     if ([message.name isEqual:@"diagnostics"]) Append(_console, body);
     else if (_local && Local(message.frameInfo.request.URL)) Append(_messages, body);
 }
+- (void)record:(Object)event {
+    _dropped += _events.count >= 200;
+    Append(_events,event);
+}
 - (void)event:(NSString *)type data:(Object)data {
-    Append(_events,@{@"type":type,@"tabId":_key,@"data":data,@"v":@2});
+    [self record:@{@"type":type,@"tabId":_key,@"data":data,@"v":@2}];
 }
 - (void)eventV3:(NSString *)type data:(Object)data {
-    Append(_events,@{@"type":type,@"tabId":_key,@"data":data,@"v":@3});
+    [self record:@{@"type":type,@"tabId":_key,@"data":data,@"v":@3}];
 }
 - (Object)status {
     return @{@"tabId":_key, @"url":_web.URL.absoluteString ?: @"", @"title":_web.title ?: @"",
@@ -159,7 +167,17 @@ DMRTab *DMRTabForKey(NSString *key) { return tabs[key ?: @"default"]; }
 - (void)dispose {
     _committed = nil;
     ForgetWKScenes(_key);
+    for (NSString *path in _downloads.allKeys) {
+        stopping++;
+        [_downloads[path] cancel:^(NSData *data) {
+            (void)data;
+            [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+            stopping--;
+        }];
+    }
+    [_downloads removeAllObjects];
     DMRCancelTransfers(self);
+    [self answerAudio:@"Closed"];
     [_web stopLoading];
     [_web.configuration.userContentController removeAllScriptMessageHandlers];
     _web.navigationDelegate = nil;
@@ -170,16 +188,29 @@ DMRTab *DMRTabForKey(NSString *key) { return tabs[key ?: @"default"]; }
 }
 @end
 
+// The process is about to end. A stopped download removes its file a moment later, so wait for that.
+void DisposeTabs(void) {
+    NSArray<DMRTab *> *all = tabs.allValues;
+    for (DMRTab *tab in all) [tab dispose];
+    double end = NSProcessInfo.processInfo.systemUptime + 2;
+    while (stopping && NSProcessInfo.processInfo.systemUptime < end) Pump();
+    // An upload under way could stage its copy during that wait.
+    for (DMRTab *tab in all) DMRCancelTransfers(tab);
+}
+
 Reply Deadline(double seconds, Reply done) {
     __block Reply pending = done;
+    id job = Current();
     Reply finish = ^(Object result) {
         Reply callback = pending;
         pending = nil;
-        if (callback) callback(result);
+        if (callback) Resume(job, ^{ callback(result); });
     };
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,seconds*NSEC_PER_SEC),dispatch_get_main_queue(), ^{
         if (pending) finish(Problem(@"timeout",@"Operation timed out"));
     });
+    // A cancel is a deadline that comes early.
+    OnCancel(job,finish);
     return finish;
 }
 
@@ -200,7 +231,8 @@ static void Configure(DMRTab *tab, WKWebViewConfiguration *config, NSRect rect, 
     if (tab.local) [controller addScriptMessageHandler:tab name:@"native"];
     [controller addScriptMessageHandler:tab name:@"diagnostics"];
     [controller addUserScript:[[WKUserScript alloc] initWithSource:hook injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
-    tab.web = [[WKWebView alloc] initWithFrame:rect configuration:config];
+    DMRQuiet(tab,config);
+    tab.web = [[DMRWebView alloc] initWithFrame:rect configuration:config];
     tab.web.navigationDelegate = tab;
     tab.web.UIDelegate = tab;
     tabs[tab.key] = tab;
@@ -212,6 +244,7 @@ void Popup(DMRTab *parent, NSURL *url) {
     if (!DMRCanAddTab(child.key)) return;
     child.origin = parent.origin;
     child.persistent = parent.persistent;
+    child.media = parent.media;
     WKWebViewConfiguration *config = parent.web.configuration;
     NSString *hook = config.userContentController.userScripts.firstObject.source;
     config.userContentController = [WKUserContentController new];
@@ -243,6 +276,9 @@ static void Open(NSString *key, Object args, NSString *hook, double timeout, Rep
     // This capability check is stateless. Only the owner thread loads a document.
     Object check = SceneRustCall(@"scene_can_open", args);
     if (check[@"error"]) return done(check);
+    // Scene plays no media, so asking for it is asking for WebKit.
+    if ([check[@"ok"] boolValue] && [args[@"media"] boolValue])
+        check = @{@"ok":@NO, @"reason":@"unsupported_feature", @"detail":@"wk_host_feature_requested"};
     if (![check[@"ok"] boolValue]) {
         if (![requestedBackend isEqual:@"auto"])
             return done(Problem(@"unsupported_backend", check[@"detail"] ?: @"Unsupported Scene option"));
@@ -264,8 +300,9 @@ static void OpenWK(NSString *key, Object args, NSString *hook, double timeout, O
     if (args[@"profile"]) {
         NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:args[@"profile"]];
         if (!uuid) return done(Failure(@"Expected UUID profile"));
-        if (@available(macOS 14, *)) store = [WKWebsiteDataStore dataStoreForIdentifier:uuid];
+        if (@available(macOS 14, *)) store = ProfileStore(uuid);
         else return done(Failure(@"Persistent profiles require macOS 14"));
+        if (!store) return ClaimProfile(uuid,done,^{ OpenWK(key,args,hook,timeout,fallback,done); });
     } else {
         store = WKWebsiteDataStore.nonPersistentDataStore;
         // Start WebKit networking in parallel with AppKit on a new, empty store.
@@ -287,6 +324,7 @@ static void OpenWK(NSString *key, Object args, NSString *hook, double timeout, O
     }
     tab.persistent = args[@"profile"] != nil;
     tab.popups = [args[@"popups"] boolValue];
+    tab.media = [args[@"media"] boolValue];
     tab.uploadRoot = args[@"uploadRoot"];
     tab.downloadDirectory = args[@"downloadDirectory"];
     for (NSString *field in @[@"uploadRoot",@"downloadDirectory"]) {
@@ -347,17 +385,24 @@ void WebCall(NSString *name, Object args, NSString *script, Reply done) {
     if (!key.length || key.length > 128) return done(Failure(@"Invalid tab ID"));
     DMRTab *tab = tabs[key];
     double timeout = [args[@"timeoutMs"] ?: @15000 doubleValue] / 1000;
+    if ([name isEqual:@"preview_profiles"]) return Profiles(args,Deadline(timeout,done));
     if ([name isEqual:@"preview_open"]) return Open(key,args,script,timeout,done);
     BOOL act = [name isEqual:@"preview_act"];
     if (!tab && act && ![sceneTabs containsObject:key]) return done(Problem(@"unknown_tab",@"Unknown tab"));
     if (!tab) return DispatchScene(name,args,done);
+    // While the handoff window is shown, a person has the tab. Reads, handoff and close still work.
+    if (tab.handoff && [@[@"preview_act",@"preview_navigate",@"preview_evaluate",@"preview_send",@"preview_set_cookies",
+        @"preview_back",@"preview_forward",@"preview_reload",@"preview_resize"] containsObject:name])
+        return done(Problem(@"human_control",@"A person has this tab. Pass show:false to preview_handoff to take it back"));
     if ([name isEqual:@"preview_status"]) return done(tab.status);
     if ([name isEqual:@"preview_close"]) { [tab dispose]; return done(@{@"closed":key}); }
     if ([name isEqual:@"preview_handoff"]) return done(Handoff(tab,[args[@"show"] boolValue]));
     if ([name isEqual:@"preview_events"]) {
         NSArray *events = tab.events.copy;
+        NSUInteger dropped = tab.dropped;
         [tab.events removeAllObjects];
-        return done(@{@"events":events});
+        tab.dropped = 0;
+        return done(dropped ? @{@"events":events,@"dropped":@(dropped)} : @{@"events":events});
     }
     if ([@[@"preview_navigate",@"preview_back",@"preview_forward",@"preview_reload"] containsObject:name]) {
         NSURL *url = args[@"url"] ? [NSURL URLWithString:args[@"url"]] : nil;
@@ -371,7 +416,11 @@ void WebCall(NSString *name, Object args, NSString *script, Reply done) {
         return done(tab.status);
     }
     if (act) return Input(tab,args,script,done);
-    done = Deadline(timeout,done);
+    Reply answer = done;
+    done = Deadline(timeout, ^(Object result) {
+        tab.committed = nil;
+        answer(result);
+    });
     if ([name isEqual:@"preview_evaluate"]) {
         NSString *body = [NSString stringWithFormat:@"return await (\n%@\n);",args[@"expression"]];
         return PageScript(tab,body,@{},NO,done);

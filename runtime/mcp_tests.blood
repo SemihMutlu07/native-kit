@@ -24,7 +24,7 @@ test "MCP removes only the inline payload and preserves equal strings and sessio
 
 test "every registered tool uses explicit typed argument schemas" {
     let items = registry.entries()
-    assert items.len() == if std.os.macos() { 37 } else { 24 }
+    assert items.len() == if std.os.macos() { 38 } else { 24 }
     for item in items {
         assert item.tool.has_registered_keys()
         assert item.version == if item.domain == "scene" { 3 } else { 2 }
@@ -37,6 +37,7 @@ test "protocol rejects unsupported routes and ambiguous scene operations" {
             "preview_check" => [r#"{"path":".","deep":true,"replay":"report.json"}"#, r#"{"path":".","timeoutMs":10}"#],
             "preview_open" => [r#"{"url":"about:blank","backend":"other"}"#, r#"{"url":"about:blank","clock":"paused"}"#,
                                r#"{"url":"about:blank","network":[]}"#, r#"{"url":"about:blank","backend":"scene","network":[]}"#],
+            "preview_profiles" => [r#"{"remove":7}"#, r#"{"remove":null}"#, r#"{"profile":"a"}"#],
             "scene_query" => [r#"{"compact":true,"role":"button"}"#, r#"{"sinceSceneId":"s","selector":"button"}"#],
             "preview_act" => [r#"{"action":"click","sceneId":"s","locator":"button"}"#, r#"{"action":"click","sceneId":7,"locator":"aria-ref=a"}"#],
             "scene_motion" => [r#"{"selector":"body","frameCount":601}"#,r#"{"selector":"body","fps":0}"#],
@@ -84,6 +85,15 @@ test "an action the host refuses says that nothing reached the page" {
     }
 }
 
+test "a cancel has no answer and a request that mentions one does" {
+    provide { kit.Native } {
+        for line in [r#"{"v":2,"cancel":7}"#, r#"{"v":2,"cancel":"a"}"#, r#"{"v":2,"cancel":null}"#] { assert kit.command(line).is_empty() }
+        assert kit.rpc(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#).is_empty()
+        assert kit.command(r#"{"v":3,"cancel":7}"#).contains("invalid_arguments")
+        assert kit.command(r#"{"v":2,"id":1,"cancel":7,"name":"preview_status","arguments":{"tabId":"none"}}"#).contains("unknown")
+    }
+}
+
 test "Scene tools complete through JSON-RPC on a manual tab" {
     if !std.os.macos() { return }
     provide { kit.Native } {
@@ -116,7 +126,7 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
     assert linux.len() == 24
     for item in linux {
         assert item.domain != "scene"
-        assert item.tool.name != "preview_check" && item.tool.name != "preview_compare"
+        assert item.tool.name != "preview_check" && item.tool.name != "preview_compare" && item.tool.name != "preview_profiles"
         for key in ["network", "audioPath", "audioOffsetMs", "iosurfaceIds", "sceneTabId", "frameCount", "fps"] { assert !item.tool.optional.contains(key) }
         // The advertised schema must not offer what dispatch rejects.
         let schema = item.tool.schema_for_version(item.domain, item.version)
@@ -140,7 +150,7 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
             assert (std.text.from_utf8_slice(fields.field("clock")?.field("enum")?.raw()?) ?? "") == r#"["live"]"#
         }
     }
-    assert registry.platform_entries(true).len() == 37
+    assert registry.platform_entries(true).len() == 38
     for args in [
         r#"{"url":"about:blank","backend":"scene"}"#,
         r#"{"url":"about:blank","clock":"manual"}"#,
@@ -152,6 +162,7 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
     if !std.os.macos() {
         provide { kit.Native } {
             assert kit.call("scene_query", "{}").contains("Unknown tool")
+            assert kit.call("preview_profiles", "{}").contains("Unknown tool")
             assert kit.call("preview_open", r#"{"url":"about:blank","backend":"scene"}"#).contains("unsupported_backend")
         }
     }
@@ -174,6 +185,9 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
     let expecting = std.json.Cursor.new(r#"{"action":"click","locator":"a","expect":{"condition":"text","value":"Saved"}}"#)
     assert registry.platform_unsupported(false, expecting)? == "expect requires macOS"
     assert registry.platform_unsupported(true, expecting)?.is_empty()
+    let playing = std.json.Cursor.new(r#"{"url":"about:blank","media":true}"#)
+    assert registry.platform_unsupported(false, playing)? == "media requires macOS"
+    assert registry.platform_unsupported(true, playing)?.is_empty()
     // Arguments reach this check before the schema does. Bad shapes name nothing
     // and are left for validation to refuse.
     for item in registry.platform_entries(false) {

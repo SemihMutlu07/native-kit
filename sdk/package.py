@@ -96,7 +96,10 @@ def declarations(catalog):
         '  | { type: "popup.failed" | "download.failed"; data: {code: string; error: string} }',
         '  | { type: "download.started"; data: {path: string; suggestedName: string} }',
         '  | { type: "download.finished"; data: {path: string} }',
-        '  | { type: "handoff.shown" | "handoff.hidden" | "process.terminated"; data: object }))',
+        '  | { type: "dialog"; data: {kind: "alert" | "confirm" | "prompt"; message: string; answer: boolean | null} }',
+        '  | { type: "permission.denied"; data: {kind: "camera" | "microphone" | "camera_and_microphone" | "geolocation"} }',
+        '  | { type: "auth.required"; data: {host: string; realm: string} }',
+        '  | { type: "handoff.shown" | "handoff.hidden" | "handoff.closed" | "process.terminated"; data: object }))',
         '  | { v: 3; tabId: string; type: "backend.fallback"; data: {reason: string; detail: string; origin: string} };',
     ])
     if any(tool['name'] == 'scene_timeline' for tool in catalog):
@@ -177,7 +180,7 @@ def declarations(catalog):
         else:
             lines.extend([f'export interface {args} {{', *fields, '}'])
         signature = f"call(name: '{tool['name']}', args{required}: {args})"
-        result = {'preview_events': '{events: TabEvent[]}', 'preview_check': 'CheckReport', 'preview_compare': 'ComparisonReport',
+        result = {'preview_events': '{events: TabEvent[]; dropped?: number}', 'preview_check': 'CheckReport', 'preview_compare': 'ComparisonReport',
                   'scene_timeline': 'SceneTimeline', 'scene_motion': 'SceneMotion', 'scene_experiment': 'SceneExperiment',
                   'scene_seek': 'Record<string, unknown> & {tabId: string; sceneId: string; timelineId: string; clockMs: number; step: number; lastStep: number}',
                   'scene_export': '{output: string; steps: number; bytes: number; geometryOnly: true}'}.get(

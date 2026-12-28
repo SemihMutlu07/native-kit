@@ -203,7 +203,9 @@ pub fn script(name: str) -> str {
               locator ? safe(document).querySelector(locator) : x!=null ? safe(document).elementFromPoint(x,y) :
               action==='scroll' ? window : safe(document).activeElement;
             // WebKit can queue this script behind page work. Only spend the time left at dispatch.
-            const end = performance.now() + (options.deadlineMs - Date.now());
+            let end = performance.now() + (options.deadlineMs - Date.now());
+            // The host calls this when the action is cancelled. What has not been sent yet is not sent.
+            globalThis.dormerStop = () => { end = 0; };
             // A selector that cannot be read is refused before anything is sent.
             let already = expect?.condition==='network_idle';
             let shown = false;

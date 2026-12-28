@@ -226,16 +226,16 @@ Scene and WebKit each ended 7 of 7 as expected. Before the interaction work each
 
 | Bytes over the eight [ordinary pages](bench/pages) | Scene | WebKit |
 | --- | ---: | ---: |
-| `preview_snapshot` | 64,898 | 44,957 |
-| `scene_query` | 115,543 | 68,836 |
-| `scene_query` compact | 29,163 | 37,004 |
-| Patch after adding one button | 3,589 | 4,705 |
+| `preview_snapshot` | 64,898 | 44,919 |
+| `scene_query` | 115,543 | 68,693 |
+| `scene_query` compact | 29,163 | 36,875 |
+| Patch after adding one button | 3,589 | 4,681 |
 
 These are compact JSON bytes, not tokens, and they say nothing about model cost. Scene's totals are the same on every run. WebKit's moved by under 1% between three runs of the earlier build. Each observation now also names its document and each control its state, which added 349 bytes to Scene's full and compact totals and 200 to its patch total. The two backends walk different trees, so their totals are not a like-for-like comparison.
 
-Median times per call were 5.01 ms to open a page in Scene and 66.82 ms in WebKit, 0.43 and 0.61 ms for an action, and 0.08 and 1.75 ms for a query. A Scene action took 0.08 ms before the interaction work. It now moves focus, scrolls to its target and reads the target back for the answer. The WebKit query now also walks shadow roots and frames. They cover the JSON line round trip to a running session and leave out process launch. The fixtures are tiny, so treat these as a floor. The host process peaked at 6.2 MB with Scene. The WebKit figure of 20.6 MB leaves out WebKit's own processes, so it is not a total.
+Median times per call were 4.92 ms to open a page in Scene and 59.49 ms in WebKit, 0.47 and 0.80 ms for an action, and 0.11 and 1.57 ms for a query. A Scene action took 0.08 ms before the interaction work. It now moves focus, scrolls to its target and reads the target back for the answer. The WebKit query now also walks shadow roots and frames. They cover the JSON line round trip to a running session and leave out process launch. The fixtures are tiny, so treat these as a floor. The host process peaked at 6.1 MB with Scene. The WebKit figure of 20.5 MB leaves out WebKit's own processes, so it is not a total.
 
-Scene produced the same content hash after every task on all trials, and seeking to step 0 and back restored the last hash. A saved `dormer check` report replayed three times with the same findings. During the WebKit runs a separate process saw no visible window, no activation, the same front app, an unmoved pointer and no clipboard write. That probe samples before and after a run, not during it, and it does not cover the keyboard or audio.
+Scene produced the same content hash after every task on all trials, and seeking to step 0 and back restored the last hash. A saved `dormer check` report replayed three times with the same findings. During the WebKit runs a separate process saw no visible window, no activation, the same front app, an unmoved pointer and no clipboard write. That probe samples before and after a run, and the run fails if the probe is not built. The bench uses DOM events only. [A separate test](tests/quiet.py) samples about 100 times a second while one session does native clicks, typing, a popup, a download, an upload, dialogs and pickers, and fails if the Dormer process is ever active, key or owns a visible window. Neither covers lost keystrokes of the person at the Mac, sound at the speakers or load on their own work.
 
 ## Metal build
 

@@ -73,6 +73,8 @@ static void Expect(DMRTab *tab, Object sent, BOOL already, Object expect, NSStri
     double seconds = [expect[@"timeoutMs"] ?: @15000 doubleValue]/1000;
     BOOL arrived = [sent[@"outcome"] isEqual:@"dispatched"];
     WaitFor(tab,expect,script,NSProcessInfo.processInfo.systemUptime + seconds,YES,Deadline(seconds, ^(Object seen) {
+        tab.committed = nil;
+        if ([seen[@"code"] isEqual:@"cancelled"]) return done(Outcome(seen,sent[@"outcome"]));
         if (seen[@"error"]) return done(Outcome(seen,arrived ? @"timeout" : @"ambiguous"));
         // What the page showed all along does not say that an unseen event arrived.
         done(arrived || !already ? Outcome(sent,@"verified") : sent);
@@ -84,8 +86,11 @@ void Input(DMRTab *tab, Object args, NSString *script, Reply done) {
     double expiry = NSProcessInfo.processInfo.systemUptime + timeoutMs/1000;
     // How far the action has got, for an answer that does not say so itself.
     __block NSString *reached = @"rejected";
-    __block BOOL already = NO;
+    __block BOOL already = NO, over = NO;
     done = Deadline(timeoutMs/1000, ^(Object result) {
+        over = YES;
+        // The page script may still be looking for its target. Leave that be.
+        if ([result[@"code"] isEqual:@"cancelled"]) PageScript(tab,@"globalThis.dormerStop?.()",@{},YES,^(Object told) { (void)told; });
         tab.upload = nil;
         tab.uploadReply = nil;
         if (!result[@"outcome"]) result = Outcome(result,reached);
@@ -109,7 +114,7 @@ void Input(DMRTab *tab, Object args, NSString *script, Reply done) {
     if ([action isEqual:@"hover"] && !args[@"native"]) native = NO;
     // A default tab now sits in a hidden window that is ordered out. Native input still
     // needs the visible offscreen window it used to create on first use.
-    if (native && (!tab.window || tab.mediaHost || (!tab.offscreen && !tab.handoff && !tab.window.visible))) {
+    if (native && (!tab.window || tab.mediaHost || (!tab.offscreen && !tab.window.visible))) {
         if ((!tab.window || tab.mediaHost) && tab.web.superview && tab.web.window != tab.window) return done(Failure(@"Use host input for an embedded view"));
         Present(tab,YES);
     }
@@ -118,6 +123,7 @@ void Input(DMRTab *tab, Object args, NSString *script, Reply done) {
     // is lost, to a deadline or a navigation, nothing here can tell.
     reached = native ? @"failed" : @"ambiguous";
     PageScript(tab,[WKSceneState stringByAppendingString:script],options,YES,^(Object result) {
+        if (over) return;
         Object value = result[@"value"];
         // The script says how far it got when it is done with the action, whether it refused or sent it.
         if ([value isKindOfClass:NSDictionary.class] && value[@"outcome"]) return done(value);
