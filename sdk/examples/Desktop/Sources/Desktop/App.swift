@@ -61,6 +61,8 @@ final class Desktop: NSObject, NSWindowDelegate {
             let steps = error.result?["steps"] as? [[String: Any]]
             precondition(steps?.map { $0["outcome"] as? String } == ["dispatched", "rejected"])
         }
+        let stored = try tab.call("preview_profiles")
+        precondition(stored["profiles"] is [Any])
         let png = try tab.capturePNG()
         precondition(NSImage(data: png) != nil)
         let host = NSHostingView(rootView: BrowserView(tab: tab))
@@ -73,7 +75,9 @@ final class Desktop: NSObject, NSWindowDelegate {
         do {
             _ = try tab.capturePNG()
             preconditionFailure("Closed tab accepted a capture")
-        } catch is DormerError {}
+        } catch let error as DormerError {
+            precondition(error.code == "client" && error.result == nil)
+        }
         try DormerRuntime.call("preview_open", ["backend":"scene", "clock":"manual", "url":"about:blank"])
         let scene = try DormerRuntime.sceneView()
         host.addSubview(scene)

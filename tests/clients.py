@@ -3,6 +3,7 @@
 errors    One DormerError with tool, code, message and result, whether the tool, the host or the client failed.
 cancel    A call can be called off. The host's answer reaches the caller, and what cannot be stopped completes.
 close     Closing answers every open call at once and ends the child, however stuck it is, cleanup first.
+profiles  A tab handle adds its id to the tools that take one.
 """
 import json
 import os
@@ -18,7 +19,7 @@ import uuid
 DARWIN = sys.platform == 'darwin'
 PACKAGE = Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(PACKAGE / 'python'))
-from dormer import DormerError, Session
+from dormer import DormerError, Session, Tab
 
 # A host that goes wrong in the way its file name says.
 HOST = """#!%s
@@ -340,13 +341,28 @@ def close(hosts):
     assert not staged(name), 'Node left a staged upload'
 
 
+def profiles(hosts):
+    class Sent:
+        def call(self, tool, **arguments): return arguments
+    accepted = 0
+    for tool in json.loads((PACKAGE / 'tools.json').read_text()):
+        try: arguments = Tab(Sent(), 'mine').call(tool['name'])
+        except DormerError: continue
+        accepted += 1
+        assert arguments == ({'tabId': 'mine'} if 'tabId' in tool['inputSchema']['properties'] else {}), tool['name']
+    assert accepted > 15, accepted
+    if not DARWIN: return
+    with Session() as kit, kit.open('about:blank') as tab:
+        assert isinstance(tab.call('preview_profiles')['profiles'], list)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='dormer clients ') as directory:
         hosts = Path(directory).resolve()
         for mode in [*MODES, *STUCK, 'ignores', 'counts']:
             (hosts / mode).write_text(HOST)
             (hosts / mode).chmod(0o755)
-        for case in (errors, cancel, close):
+        for case in (errors, cancel, close, profiles):
             if sys.argv[2:] and case.__name__ not in sys.argv[2:]: continue
             case(hosts)
             # No child of either client is left, not even as a zombie.

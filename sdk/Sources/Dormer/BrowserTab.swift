@@ -49,7 +49,8 @@ public final class BrowserTab {
             throw DormerError(tool: tool, message: "Expected an operation on an existing tab")
         }
         var args = arguments
-        args["tabId"] = id
+        // The one tool here that is about no tab.
+        if tool != "preview_profiles" { args["tabId"] = id }
         return try DormerRuntime.call(tool, args)
     }
 

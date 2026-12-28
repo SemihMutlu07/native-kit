@@ -225,7 +225,9 @@ class Tab:
         scoped = tool.startswith(('preview_', 'scene_')) or tool in ('clock_step', 'tab_fork')
         if not scoped or tool in ('preview_open', 'preview_close', 'preview_check', 'preview_compare', 'scene_diff'):
             raise DormerError(tool, 'Expected an operation on an existing tab')
-        arguments['tabId'] = self.id
+        # The one tool here that is about no tab. tests/clients.py holds this to the catalog.
+        if tool != 'preview_profiles':
+            arguments['tabId'] = self.id
         return self._session.call(tool, **arguments)
 
     def navigate(self, url: str, **options: Any) -> dict[str, Any]:
