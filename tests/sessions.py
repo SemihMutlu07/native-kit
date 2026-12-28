@@ -1,6 +1,7 @@
 """Who has a tab, how a request is called off, and what a session leaves behind.
 
 human     While the handoff window is shown nothing but reads, handoff and close work on that tab.
+closed    A person closing that window gives the tab back, still loaded, with handoff.closed.
 """
 import contextlib
 import http.server
@@ -149,9 +150,60 @@ def human():
         s.ok('preview_close')
 
 
+# The close button, pressed from inside the process: nothing here may post a system event.
+CLOSE = r'''
+import ctypes, json, sys, time
+lib, objc = ctypes.CDLL(sys.argv[1]), ctypes.CDLL('/usr/lib/libobjc.dylib')
+objc.objc_getClass.restype = objc.sel_registerName.restype = ctypes.c_void_p
+def send(target, name, *args, kinds=(), result=ctypes.c_void_p):
+    call = ctypes.CFUNCTYPE(result,ctypes.c_void_p,ctypes.c_void_p,*kinds)(('objc_msgSend',objc))
+    return call(target,objc.sel_registerName(name),*args)
+lib.dormer_call.restype = lib.dormer_read.restype = ctypes.c_uint64
+lib.dormer_view.restype = ctypes.c_uint64
+def call(name, **args):
+    name, args, out = name.encode(), json.dumps(args).encode(), ctypes.create_string_buffer(1<<20)
+    size = lib.dormer_call(name,ctypes.c_size_t(len(name)),args,ctypes.c_size_t(len(args)),out,ctypes.c_size_t(1<<20))
+    result = json.loads(out.raw[:size])
+    assert 'error' not in result, result
+    return result
+app = send(objc.objc_getClass(b'NSApplication'),b'sharedApplication')
+send(app,b'setActivationPolicy:',1,kinds=[ctypes.c_long],result=ctypes.c_bool)
+call('preview_open',url='about:blank',profile=sys.argv[2])
+try:
+    call('preview_evaluate',expression='window.kept=42')
+    call('preview_events')
+    assert call('preview_handoff',show=True)['visible']
+    # Python has no autorelease pool, and what AppKit leaves in one here would keep the profile open.
+    pool = send(send(objc.objc_getClass(b'NSAutoreleasePool'),b'alloc'),b'init')
+    view = lib.dormer_view(b'default',ctypes.c_size_t(7))
+    send(send(view,b'window'),b'performClose:',None,kinds=[ctypes.c_void_p],result=None)
+    send(pool,b'drain',result=None)
+    end = time.monotonic()+3
+    while call('preview_status')['handoff'] and time.monotonic()<end: call('preview_wait_for',condition='selector',value='body')
+    status = call('preview_status')
+    assert not status['handoff'] and not status['visible'], status
+    assert not send(app,b'isActive',result=ctypes.c_bool)
+    events = [event['type'] for event in call('preview_events')['events']]
+    assert events==['handoff.shown','handoff.closed'], events
+    assert call('preview_evaluate',expression='kept')['value']==42
+    assert call('preview_act',action='press_key',key='Enter')['outcome'] in ('dispatched','ambiguous')
+    assert call('preview_handoff',show=True)['visible'] and not call('preview_handoff',show=False)['visible']
+finally:
+    call('preview_close')
+    # Its store belongs to this program, not to dormer.
+    call('preview_profiles',remove=sys.argv[2])
+'''
+
+
+def closed():
+    with profile() as own:
+        done = subprocess.run([sys.executable,'-c',CLOSE,LIB,own],stderr=subprocess.PIPE,text=True,timeout=40)
+        assert done.returncode==0, done.stderr[-400:]
+
+
 if __name__=='__main__':
     failed = False
-    for case in (human,):
+    for case in (human,closed):
         if sys.argv[1:] and case.__name__ not in sys.argv[1:]: continue
         problem = None
         try: case()

@@ -38,6 +38,8 @@ void CheckPages(Object args, NSString *script, Reply done);
 - (void)acceptDownload:(WKDownload *)download;
 - (Object)prepareUpload:(NSString *)name;
 @end
+@interface DMRTab (Windows) <NSWindowDelegate>
+@end
 extern NSString *const WKSceneState;
 void ForgetWKScenes(NSString *key);
 Object WKObservedTarget(DMRTab *tab, Object args);

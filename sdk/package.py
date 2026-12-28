@@ -96,7 +96,7 @@ def declarations(catalog):
         '  | { type: "popup.failed" | "download.failed"; data: {code: string; error: string} }',
         '  | { type: "download.started"; data: {path: string; suggestedName: string} }',
         '  | { type: "download.finished"; data: {path: string} }',
-        '  | { type: "handoff.shown" | "handoff.hidden" | "process.terminated"; data: object }))',
+        '  | { type: "handoff.shown" | "handoff.hidden" | "handoff.closed" | "process.terminated"; data: object }))',
         '  | { v: 3; tabId: string; type: "backend.fallback"; data: {reason: string; detail: string; origin: string} };',
     ])
     if any(tool['name'] == 'scene_timeline' for tool in catalog):
