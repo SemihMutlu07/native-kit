@@ -60,8 +60,8 @@ struct DocumentKeys {
     type_positions: Vec<u32>,
     ids: BTreeMap<String, NodeId>,
     labels: BTreeMap<String, Vec<NodeId>>,
-    /// Checked radio buttons by name.
-    radios: BTreeMap<String, u32>,
+    /// Checked radio buttons by group, in document order.
+    radios: BTreeMap<(String, Option<NodeId>), Vec<NodeId>>,
 }
 
 impl Default for DomArena {
@@ -549,7 +549,14 @@ impl DomArena {
             type_positions: vec![0; self.nodes.len()],
             ..Default::default()
         };
-        self.collect_keys(self.doc_id, "", &mut keys);
+        let mut checked = Vec::new();
+        self.collect_keys(self.doc_id, "", &mut keys, &mut checked);
+        // A form can come after the button that names it, so this waits for every ID.
+        for id in checked {
+            if let Some(group) = self.radio_group(id, &keys.ids) {
+                keys.radios.entry(group).or_default().push(id);
+            }
+        }
         keys
     }
 
@@ -668,7 +675,13 @@ impl DomArena {
         None
     }
 
-    fn collect_keys(&self, parent: NodeId, prefix: &str, keys: &mut DocumentKeys) {
+    fn collect_keys(
+        &self,
+        parent: NodeId,
+        prefix: &str,
+        keys: &mut DocumentKeys,
+        checked: &mut Vec<NodeId>,
+    ) {
         let mut siblings = BTreeMap::new();
         for &id in &self.nodes[parent].children {
             let Some(tag) = self.tag_name(id) else {
@@ -701,35 +714,117 @@ impl DomArena {
                     keys.labels.entry(target.into()).or_default().push(id);
                 }
             }
-            if let Some(name) = self.checked_radio(id) {
-                *keys.radios.entry(name.into()).or_default() += 1;
+            if self.is_input(id, "radio") && self.attr(id, "checked").is_some() {
+                checked.push(id);
             }
-            self.collect_keys(id, &path, keys);
+            self.collect_keys(id, &path, keys, checked);
         }
     }
 
-    /// The group a checked radio button is in, if it has a name.
-    fn checked_radio(&self, id: NodeId) -> Option<&str> {
-        let radio = self.tag_name(id) == Some("input")
-            && self
-                .attr(id, "type")
-                .is_some_and(|t| t.eq_ignore_ascii_case("radio"))
-            && self.attr(id, "checked").is_some();
-        self.attr(id, "name")
-            .filter(|name| radio && !name.is_empty())
+    /// The group a radio button is in, if it has a name: that name and the form it belongs to.
+    fn radio_group(
+        &self,
+        id: NodeId,
+        ids: &BTreeMap<String, NodeId>,
+    ) -> Option<(String, Option<NodeId>)> {
+        let name = self.attr(id, "name").filter(|name| !name.is_empty())?;
+        let is_form = |n: &NodeId| self.tag_name(*n) == Some("form");
+        let form = match self.attr(id, "form") {
+            Some(form) => ids.get(form).copied().filter(is_form),
+            None => std::iter::successors(Some(id), |&n| self.nodes[n].parent).find(is_form),
+        };
+        Some((name.to_owned(), form))
     }
 
-    /// Another radio button of the same name is checked too. A browser would keep only one.
+    /// The checked radio buttons in the group of this one.
+    fn checked_in_group(&self, id: NodeId) -> &[NodeId] {
+        let keys = self.keys();
+        let group = self.radio_group(id, &keys.ids);
+        group
+            .and_then(|group| keys.radios.get(&group))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Another radio button of the group is checked too. A browser would keep only one.
     pub(crate) fn shares_choice(&self, id: NodeId) -> bool {
-        self.checked_radio(id)
-            .is_some_and(|name| self.keys().radios.get(name).is_some_and(|&n| n > 1))
+        self.is_input(id, "radio")
+            && self.attr(id, "checked").is_some()
+            && self.checked_in_group(id).len() > 1
     }
 
-    pub(crate) fn is_password(&self, id: NodeId) -> bool {
+    /// The nodes that a click here checks, and those it unchecks. Nothing for any other element,
+    /// or for a radio button that is the choice already.
+    pub fn choice(&self, id: NodeId) -> Option<(Vec<NodeId>, Vec<NodeId>)> {
+        let checked = self.attr(id, "checked").is_some();
+        if self.is_input(id, "checkbox") {
+            let (none, this) = (vec![], vec![id]);
+            return Some(if checked { (none, this) } else { (this, none) });
+        }
+        if !self.is_input(id, "radio") {
+            return None;
+        }
+        let on = if checked { vec![] } else { vec![id] };
+        let mut off = self.checked_in_group(id).to_vec();
+        off.retain(|&other| other != id);
+        (!on.is_empty() || !off.is_empty()).then_some((on, off))
+    }
+
+    /// The label that a click here activates: the nearest one, unless the click is on a control
+    /// or a link inside it.
+    pub fn clicked_label(&self, id: NodeId) -> Option<NodeId> {
+        std::iter::successors(Some(id), |&n| self.nodes[n].parent)
+            .take_while(|&n| match self.tag_name(n) {
+                Some("button" | "select" | "textarea" | "summary") => false,
+                Some("a") => self.attr(n, "href").is_none(),
+                Some("input") => self.is_input(n, "hidden"),
+                _ => true,
+            })
+            .find(|&n| self.tag_name(n) == Some("label"))
+    }
+
+    /// The control a label is for. Another label is never one, so labels cannot form a chain.
+    pub fn labelled_control(&self, label: NodeId) -> Option<NodeId> {
+        let control = |id: &NodeId| match self.tag_name(*id) {
+            Some("button" | "meter" | "output" | "progress" | "select" | "textarea") => true,
+            Some("input") => !self.is_input(*id, "hidden"),
+            _ => false,
+        };
+        if let Some(target) = self.attr(label, "for") {
+            return self.keys().ids.get(target).copied().filter(control);
+        }
+        let mut stack = vec![label];
+        while let Some(id) = stack.pop() {
+            if control(&id) {
+                return Some(id);
+            }
+            stack.extend(self.nodes[id].children.iter().rev());
+        }
+        None
+    }
+
+    /// This element turns itself and everything in it off.
+    pub(crate) fn turns_off(&self, id: NodeId) -> bool {
+        self.attr(id, "inert").is_some()
+            || self.attr(id, "disabled").is_some()
+            || self
+                .attr(id, "aria-disabled")
+                .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    }
+
+    /// As the style of a rendered node says it, for one that may not be rendered.
+    pub fn is_disabled(&self, id: NodeId) -> bool {
+        std::iter::successors(Some(id), |&n| self.nodes[n].parent).any(|n| self.turns_off(n))
+    }
+
+    fn is_input(&self, id: NodeId, kind: &str) -> bool {
         self.tag_name(id) == Some("input")
             && self
                 .attr(id, "type")
-                .is_some_and(|t| t.eq_ignore_ascii_case("password"))
+                .is_some_and(|t| t.eq_ignore_ascii_case(kind))
+    }
+
+    pub(crate) fn is_password(&self, id: NodeId) -> bool {
+        self.is_input(id, "password")
     }
 
     pub fn serialize_html(&self, id: NodeId) -> String {
@@ -807,7 +902,7 @@ impl DomArena {
 
 /// Attributes the document index reads.
 fn is_indexed(attr: &str) -> bool {
-    ["id", "for", "name", "type", "checked"]
+    ["id", "for", "form", "name", "type", "checked"]
         .iter()
         .any(|name| attr.eq_ignore_ascii_case(name))
 }

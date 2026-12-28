@@ -72,6 +72,18 @@ test "protocol rejects unsupported routes and ambiguous scene operations" {
     }
 }
 
+test "an action the host refuses says that nothing reached the page" {
+    provide { kit.Native } {
+        for bad in ["{", "[]", "{}", r#"{"action":"fly"}"#, r#"{"action":"click"}"#, r#"{"action":"click","locator":"a","more":1}"#, r#"{"action":"click","locator":"a","tabId":"none"}"#] {
+            let reply = kit.call("preview_act", bad)
+            // Linux answers for an unknown tab in C, which does not say how far an action got.
+            assert reply.contains(r#""outcome":"rejected""#) || (!std.os.macos() && reply.contains("unknown_tab"))
+            assert !kit.call("preview_status", bad).contains("outcome")
+        }
+        assert kit.command(r#"{"v":9,"name":"preview_act"}"#).contains("rejected")
+    }
+}
+
 test "Scene tools complete through JSON-RPC on a manual tab" {
     if !std.os.macos() { return }
     provide { kit.Native } {
@@ -118,6 +130,8 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
         }
         if item.tool.name == "preview_act" {
             assert !registry.validate(item, std.json.Cursor.new(r#"{"action":"click","locator":"aria-ref=e1-0","sceneId":"sc_1"}"#))?.is_empty()
+            assert !registry.validate(item, std.json.Cursor.new(r#"{"action":"click","locator":"aria-ref=e1-0","expect":{"condition":"text","value":"Saved"}}"#))?.is_empty()
+            assert !schema.contains("expect")
             assert registry.validate(item, std.json.Cursor.new(r#"{"action":"click","locator":"aria-ref=e1-0"}"#))?.is_empty()
         }
         if item.tool.name == "preview_open" {
@@ -157,6 +171,9 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
         assert registry.platform_unsupported(false, std.json.Cursor.new(args))?.contains("the macOS Scene engine")
         assert registry.platform_unsupported(true, std.json.Cursor.new(args))?.is_empty()
     }
+    let expecting = std.json.Cursor.new(r#"{"action":"click","locator":"a","expect":{"condition":"text","value":"Saved"}}"#)
+    assert registry.platform_unsupported(false, expecting)? == "expect requires macOS"
+    assert registry.platform_unsupported(true, expecting)?.is_empty()
     // Arguments reach this check before the schema does. Bad shapes name nothing
     // and are left for validation to refuse.
     for item in registry.platform_entries(false) {

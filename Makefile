@@ -69,6 +69,7 @@ test-check: all
 	python3 -B tests/observations.py
 	python3 -B tests/compare.py
 	python3 -B tests/identity.py
+	python3 -B tests/actions.py
 test-audio: all
 	python3 -B tests/audio.py
 test: test-scene test-check test-audio

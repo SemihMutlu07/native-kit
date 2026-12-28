@@ -16,7 +16,10 @@ BOOL Permitted(NSURL *url, NSURL *origin, BOOL local) {
 @implementation DMRTab (Network)
 - (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
         decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
-    BOOL safe = Permitted(action.request.URL,self.origin,self.local);
+    // A frame's srcdoc is markup its own page wrote, with that page's origin. What it loads is asked about in turn.
+    NSString *address = [action.request.URL.absoluteString componentsSeparatedByString:@"#"].firstObject;
+    BOOL written = action.targetFrame && !action.targetFrame.mainFrame && [address isEqual:@"about:srcdoc"];
+    BOOL safe = written || Permitted(action.request.URL,self.origin,self.local);
     if (safe && action.shouldPerformDownload && self.downloadDirectory) return decide(WKNavigationActionPolicyDownload);
     if (!action.targetFrame && safe && [action.request.HTTPMethod isEqual:@"GET"]) Popup(self,action.request.URL);
     BOOL allow = action.targetFrame && !action.shouldPerformDownload && safe;
@@ -49,6 +52,9 @@ BOOL Permitted(NSURL *url, NSURL *origin, BOOL local) {
         if (stop) [self.web stopLoading];
         done(result);
     });
+}
+- (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)nav {
+    if (self.committed) self.committed();
 }
 - (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)nav {
     [self event:@"navigation.finished" data:self.status];

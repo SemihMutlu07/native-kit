@@ -157,6 +157,7 @@ DMRTab *DMRTabForKey(NSString *key) { return tabs[key ?: @"default"]; }
         @"backend":_backend ?: @"wk", @"clockMode":_clockMode ?: @"live"};
 }
 - (void)dispose {
+    _committed = nil;
     ForgetWKScenes(_key);
     DMRCancelTransfers(self);
     [_web stopLoading];
@@ -347,6 +348,8 @@ void WebCall(NSString *name, Object args, NSString *script, Reply done) {
     DMRTab *tab = tabs[key];
     double timeout = [args[@"timeoutMs"] ?: @15000 doubleValue] / 1000;
     if ([name isEqual:@"preview_open"]) return Open(key,args,script,timeout,done);
+    BOOL act = [name isEqual:@"preview_act"];
+    if (!tab && act && ![sceneTabs containsObject:key]) return done(Problem(@"unknown_tab",@"Unknown tab"));
     if (!tab) return DispatchScene(name,args,done);
     if ([name isEqual:@"preview_status"]) return done(tab.status);
     if ([name isEqual:@"preview_close"]) { [tab dispose]; return done(@{@"closed":key}); }
@@ -367,14 +370,7 @@ void WebCall(NSString *name, Object args, NSString *script, Reply done) {
         else [tab.web setFrameSize:size];
         return done(tab.status);
     }
-    if ([name isEqual:@"preview_act"]) {
-        Reply finish = Deadline(timeout,^(Object result) {
-            tab.upload = nil;
-            tab.uploadReply = nil;
-            done(result);
-        });
-        return Input(tab,args,script,finish);
-    }
+    if (act) return Input(tab,args,script,done);
     done = Deadline(timeout,done);
     if ([name isEqual:@"preview_evaluate"]) {
         NSString *body = [NSString stringWithFormat:@"return await (\n%@\n);",args[@"expression"]];

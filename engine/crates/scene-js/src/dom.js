@@ -455,12 +455,49 @@
     event.cancelBubble = event.stopped = false;
     return !event.defaultPrevented;
   }
+  // The element with focus, and nothing while that is the body.
+  let active = null;
+  // Read from the tree itself. A page can put its own isConnected on an element.
+  const onPage = node => {
+    while (node.parentNode) node = node.parentNode;
+    return node === document;
+  };
+  // In a browser's order. A handler can move focus again, and then the rest of this move is off.
+  function moveFocus(next) {
+    const last = active;
+    if (next === last) return;
+    const tell = (target, relatedTarget, ...types) => {
+      for (const type of types) {
+        const event = new Event(type, {bubbles: type.startsWith('focus') && type !== 'focus'});
+        event.relatedTarget = relatedTarget;
+        dispatchEvent.call(target, event);
+        if (target === next && active !== next) return;
+      }
+    };
+    active = null;
+    if (last) tell(last, next, 'blur', 'focusout');
+    if (!next || active || !onPage(next)) return;
+    active = next;
+    tell(next, last, 'focus', 'focusin');
+  }
+  // The engine names the controls that a click checks and unchecks. This goes past any property the
+  // page put on them, and no observer hears of it, as in a browser. It is one change to commit,
+  // however large a radio group is.
+  function check(on, off) {
+    const checked = new Set(on), cleared = new Set(off);
+    for (const el of globalThis.__dormerNodes) {
+      if (checked.has(el.domId)) el.attrs.checked = '';
+      else if (cleared.has(el.domId)) delete el.attrs.checked;
+    }
+    touch(false);
+    globalThis.__dormerOps.push({op:'check', on, off});
+  }
   function fire(target, type, detail) {
     const event = new CustomEvent(type, {detail, bubbles: true, cancelable: true});
     event.isTrusted = !!detail?.isTrusted;
     event.data = detail?.data;
     event.button = 0;
-    return target.dispatchEvent(event);
+    return dispatchEvent.call(target, event);
   }
 
   globalThis.queueMicrotask = callback => { Promise.resolve().then(callback); };
@@ -511,6 +548,7 @@
       if (ids && fields.attributeName === 'id') addId(target);
     } else if (fields.addedNodes?.some(isElement) || fields.removedNodes?.some(isElement)) {
       touch(true);
+      if (active && fields.removedNodes && !onPage(active)) active = null;
       if (ids && fields.addedNodes && target.isConnected) descendants(fields.addedNodes.filter(isElement)).forEach(addId);
     }
     let notified;
@@ -948,7 +986,7 @@
       for (let node = this; node; node = node.parentElement) if (found.has(node)) return node;
       return null;
     }
-    focus() { document.activeElement = this; }
+    focus() { if (onPage(this)) moveFocus(this); }
     click() { fire(this, 'click', {isTrusted:false}); }
   }
 
@@ -973,7 +1011,18 @@
   mirror('id title lang dir', ...text);
   mirror('hidden', ...flag);
   mirror('disabled', ...flag, controls + ' link');
-  mirror('checked required readOnly multiple', ...flag, 'input select textarea');
+  // A radio checked by script takes the choice from the rest of its group, as in a browser.
+  const radio = el => el.localName === 'input' && String(el.attrs.type).toLowerCase() === 'radio';
+  const owner = el => { while (el.parentNode && el.localName !== 'form') el = el.parentNode; return el; };
+  mirror('checked', flag[0], (el, name, on) => {
+    el.toggleAttribute(name, !!on);
+    if (!on || !radio(el) || !el.attrs.name) return;
+    const group = owner(el.parentNode || el);
+    for (const other of descendants(group.children)) {
+      if (other !== el && radio(other) && other.attrs.name === el.attrs.name && owner(other.parentNode) === group) other.removeAttribute(name);
+    }
+  }, 'input');
+  mirror('required readOnly multiple', ...flag, 'input select textarea');
   mirror('selected', ...flag, 'option');
   mirror('open', ...flag, 'details dialog');
   mirror('type name placeholder', ...text, controls + ' form a link script style meta iframe img ol');
@@ -1091,6 +1140,7 @@
       if (title) title.textContent = value;
     }
     get readyState() { return ready; }
+    get activeElement() { return active || this.body; }
     get body() { return only('body'); }
     get head() { return only('head'); }
     get documentElement() { return only('html'); }
@@ -1219,12 +1269,21 @@
       console.error(error);
     }
   };
+  // Focus goes to the element with this key, or to the body for an empty one.
   globalThis.__dormerDispatch = (key, type, detail) => {
     const target = globalThis.__dormerNodes.find(n => n.key === key);
+    if (type === 'focus') return moveFocus(target || null);
     if (!target) throw Error('Stale event target');
+    const {choice, ...shown} = detail;
     if (type === 'input') target.value = detail.value;
-    fire(target, type, detail);
-    if (type === 'input') fire(target, 'change', {isTrusted:detail.isTrusted});
+    // The page hears the click with the new state in place, and can still call it off.
+    if (choice) check(choice.on, choice.off);
+    const kept = fire(target, type, shown);
+    if (choice && !kept) check(choice.off, choice.on);
+    const chosen = choice && kept && onPage(target);
+    if (chosen) fire(target, 'input', {isTrusted:detail.isTrusted});
+    if (chosen || type === 'input') fire(target, 'change', {isTrusted:detail.isTrusted});
+    return kept;
   };
 
   globalThis.__dormerTick = (nowMs, frame = true) => {

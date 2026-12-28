@@ -209,9 +209,12 @@ impl JsEngine for JavaScriptCore {
         clock: f64,
     ) -> Result<JsEvalOutput, String> {
         self.turn(
-            &format!("__dormerDispatch(...{})", json!([key, event, detail])),
+            &format!(
+                "__dormerCapture(__dormerDispatch(...{}))",
+                json!([key, event, detail])
+            ),
             clock,
-            "__dormerDrain(true,0)",
+            "__dormerFinish()",
         )
     }
 }

@@ -72,17 +72,21 @@ Object SceneRustCall(NSString *name, Object args) {
     NSMutableData *buf = [NSMutableData dataWithLength:65536];
     uint64_t needed = dormer_scene_call(nameData.bytes, nameData.length, argData.bytes, argData.length,
                                         buf.mutableBytes, buf.length);
+    // From here on the engine may have acted, whatever becomes of its answer.
+    Object (^lost)(Object) = ^Object(Object problem) {
+        return [name isEqual:@"preview_act"] ? Outcome(problem, @"ambiguous") : problem;
+    };
     if (!needed) {
         size_t length = 0;
         dormer_scene_last_error(buf.mutableBytes, buf.length, &length);
         NSString *reason = length ? Text(buf.bytes, MIN(length,buf.length)) : @"Scene FFI call failed";
-        if ([reason hasPrefix:@"Scene worker lost:"]) return Problem(@"worker_lost", reason);
-        return Failure(reason);
+        if ([reason hasPrefix:@"Scene worker lost:"]) return lost(Problem(@"worker_lost", reason));
+        return lost(Failure(reason));
     }
     if (needed > buf.length) {
         buf.length = (NSUInteger)needed;
         if (dormer_scene_read(buf.mutableBytes, buf.length) != needed)
-            return Failure(@"Scene FFI read failed");
+            return lost(Failure(@"Scene FFI read failed"));
     } else {
         buf.length = (NSUInteger)needed;
     }
@@ -124,7 +128,8 @@ static void RememberScene(Object frame) {
 
 // The widest part of the page that holds the node and no more nodes that read like it than its
 // parent does. In a list that is the row, which tells the button of one row from the next.
-// A node that reads like no other has none. Scene's surroundings() is the same rule.
+// A node that reads like no other has none. Scene's surroundings() is the same rule. A frame is
+// named by its title, so the root of its document stands for what it shows.
 static Object Surroundings(NSArray *nodes, Object target) {
     Object (^parent)(Object) = ^Object(Object node) {
         NSInteger at = [node[@"parent"] integerValue];
@@ -139,7 +144,7 @@ static Object Surroundings(NSArray *nodes, Object target) {
     Object near = parent(target), holder = nil;
     for (Object at = near; at; at = parent(at)) {
         if (![alike[at[@"id"]] isEqual:alike[near[@"id"]]]) return holder;
-        holder = at;
+        if (![@[@"iframe", @"frame"] containsObject:at[@"tag"]]) holder = at;
     }
     return nil;
 }
@@ -165,15 +170,11 @@ Object WKObservedTarget(DMRTab *tab, Object args) {
     return Problem(@"stale_target", @"Target was not in that observation");
 }
 
-// Runs in the private content world. What it keeps there is under a symbol: a page can name an
-// element or a frame after any string property of the window, in every world.
-static NSString *const WKSceneScript = @
-    "const {role, selector, text, rect, interactiveOnly, maxNodes = 500} = options;"
-    // A form or a document answers a member name with the child of that name. Read past it.
-    "const safe = node => !/Form|Document/.test(node[Symbol.toStringTag]) ? node : new Proxy(node, {get(node, key) {"
-    "  const value = Reflect.get(Object.getPrototypeOf(node), key, node);"
-    "  return typeof value === 'function' ? value.bind(node) : value; }});"
-    "const scene = globalThis[Symbol.for('dormer.scene')] ||= (() => {"
+// Runs in the private content world with the functions web/page.blood gives scene_query and
+// preview_act. What it keeps there is under a symbol: a page can name an element or a frame after any string property of
+// the window, in every world.
+NSString *const WKSceneState = @
+    "globalThis[Symbol.for('dormer.scene')] ||= (() => {"
     "  const roles = {__proto__:null,a:'link',button:'button',textarea:'textbox',select:'combobox',"
     "    img:'img',nav:'navigation',main:'main',article:'article',li:'listitem',ul:'list',ol:'list',"
     "    h1:'heading',h2:'heading',h3:'heading',h4:'heading',h5:'heading',h6:'heading'};"
@@ -187,21 +188,88 @@ static NSString *const WKSceneScript = @
     "    if (!elements.has(key)) elements.set(key, new WeakRef(el));"
     "    return key;"
     "  };"
+    // An open shadow root or the document of a frame. A closed root and another origin's frame answer null.
+    "  const inner = el => safe(el).shadowRoot || (/^i?frame$/.test(safe(el).localName) ? el.contentDocument : null);"
+    // Every element below a root in document order, and undefined where it nests too deep to follow.
+    "  function* below(root, depth = 0) {"
+    "    const walker = safe(safe(root).ownerDocument || root).createTreeWalker(root, 1);"
+    "    for (let el = safe(root).nodeType === 1 ? root : walker.nextNode(); el; el = walker.nextNode()) {"
+    "      yield el;"
+    "      const more = inner(el);"
+    "      if (more && depth < 16) yield* below(more, depth + 1);"
+    "      else if (more) yield;"
+    "    }"
+    "  }"
+    // The part of that the budget allows, and which of it innerText cannot read whole: it does not
+    // enter slots, shadow roots or frames.
+    "  const walk = root => {"
+    "    const list = [], mixed = new WeakSet();"
+    "    let cut = false;"
+    "    for (const el of below(root)) {"
+    "      cut ||= !el || list.length === 20000;"
+    "      if (!el) continue;"
+    "      if (list.length === 20000) break;"
+    "      list.push(el);"
+    "      if (safe(el).localName === 'slot' || inner(el)) for (let at = el; at && !mixed.has(at); at = outside(at)) mixed.add(at);"
+    "    }"
+    "    return {list, mixed, cut, steps:100000};"
+    "  };"
+    // The text of such an element as it is laid out. Bounded for each and for the whole walk, as a page
+    // can nest what it likes.
+    "  const gather = (start, whole) => {"
+    "    const stack = [start];"
+    "    let text = '';"
+    "    for (let steps = 500; stack.length && steps-- && whole.steps && text.length < 4096; whole.steps--) {"
+    "      const el = stack.pop();"
+    "      if (typeof el === 'string') { text += el; continue; }"
+    "      const node = safe(el), tag = node.localName, {display, visibility} = getComputedStyle(el), bare = display === 'contents';"
+    // What is in a field is no part of a name, nor is what has no box, such as a closed menu.
+    "      if (tag === 'select' || tag === 'textarea' || (!bare && !node.getClientRects().length)) continue;"
+    "      const gap = tag !== 'br' && (bare || /^inline/.test(display)) ? '' : ' ';"
+    "      if (!whole.mixed.has(el) && !bare) { text += gap + (node.innerText ?? '') + gap; continue; }"
+    "      const frame = /^i?frame$/.test(tag), given = tag === 'slot' ? node.assignedNodes() : [];"
+    // A frame shows its document to what is around it. Its own name is its title.
+    "      const parts = given.length ? given : !frame ? (node.shadowRoot || node).childNodes :"
+    "        el === start || !el.contentDocument ? [] : [safe(el.contentDocument).documentElement];"
+    "      const shown = Array.prototype.slice.call(parts, 0, 500).flatMap(part => {"
+    "        const type = part && safe(part).nodeType;"
+    "        if (type !== 3 || visibility !== 'visible') return type === 1 ? [part] : [];"
+    "        const range = safe(part.ownerDocument).createRange();"
+    "        range.selectNode(part);"
+    "        return range.getClientRects().length ? [part.data.slice(0,4096)] : [];"
+    "      });"
+    "      stack.push(gap, ...shown.reverse(), gap);"
+    "    }"
+    "    return text;"
+    "  };"
     // 256 characters, as in Scene. Half a surrogate pair would not survive as JSON.
     "  const clip = text => Array.from((text || '').slice(0,512)).slice(0,256).join('').toWellFormed();"
-    // What a row says about an element, or null when it is not on show.
+    "  const visible = el => {"
+    "    const r = safe(el).getBoundingClientRect(), cs = getComputedStyle(el);"
+    "    return (r.width || r.height) && cs.visibility === 'visible' && cs.display !== 'none' && Number(cs.opacity) !== 0;"
+    "  };"
+    // What a row says about an element, or null when it is not on show. What is in a frame or a
+    // shadow root is only on show when that is.
     "  const look = el => {"
-    "    const node = safe(el), r = node.getBoundingClientRect();"
-    "    if (!r.width && !r.height) return null;"
-    "    if (node.closest('[aria-hidden=true], [inert]')) return null;"
-    "    const cs = getComputedStyle(el);"
-    "    if (cs.visibility !== 'visible' || cs.display === 'none' || Number(cs.opacity) === 0) return null;"
+    "    let shown = visible(el);"
+    "    for (let at = el; shown && at;) {"
+    "      if (safe(at).closest('[aria-hidden=true], [inert]')) return null;"
+    "      const root = safe(safe(at).getRootNode());"
+    "      if (root.nodeType === 11) { at = root.host; continue; }"
+    "      at = safe(safe(at).ownerDocument).defaultView?.frameElement;"
+    "      shown = !at || visible(at);"
+    "    }"
+    "    if (!shown) return null;"
     // A disabled control cannot be used or focused, as in Scene.
-    "    const tag = clip(node.localName), disabled = node.matches(':disabled'), focusable = !disabled && node.tabIndex >= 0;"
-    "    const role = clip(node.getAttribute('role')) || (tag==='input' ? inputRoles[node.type]||'textbox' : roles[tag]) || 'generic';"
+    "    const node = safe(el), {tag, role} = kindOf(el), disabled = node.matches(':disabled'), focusable = !disabled && node.tabIndex >= 0;"
     "    const interactive = !disabled && (focusable || node.isContentEditable || node.hasAttribute('onclick') ||"
     "      ['button','link','textbox','radio','checkbox','combobox','slider'].includes(role));"
-    "    return {tag, role, box:{x:r.x,y:r.y,w:r.width,h:r.height}, interactive, disabled, focusable};"
+    "    const {x, y, width:w, height:h} = boxOf(el);"
+    "    return {tag, role, box:{x,y,w,h}, interactive, disabled, focusable};"
+    "  };"
+    "  const kindOf = el => {"
+    "    const node = safe(el), tag = clip(node.localName);"
+    "    return {tag, role:clip(node.getAttribute('role')) || (tag==='input' ? inputRoles[node.type]||'textbox' : roles[tag]) || 'generic'};"
     "  };"
     // A hidden label still names its target, but its text would include the value of a text area.
     "  const words = el => {"
@@ -209,16 +277,19 @@ static NSString *const WKSceneScript = @
     "    return hidden && (node.localName==='textarea' || node.querySelector('textarea')) ? '' : (node.innerText ?? node.textContent).trim();"
     "  };"
     // The name, and whether the page wrote it for this element rather than in its contents.
-    "  const nameOf = el => {"
-    "    const node = safe(el), ids = (node.getAttribute('aria-labelledby') || '').match(/\\S+/g) || [];"
-    "    const written = ids.slice(0,32).map(id => safe(document).getElementById(id)).filter(Boolean).map(words).join(' ').trim() ||"
+    "  const nameOf = (el, whole = walk(el)) => {"
+    "    const node = safe(el), ids = (node.getAttribute('aria-labelledby') || '').match(/\\S+/g) || [], root = safe(node.getRootNode());"
+    "    const written = ids.slice(0,32).map(id => root.getElementById(id)).filter(Boolean).map(words).join(' ').trim() ||"
     "      (node.getAttribute('aria-label') || '').trim() || Array.from(node.labels || [], words).join(' ').trim() || (node.alt || '').trim();"
     // One space for any run of white space, as in Scene. Bound the text before the search.
     // A field is named by its hint, never by what it holds. A button input says its value.
     "    const tag = node.localName, button = tag==='input' && /^(button|submit|reset)$/.test(node.type);"
-    "    const text = written || (button ? node.value : tag==='select' ? '' : node.innerText) || node.placeholder || node.title || '';"
+    "    const shows = () => whole.mixed.has(el) ? gather(el, whole).trim() : node.innerText;"
+    "    const text = written || (button ? node.value : tag==='select' ? '' : shows()) || node.placeholder || node.title || '';"
     "    return {name:clip(text.slice(0,4096).replace(/\\s+/g,' ').trim()), labelled:!!written};"
     "  };"
+    // The target of an action, as its row reads. Only what has a row has a key.
+    "  const tell = el => ({...kindOf(el), name:nameOf(el).name, ...(look(el) && {nodeKey:keyOf(el)})});"
     // What the control says about itself, never what is typed in it. The keys and the order of
     // sources are Scene's. The properties are live, so a choice made by script or by hand counts.
     "  const stateOf = el => {"
@@ -239,7 +310,7 @@ static NSString *const WKSceneScript = @
     "  const sweep = () => {"
     "    for (const [key, ref] of elements) {"
     "      const el = ref.deref();"
-    "      if (!el || !safe(el).isConnected) elements.delete(key);"
+    "      if (!el || !onPage(el)) elements.delete(key);"
     "    }"
     "  };"
     // Whether an element still reads as an observation recorded it. The box may move.
@@ -248,28 +319,36 @@ static NSString *const WKSceneScript = @
     "    return ['tag','role','name','interactive','disabled'].every(field => now[field]===before[field]) &&"
     "      (ignoreState || ['expanded','pressed','checked','selected','filled'].every(key => state[key]===before.state?.[key]));"
     "  };"
-    "  return {documentId:prefix, elements, sweep, keyOf, look, nameOf, stateOf, same};"
-    "})();"
+    "  return {documentId:prefix, elements, sweep, walk, keyOf, look, nameOf, tell, stateOf, same};"
+    "})();";
+
+static NSString *const WKSceneScript = @
+    "const {role, selector, text, rect, interactiveOnly, maxNodes = 500} = options;"
+    "const scene = globalThis[Symbol.for('dormer.scene')];"
     "scene.sweep();"
     "const nodes = [], labelled = [];"
     "const ids = new WeakMap();"
-    "const walker = safe(document).createTreeWalker(document, 1);"
-    "let budget = 20000;"
+    "const whole = scene.walk(document);"
+    "let truncated = whole.cut;"
     "const clip = {x:0,y:0,w:innerWidth,h:innerHeight};"
-    "for (let el; budget-- > 0 && nodes.length < maxNodes && (el = walker.nextNode());) {"
+    "for (const el of whole.list) {"
+    "  if (nodes.length >= maxNodes) { truncated = true; break; }"
     "  const seen = scene.look(el);"
     "  if (!seen || (interactiveOnly && !seen.interactive) || (role && seen.role !== role)) continue;"
     "  if (selector) { try { if (!safe(el).matches(selector)) continue; } catch { return {error:'Invalid selector'}; } }"
-    "  const {name, labelled:written} = scene.nameOf(el), box = seen.box;"
+    "  const {name, labelled:written} = scene.nameOf(el, whole), box = seen.box;"
     "  if (text && !name.includes(text)) continue;"
     "  if (rect && (box.x+box.w < rect.x || box.x > rect.x+rect.w || box.y+box.h < rect.y || box.y > rect.y+rect.h)) continue;"
     "  const id = nodes.length, state = scene.stateOf(el);"
     "  ids.set(el, id);"
     "  if (written) labelled.push(id);"
-    "  nodes.push({id, nodeKey:scene.keyOf(el), parent:ids.get(safe(el).parentElement) ?? -1, ...seen, name, clip,"
+    // A host can have no row, as display:contents has no box. What is around it still holds its contents.
+    "  let around = outside(el);"
+    "  if (!safe(el).parentElement) while (around && !ids.has(around)) around = outside(around);"
+    "  nodes.push({id, nodeKey:scene.keyOf(el), parent:ids.get(around) ?? -1, ...seen, name, clip,"
     "    paintOrder:id, occludedBy:null, ...(Object.keys(state).length && {state})});"
     "}"
-    "return {documentId:scene.documentId,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio||1}, nodes, labelled, truncated:!!walker.nextNode()};";
+    "return {documentId:scene.documentId,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio||1}, nodes, labelled, truncated:truncated || !whole.steps};";
 
 static BOOL Intersects(Object a, Object b) {
     double ax = [a[@"x"] doubleValue], ay = [a[@"y"] doubleValue], aw = [a[@"w"] doubleValue], ah = [a[@"h"] doubleValue];
@@ -339,11 +418,12 @@ static Object AuditFrame(Object frame, Object args, BOOL walkTruncated) {
             for (NSUInteger j = i + 1; j < nodes.count && issues.count <= 512; j++) {
                 Object m = nodes[j];
                 if (![m[@"interactive"] boolValue]) continue;
-                if ([m[@"parent"] integerValue] == [n[@"id"] integerValue] ||
-                    [n[@"parent"] integerValue] == [m[@"id"] integerValue]) continue;
-                if (Intersects(b, m[@"box"])) {
-                    [issues addObject:@{@"check":@"overlap", @"nodeId":n[@"id"], @"otherId":m[@"id"], @"box":b}];
-                }
+                if (!Intersects(b, m[@"box"])) continue;
+                // A frame is a control, and so is what it holds however deep. Neither is on top of the other.
+                NSInteger at = [m[@"parent"] integerValue];
+                while (at > (NSInteger)i) at = [nodes[at][@"parent"] integerValue];
+                if (at == (NSInteger)i) continue;
+                [issues addObject:@{@"check":@"overlap", @"nodeId":n[@"id"], @"otherId":m[@"id"], @"box":b}];
             }
         }
     }
@@ -407,14 +487,14 @@ static Object ObserveWK(Object frame, Object before, NSUInteger limit) {
     return out;
 }
 
-static void QueryWK(DMRTab *tab, Object args, BOOL audit, Reply done) {
+static void QueryWK(DMRTab *tab, Object args, NSString *script, BOOL audit, Reply done) {
     BOOL compact = [args[@"compact"] boolValue] || args[@"sinceSceneId"];
     Object before = args[@"sinceSceneId"] ? wkScenes[args[@"sinceSceneId"]] : nil;
     if (args[@"sinceSceneId"] && !before) return done(Problem(@"unknown_scene",@"Previous WebKit frame expired"));
     NSUInteger limit = [args[@"maxNodes"] ?: @500 unsignedIntegerValue];
     NSMutableDictionary *query = [args mutableCopy];
     if (compact) query[@"maxNodes"] = @(MAX(limit,500));
-    PageScript(tab, WKSceneScript, query, YES, ^(Object res) {
+    PageScript(tab, [@[script, WKSceneState, WKSceneScript] componentsJoinedByString:@""], query, YES, ^(Object res) {
         if (res[@"error"]) return done(res);
         if (DMRTabForKey(tab.key) != tab) return done(Problem(@"unknown_tab", @"Closed WebKit tab"));
         Object value = res[@"value"];
@@ -446,7 +526,7 @@ static void QueryWK(DMRTab *tab, Object args, BOOL audit, Reply done) {
     });
 }
 
-void SceneCall(NSString *name, Object args, Reply done) {
+void SceneCall(NSString *name, Object args, NSString *script, Reply done) {
     if ([name isEqual:@"scene_diff"]) {
         BOOL fromWK = [args[@"fromSceneId"] hasPrefix:@"wk_"];
         BOOL toWK = [args[@"toSceneId"] hasPrefix:@"wk_"];
@@ -471,8 +551,8 @@ void SceneCall(NSString *name, Object args, Reply done) {
         return done(Problem(@"unsupported_backend", [NSString stringWithFormat:@"%@ requires backend='scene'", name]));
     }
     done = Deadline(15,done);
-    if ([name isEqual:@"scene_query"]) return QueryWK(tab, args, NO, done);
-    if ([name isEqual:@"scene_audit"]) return QueryWK(tab, args, YES, done);
+    if ([name isEqual:@"scene_query"]) return QueryWK(tab, args, script, NO, done);
+    if ([name isEqual:@"scene_audit"]) return QueryWK(tab, args, script, YES, done);
     if ([name isEqual:@"scene_render"]) {
         if ([args[@"format"] isEqual:@"iosurface"]) {
             return done(Problem(@"unsupported_backend", @"IOSurface output requires backend='scene'"));

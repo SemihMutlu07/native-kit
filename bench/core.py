@@ -24,8 +24,9 @@ PROBE = ROOT/'build/background'
 PAGES = ROOT/'bench/pages'
 TRIALS = 5
 get = lambda name: f"document.getElementById('{name}')"
+# The cover is laid over the button in the page, so it covers it wherever an earlier task left the scroll.
 TASKS = f"""<!doctype html><title>Tasks</title>
-<style>body{{margin:8px;font:14px system-ui}} #cover{{position:fixed;left:0;top:300px;width:300px;height:60px;background:#ccc}}</style>
+<style>body{{margin:8px;font:14px system-ui}} #cover{{position:absolute;left:0;top:300px;width:300px;height:60px;background:#ccc}}</style>
 <button id="add" onclick="{get('count')}.textContent=+{get('count')}.textContent+1">Add</button><span id="count">0</span>
 <input id="name" aria-label="Name"><button id="greet" onclick="{get('out')}.textContent='Hello '+{get('name')}.value">Greet</button><p id="out"></p>
 <button id="later" onclick="setTimeout(()=>{get('msg')}.textContent='Loaded',100)">Load</button><p id="msg"></p>

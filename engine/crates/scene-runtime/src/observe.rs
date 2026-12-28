@@ -1,5 +1,5 @@
 //! Small observations for incremental clients. Node keys survive arena reindexing.
-use super::{err, EngineState, SceneFrame};
+use super::{err, EngineState, SceneFrame, SceneNode};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -41,27 +41,25 @@ fn surroundings(frame: &SceneFrame, id: usize) -> Option<usize> {
     None
 }
 
+pub(super) fn row(frame: &SceneFrame, n: &SceneNode) -> Value {
+    let r = n.box_rect;
+    // Text gathered from descendants is already in their own rows.
+    let gathered = has_children(frame, n.id) && n.text.is_none() && !n.labelled;
+    let name = if gathered && !n.interactive {
+        ""
+    } else {
+        &n.name
+    };
+    let mut row = json!({"nodeKey":n.node_key,"tag":n.tag,"role":n.role,"name":name,
+        "box":[r.x,r.y,r.w,r.h],"interactive":n.interactive,"disabled":n.disabled});
+    if !n.state.is_empty() {
+        row["state"] = n.state.clone().into();
+    }
+    row
+}
+
 pub(super) fn rows(frame: &SceneFrame) -> Vec<Value> {
-    frame
-        .nodes
-        .iter()
-        .map(|n| {
-            let r = n.box_rect;
-            // Text gathered from descendants is already in their own rows.
-            let gathered = has_children(frame, n.id) && n.text.is_none() && !n.labelled;
-            let name = if gathered && !n.interactive {
-                ""
-            } else {
-                &n.name
-            };
-            let mut row = json!({"nodeKey":n.node_key,"tag":n.tag,"role":n.role,"name":name,
-            "box":[r.x,r.y,r.w,r.h],"interactive":n.interactive,"disabled":n.disabled});
-            if !n.state.is_empty() {
-                row["state"] = n.state.clone().into();
-            }
-            row
-        })
-        .collect()
+    frame.nodes.iter().map(|n| row(frame, n)).collect()
 }
 
 pub(super) fn delta(previous: &[Value], current: &[Value], limit: usize) -> Value {

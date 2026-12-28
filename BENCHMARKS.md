@@ -208,7 +208,7 @@ PYAV=pyav python3 -B bench/frames.py
 
 ## Core baseline
 
-[This run](bench/core.py) uses no model and no rival browser. Run it with `make bench-core`. The [receipt](bench/core-receipts.json) comes from the machine above, over 5 fresh sessions per backend, and names its commit and binary. It was the starting point for the identity work and is now the starting point for the interaction work. Nothing here has been compared with another tool.
+[This run](bench/core.py) uses no model and no rival browser. Run it with `make bench-core`. The [receipt](bench/core-receipts.json) comes from the machine above, over 5 fresh sessions per backend, and names its commit and binary. It was the starting point for the identity work and for the interaction work, and now records both. Nothing here has been compared with another tool.
 
 Seven scripted tasks each name the outcome a user would get, and an oracle reads the page afterwards. A covered or disabled button should be rejected. A reference to a replaced button should be rejected too.
 
@@ -217,23 +217,23 @@ Seven scripted tasks each name the outcome a user would get, and an oracle reads
 | click | done | done | done |
 | type | done | done | done |
 | wait | done | done | done |
-| below fold | done | rejected | done |
+| below fold | done | done | done |
 | disabled | rejected | rejected | rejected |
-| covered | rejected | rejected | done |
+| covered | rejected | rejected | rejected |
 | replaced | rejected | rejected | rejected |
 
-Scene and WebKit each ended 6 of 7 as expected. Scene's click does not scroll to a control below the fold by itself (a `scroll` with only a locator does). Before node keys were tied to the living element, Scene's `scene-node=` reference reached the replacement button. It is now refused as `stale_target`. WebKit's default synthetic click ran the handler of a covered button. No task reported success without its effect. Outcomes matched on every trial.
+Scene and WebKit each ended 7 of 7 as expected. Before the interaction work each ended 6 of 7: Scene's click did not scroll to a control below the fold, and WebKit's default synthetic click ran the handler of a covered button. Scene now scrolls to its target, and WebKit refuses a covered one as `occluded_target`. The cover in this page used to be fixed to the viewport. It is now laid over its button in the page, so the task still measures a covered button after the earlier task has scrolled. Before node keys were tied to the living element, Scene's `scene-node=` reference reached the replacement button. It is now refused as `stale_target`. No task reported success without its effect. Outcomes matched on every trial.
 
 | Bytes over the eight [ordinary pages](bench/pages) | Scene | WebKit |
 | --- | ---: | ---: |
-| `preview_snapshot` | 64,898 | 44,896 |
-| `scene_query` | 115,543 | 68,808 |
-| `scene_query` compact | 29,163 | 36,977 |
-| Patch after adding one button | 3,589 | 4,701 |
+| `preview_snapshot` | 64,898 | 44,957 |
+| `scene_query` | 115,543 | 68,836 |
+| `scene_query` compact | 29,163 | 37,004 |
+| Patch after adding one button | 3,589 | 4,705 |
 
 These are compact JSON bytes, not tokens, and they say nothing about model cost. Scene's totals are the same on every run. WebKit's moved by under 1% between three runs of the earlier build. Each observation now also names its document and each control its state, which added 349 bytes to Scene's full and compact totals and 200 to its patch total. The two backends walk different trees, so their totals are not a like-for-like comparison.
 
-Median times per call were 4.76 ms to open a page in Scene and 56.78 ms in WebKit, 0.08 and 0.50 ms for an action, and 0.08 and 1.34 ms for a query. They cover the JSON line round trip to a running session and leave out process launch. The fixtures are tiny, so treat these as a floor. The host process peaked at 5.9 MB with Scene. The WebKit figure of 20.7 MB leaves out WebKit's own processes, so it is not a total.
+Median times per call were 5.01 ms to open a page in Scene and 66.82 ms in WebKit, 0.43 and 0.61 ms for an action, and 0.08 and 1.75 ms for a query. A Scene action took 0.08 ms before the interaction work. It now moves focus, scrolls to its target and reads the target back for the answer. The WebKit query now also walks shadow roots and frames. They cover the JSON line round trip to a running session and leave out process launch. The fixtures are tiny, so treat these as a floor. The host process peaked at 6.2 MB with Scene. The WebKit figure of 20.6 MB leaves out WebKit's own processes, so it is not a total.
 
 Scene produced the same content hash after every task on all trials, and seeking to step 0 and back restored the last hash. A saved `dormer check` report replayed three times with the same findings. During the WebKit runs a separate process saw no visible window, no activation, the same front app, an unmoved pointer and no clipboard write. That probe samples before and after a run, not during it, and it does not cover the keyboard or audio.
 

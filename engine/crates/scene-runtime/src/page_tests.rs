@@ -8,7 +8,8 @@ fn page_with(html: &str) -> EngineState {
         &json!({"url":"about:blank","clock":"manual"}),
     );
     let setup = format!("document.body.innerHTML = {}", json!(html));
-    assert!(e.call("preview_evaluate", &json!({"expression":setup}))["error"].is_null());
+    let r = e.call("preview_evaluate", &json!({"expression":setup}));
+    assert!(r["error"].is_null(), "{r}");
     e
 }
 
@@ -797,7 +798,6 @@ fn scrolling_a_target_into_view_moves_each_scroller_then_the_page() {
     );
     let click = json!({"action":"click","locator":"#go"});
     let show = json!({"action":"scroll","locator":"#go"});
-    assert_eq!(e.call("preview_act", &click)["error"], "Clipped target");
     let hidden = e.call("scene_query", &json!({}))["contentHash"].clone();
     let shown = e.call("preview_act", &show);
     assert_eq!(shown["scrolled"], 2, "{shown}");
@@ -1476,5 +1476,766 @@ fn an_observation_expires_and_a_live_clock_still_runs_first() {
     assert_eq!(
         e.call("preview_act", &click(&seen["sceneId"]))["code"],
         "stale_target"
+    );
+}
+
+fn act(e: &mut EngineState, args: Value) -> Value {
+    e.call("preview_act", &args)
+}
+
+fn last_step(e: &mut EngineState) -> u64 {
+    let status = e.call("preview_status", &json!({}));
+    status["lastStep"].as_u64().unwrap()
+}
+
+#[test]
+fn an_answer_names_its_target_as_the_row_does() {
+    let mut e = page_with(
+        "<button id=b>Go</button><input id=p type=password aria-label=Secret value=hunter2>\
+         <button id=long></button><div id=d><p>Text</p></div>",
+    );
+    turns(
+        &mut e,
+        &["document.getElementById('long').textContent = 'x'.repeat(5000)"],
+    );
+    for (selector, args) in [
+        ("#b", json!({"action":"click"})),
+        ("#b", json!({"action":"hover"})),
+        ("#b", json!({"action":"scroll"})),
+        ("#p", json!({"action":"type","text":"more"})),
+        ("#long", json!({"action":"click"})),
+        ("#d", json!({"action":"click"})),
+    ] {
+        let rows = e.call("scene_query", &json!({"compact":true}));
+        let row = row(&rows, "nodes", selector);
+        let mut call = args.clone();
+        call["locator"] = json!(selector);
+        let r = act(&mut e, call);
+        assert_eq!(r["value"], true, "{r}");
+        assert_eq!(r["dispatch"], "scene", "{r}");
+        assert_eq!(r["outcome"], "dispatched", "{r}");
+        let target = r["target"].as_object().unwrap();
+        assert_eq!(target.len(), 4, "{r}");
+        for (field, value) in target {
+            assert_eq!(value, &row[field], "{selector} {field}");
+        }
+        assert!(target["name"].as_str().unwrap().len() <= 256);
+        assert!(!r.to_string().contains("hunter2"));
+    }
+    // A page scroll acts on no node.
+    let r = act(&mut e, json!({"action":"scroll","deltaY":5}));
+    assert_eq!(
+        r,
+        json!({"value":true,"dispatch":"scene","outcome":"dispatched"})
+    );
+}
+
+#[test]
+fn a_refusal_says_nothing_was_sent() {
+    let mut e = page_with(
+        "<button id=b>Go</button><button id=off disabled>Off</button><input id=ro readonly>\
+         <button id=under>Under</button><div style='position:fixed;left:0;top:0;width:900px;height:200px'></div>\
+         <button id=out style='position:absolute;left:-500px'>Out</button>\
+         <button id=low style='position:absolute;top:300px'>Low</button>",
+    );
+    turns(&mut e, &[HITS, "window.hit = null"]);
+    let before = last_step(&mut e);
+    for (args, code) in [
+        (
+            json!({"action":"click","locator":"#off"}),
+            "operation_failed",
+        ),
+        (
+            json!({"action":"click","locator":"#gone"}),
+            "operation_failed",
+        ),
+        (
+            json!({"action":"click","locator":"scene-node=#gone"}),
+            "stale_target",
+        ),
+        (
+            json!({"action":"click","locator":"#under"}),
+            "occluded_target",
+        ),
+        (
+            json!({"action":"click","locator":"#out"}),
+            "operation_failed",
+        ),
+        (
+            json!({"action":"press_key","locator":"#low"}),
+            "unsupported_operation",
+        ),
+        (
+            json!({"action":"click","locator":"#low","native":true}),
+            "unsupported_operation",
+        ),
+        (
+            json!({"action":"type","locator":"#low","text":"x"}),
+            "operation_failed",
+        ),
+        (
+            json!({"action":"click","locator":"#low","sceneId":"s"}),
+            "invalid_arguments",
+        ),
+        (
+            json!({"action":"click","locator":"#low","tabId":"none"}),
+            "unknown_tab",
+        ),
+        (
+            json!({"action":"click","locator":"#low","tabId":""}),
+            "invalid_arguments",
+        ),
+        (
+            json!({"action":"click","locator":"#low","expect":{"condition":"smell"}}),
+            "invalid_arguments",
+        ),
+        (
+            json!({"action":"scroll","deltaY":1e300}),
+            "invalid_arguments",
+        ),
+    ] {
+        let r = act(&mut e, args.clone());
+        assert!(r["error"].is_string(), "{args}: {r}");
+        assert_eq!(r["code"], code, "{args}: {r}");
+        assert_eq!(r["outcome"], "rejected", "{args}: {r}");
+    }
+    assert_eq!(last_step(&mut e), before);
+    assert_eq!(turns(&mut e, &["return window.hit"]), Value::Null);
+    // History before the last step is read only, so nothing is sent there either.
+    e.call("scene_seek", &json!({"step":0}));
+    e.call("scene_seek", &json!({"step":1}));
+    let r = act(&mut e, json!({"action":"click","locator":"#low"}));
+    assert_eq!(r["code"], "history_read_only", "{r}");
+    assert_eq!(r["outcome"], "rejected", "{r}");
+}
+
+#[test]
+fn an_expected_result_is_verified_without_a_second_click() {
+    let page = "<button id=b>Go</button><p id=s></p>";
+    let count = "window.n = 0; document.getElementById('b').onclick = () => { n++;";
+    let now = format!("{count} document.getElementById('s').textContent = 'Saved' }}");
+    let late = format!(
+        "{count} setTimeout(() => document.getElementById('s').textContent = 'Saved', 60) }}"
+    );
+    let click = |value: &str| {
+        json!({"action":"click","locator":"#b",
+            "expect":{"condition":"text","value":value,"timeoutMs":300}})
+    };
+    for clock in ["manual", "live"] {
+        for (script, value, outcome) in [
+            (&now, "Saved", "verified"),
+            (&now, "Never", "timeout"),
+            // Manual time does not move by itself.
+            (
+                &late,
+                "Saved",
+                if clock == "live" {
+                    "verified"
+                } else {
+                    "timeout"
+                },
+            ),
+        ] {
+            let mut e = EngineState::new();
+            e.call("preview_open", &json!({"url":"about:blank","clock":clock}));
+            turns(
+                &mut e,
+                &[
+                    &format!("document.body.innerHTML = {}", json!(page)),
+                    script,
+                ],
+            );
+            let r = act(&mut e, click(value));
+            assert_eq!(r["outcome"], outcome, "{clock} {value}: {r}");
+            if outcome == "verified" {
+                assert_eq!(r["value"], true, "{r}");
+                assert_eq!(r["target"]["nodeKey"], "#b", "{r}");
+            } else {
+                assert_eq!(r["code"], "timeout", "{r}");
+                assert!(r["value"].is_null(), "{r}");
+                assert_eq!(
+                    r["error"].as_str().unwrap().contains("clock_step"),
+                    clock == "manual"
+                );
+            }
+            assert_eq!(turns(&mut e, &["return n"]), 1, "{clock} {value}");
+        }
+    }
+}
+
+/// The state after the last step, with what a script reads, is the same when history rebuilds it
+/// and in a fork.
+fn assert_replays(e: &mut EngineState, read: &str) {
+    let state = |e: &mut EngineState, tab: &str| {
+        let code = json!({"tabId":tab,"expression":read});
+        let r = e.call("preview_evaluate", &code);
+        assert!(r["error"].is_null(), "{r}");
+        let frame = e.call("scene_query", &json!({"tabId":tab,"maxNodes":5000}));
+        (
+            r["value"].clone(),
+            frame["contentHash"].clone(),
+            frame["nodes"].clone(),
+        )
+    };
+    let start = |e: &mut EngineState| {
+        let r = e.call("scene_seek", &json!({"step":0}));
+        assert!(r["error"].is_null(), "{r}");
+        e.call("scene_query", &json!({}))["contentHash"].clone()
+    };
+    let end = state(e, "default");
+    let last = last_step(e);
+    let first = start(e);
+    let r = e.call("scene_seek", &json!({"step":last}));
+    assert!(r["error"].is_null(), "{r}");
+    assert_eq!(state(e, "default"), end);
+    assert_eq!(start(e), first);
+    let r = e.call("tab_fork", &json!({"newTabId":"replayed","step":last}));
+    assert!(r["error"].is_null(), "{r}");
+    assert_eq!(state(e, "replayed"), end);
+    e.call("preview_close", &json!({"tabId":"replayed"}));
+    // The read above added a step after `last`.
+    e.call("scene_seek", &json!({"step":last + 1}));
+}
+
+fn kinds(e: &mut EngineState, from: u64) -> Vec<String> {
+    let log = e.call("scene_timeline", &json!({"offset":from + 1,"limit":200}));
+    let steps = log["entries"].as_array().unwrap().iter();
+    steps
+        .map(|s| s["kind"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn an_action_scrolls_its_target_into_view_first() {
+    let page = "<div style='height:2000px'></div>\
+         <div id=list style='height:100px;overflow:auto'><div style='height:600px'></div>\
+         <button id=go>Go</button><input id=t></div>";
+    for (args, kind) in [
+        (json!({"action":"click","locator":"#go"}), "click"),
+        (
+            json!({"action":"hover","locator":"scene-node=#go"}),
+            "hover",
+        ),
+        (json!({"action":"type","locator":"#t","text":"x"}), "type"),
+    ] {
+        let mut e = page_with(page);
+        turns(
+            &mut e,
+            &["window.n = 0; for (const t of ['click', 'mousemove', 'input']) document.addEventListener(t, () => n++)"],
+        );
+        let before = last_step(&mut e);
+        let r = act(&mut e, args);
+        assert_eq!(r["value"], true, "{r}");
+        assert_eq!(r["scrolled"], 2, "{r}");
+        assert_eq!(kinds(&mut e, before), ["scroll", "scroll", kind]);
+        assert_replays(&mut e, "n");
+        assert_eq!(turns(&mut e, &["return n"]), 1);
+    }
+    // In view now, so the same click scrolls nothing and does not say it did.
+    let mut e = page_with(page);
+    let click = json!({"action":"click","locator":"#go"});
+    act(&mut e, click.clone());
+    let r = act(&mut e, click);
+    assert_eq!(r["value"], true, "{r}");
+    assert!(r["scrolled"].is_null(), "{r}");
+}
+
+#[test]
+fn only_an_action_that_could_run_scrolls() {
+    let low = "<div style='height:2000px'></div><button id=off disabled>Off</button><button id=go>Go</button>";
+    for args in [
+        json!({"action":"click","locator":"#off"}),
+        json!({"action":"press_key","locator":"#go"}),
+        json!({"action":"type","locator":"#go","text":"x"}),
+        json!({"action":"click","x":20,"y":2010}),
+    ] {
+        let mut e = page_with(low);
+        let before = last_step(&mut e);
+        let r = act(&mut e, args.clone());
+        assert_eq!(r["outcome"], "rejected", "{args}: {r}");
+        assert!(r["scrolled"].is_null(), "{args}: {r}");
+        assert_eq!(last_step(&mut e), before, "{args}");
+    }
+    // The page moved before these were refused, so the answer does not say nothing happened.
+    for (page, code) in [
+        ("<div style='height:2000px'></div><div style='height:50px;overflow:clip'><div style='height:90px'></div><button id=go>Go</button></div>", "operation_failed"),
+        ("<div style='height:2000px'></div><button id=go>Go</button><div style='position:fixed;left:0;top:0;width:2000px;height:2000px'></div>", "occluded_target"),
+    ] {
+        let mut e = page_with(page);
+        turns(&mut e, &[HITS, "window.hit = null"]);
+        let r = act(&mut e, json!({"action":"click","locator":"#go"}));
+        assert_eq!(r["code"], code, "{r}");
+        assert_eq!(r["outcome"], "failed", "{r}");
+        assert_eq!(r["scrolled"], 1, "{r}");
+        assert_eq!(turns(&mut e, &["return window.hit"]), Value::Null);
+    }
+}
+
+/// Every event of these kinds, in order, with where focus was at the time.
+const EVENTS: &str = "window.log = []; for (const type of ['click', 'input', 'change', 'blur', 'focusout', 'focus', 'focusin']) \
+    document.addEventListener(type, e => { if (e.target.id) log.push(type + ':' + e.target.id + '@' + (document.activeElement.id || 'body')) }, true)";
+
+#[test]
+fn a_click_and_typing_move_focus_in_a_browsers_order() {
+    let mut e =
+        page_with("<input id=a><input id=b><button id=c><i id=in>Go</i></button><p id=p>Text</p>");
+    turns(&mut e, &[EVENTS]);
+    assert_eq!(
+        turns(&mut e, &["return document.activeElement === document.body"]),
+        true
+    );
+    for (args, seen) in [
+        (
+            json!({"action":"click","locator":"#a"}),
+            json!(["focus:a@a", "focusin:a@a", "click:a@a"]),
+        ),
+        // Focus stays, so nothing tells of it.
+        (
+            json!({"action":"click","locator":"#a"}),
+            json!(["click:a@a"]),
+        ),
+        (json!({"action":"hover","locator":"#b"}), json!([])),
+        (
+            json!({"action":"type","locator":"#b","text":"x"}),
+            json!([
+                "blur:a@body",
+                "focusout:a@body",
+                "focus:b@b",
+                "focusin:b@b",
+                "input:b@b",
+                "change:b@b"
+            ]),
+        ),
+        // The control around the target takes focus.
+        (
+            json!({"action":"click","locator":"#in"}),
+            json!([
+                "blur:b@body",
+                "focusout:b@body",
+                "focus:c@c",
+                "focusin:c@c",
+                "click:in@c"
+            ]),
+        ),
+        (
+            json!({"action":"click","locator":"#p"}),
+            json!(["blur:c@body", "focusout:c@body", "click:p@body"]),
+        ),
+        (
+            json!({"action":"click","locator":"#p"}),
+            json!(["click:p@body"]),
+        ),
+    ] {
+        turns(&mut e, &["log.length = 0"]);
+        let r = act(&mut e, args.clone());
+        assert_eq!(r["value"], true, "{r}");
+        assert_eq!(turns(&mut e, &["return log"]), seen, "{args}");
+    }
+    act(&mut e, json!({"action":"click","locator":"#b"}));
+    assert_replays(&mut e, "[document.activeElement.id, log]");
+    // An element that leaves takes focus with it, and gets none back by returning.
+    let gone = "const b = document.getElementById('b'); b.remove(); const at = document.activeElement.localName;
+        document.body.append(b); return [at, document.activeElement.localName]";
+    assert_eq!(turns(&mut e, &[gone]), json!(["body", "body"]));
+}
+
+#[test]
+fn a_page_can_redirect_focus_and_hears_where_it_goes() {
+    let mut e = page_with("<input id=a><input id=b><input id=c value=old>");
+    turns(
+        &mut e,
+        &[
+            EVENTS,
+            "const el = id => document.getElementById(id);
+             el('a').addEventListener('blur', e => { log.push('to ' + e.relatedTarget?.id); el('c').focus() }, {once:true});
+             el('c').addEventListener('focus', e => { log.push('from ' + e.relatedTarget?.id); e.target.value = '' })",
+        ],
+    );
+    act(&mut e, json!({"action":"click","locator":"#a"}));
+    turns(&mut e, &["log.length = 0"]);
+    act(&mut e, json!({"action":"click","locator":"#b"}));
+    assert_eq!(
+        turns(&mut e, &["return log"]),
+        json!([
+            "blur:a@body",
+            "to b",
+            "focus:c@c",
+            "from undefined",
+            "focusin:c@c",
+            "focusout:a@c",
+            "click:b@c"
+        ])
+    );
+    // Typing adds to what the field holds once focus is there.
+    turns(&mut e, &["document.getElementById('c').value = 'hint'"]);
+    act(&mut e, json!({"action":"click","locator":"#a"}));
+    act(&mut e, json!({"action":"type","locator":"#c","text":"new"}));
+    assert_eq!(
+        turns(&mut e, &["return document.getElementById('c').value"]),
+        "new"
+    );
+    assert_replays(
+        &mut e,
+        "[document.activeElement.id, document.getElementById('c').value, log]",
+    );
+}
+
+#[test]
+fn a_radio_checked_by_script_takes_the_choice_from_its_group() {
+    let mut e = page_with(
+        "<input id=r1 type=radio name=g checked><input id=r2 type=RADIO name=g><input id=o type=radio name=other checked>\
+         <input id=c type=checkbox name=g checked><form><input id=r3 type=radio name=g checked></form>",
+    );
+    let read = "return ['r1','r2','o','c','r3'].map(id => document.getElementById(id).checked)";
+    turns(&mut e, &["document.getElementById('r2').checked = true"]);
+    assert_eq!(
+        turns(&mut e, &[read]),
+        json!([false, true, true, true, true])
+    );
+    assert_eq!(node(&mut e, "#r1")["state"], json!({"checked":false}));
+    assert_eq!(node(&mut e, "#r2")["state"], json!({"checked":true}));
+    // Unchecking one gives the choice to no other.
+    turns(&mut e, &["document.getElementById('r2').checked = false"]);
+    assert_eq!(
+        turns(&mut e, &[read]),
+        json!([false, false, true, true, true])
+    );
+    // A page object named like a DOM member decides nothing.
+    turns(
+        &mut e,
+        &["const r = document.getElementById('r1'); r.closest = () => null; r.checked = true"],
+    );
+    assert_eq!(
+        turns(&mut e, &[read]),
+        json!([true, false, true, true, true])
+    );
+}
+
+#[test]
+fn a_result_that_is_there_already_cannot_verify_an_action() {
+    let mut e = page_with("<button id=b>Go</button><p>Saved</p>");
+    turns(&mut e, &[HITS]);
+    let url = e.call("preview_status", &json!({}))["url"].clone();
+    for expect in [
+        json!({"condition":"text","value":"Saved"}),
+        json!({"condition":"selector","value":"#b"}),
+        json!({"condition":"url","value":url}),
+    ] {
+        let r = e.call(
+            "preview_act",
+            &json!({"action":"click","locator":"#b","expect":expect}),
+        );
+        assert_eq!(
+            (&r["code"], &r["outcome"]),
+            (&json!("operation_failed"), &json!("rejected")),
+            "{expect}: {r}"
+        );
+        assert_eq!(
+            turns(&mut e, &["return window.hit ?? null"]),
+            Value::Null,
+            "{expect}"
+        );
+    }
+    // A quiet network is how a page looks before most actions. It is waited for, not compared.
+    let idle = json!({"action":"click","locator":"#b","expect":{"condition":"network_idle"}});
+    assert_eq!(e.call("preview_act", &idle)["outcome"], "verified");
+}
+
+#[test]
+fn a_target_that_focus_gave_to_another_item_is_not_clicked() {
+    let page = "<input id=a><button id=b>Archive A</button>";
+    let relabel = "document.getElementById('b').addEventListener('focus', e => { e.target.textContent = 'Archive B' })";
+    let hit = |e: &mut EngineState| turns(e, &["return window.hit ?? null"]);
+    let mut e = page_with(page);
+    turns(&mut e, &[HITS, relabel]);
+    let seen = e.call("scene_query", &json!({"compact":true}))["sceneId"].clone();
+    let click = json!({"action":"click","locator":"scene-node=#b","sceneId":seen});
+    // The caller named what it saw. Focus changed what the button says before the click was sent.
+    let r = e.call("preview_act", &click);
+    assert_eq!(
+        (&r["code"], &r["outcome"]),
+        (&json!("stale_target"), &json!("failed")),
+        "{r}"
+    );
+    assert_eq!(r["error"], "Target has changed since that observation");
+    assert_eq!(hit(&mut e), Value::Null);
+    assert_replays(&mut e, "[document.activeElement.id, window.hit ?? null]");
+    // Its state may change with focus, as when a menu button opens. That is still the target.
+    let mut e = page_with("<button id=b aria-expanded=false>Menu</button>");
+    turns(&mut e, &[HITS, "document.getElementById('b').addEventListener('focus', e => e.target.setAttribute('aria-expanded', 'true'))"]);
+    let seen = e.call("scene_query", &json!({"compact":true}))["sceneId"].clone();
+    let r = e.call(
+        "preview_act",
+        &json!({"action":"click","locator":"scene-node=#b","sceneId":seen}),
+    );
+    assert_eq!(r["outcome"], "dispatched", "{r}");
+    // A locator alone names whatever is there when the click is sent.
+    let mut e = page_with(page);
+    turns(&mut e, &[HITS, relabel]);
+    let r = e.call("preview_act", &json!({"action":"click","locator":"#b"}));
+    assert_eq!(r["outcome"], "dispatched", "{r}");
+    assert_eq!(hit(&mut e), "Archive B");
+}
+
+#[test]
+fn a_target_lost_to_a_focus_handler_is_not_clicked() {
+    let swap = "document.getElementById('b').replaceWith(Object.assign(document.createElement('button'), {id:'b', textContent:'Go'}))";
+    for (on, change, code) in [
+        ("focus:b", swap.to_owned(), "stale_target"),
+        ("blur:a", swap.to_owned(), "stale_target"),
+        (
+            "focusout:a",
+            "document.getElementById('b').remove()".into(),
+            "stale_target",
+        ),
+        // A framework often renders in a microtask after the handler.
+        (
+            "focus:b",
+            format!("Promise.resolve().then(() => {{ {swap} }})"),
+            "stale_target",
+        ),
+        (
+            "focus:b",
+            "document.getElementById('b').disabled = true".into(),
+            "operation_failed",
+        ),
+    ] {
+        for args in [
+            json!({"action":"click","locator":"#b"}),
+            json!({"action":"click","locator":"scene-node=#b","expect":{"condition":"selector","value":"#done"}}),
+        ] {
+            let mut e = page_with("<input id=a><button id=b>Go</button>");
+            act(&mut e, json!({"action":"click","locator":"#a"}));
+            let (kind, id) = on.split_once(':').unwrap();
+            let arm = format!(
+                "document.getElementById('{id}').addEventListener('{kind}', () => {{ {change} }})"
+            );
+            turns(&mut e, &[HITS, &arm, "window.hit = null"]);
+            let before = last_step(&mut e);
+            let r = act(&mut e, args.clone());
+            assert_eq!(r["code"], code, "{on} {change}: {r}");
+            assert_eq!(r["outcome"], "failed", "{on} {change}: {r}");
+            assert!(r["value"].is_null(), "{r}");
+            assert_eq!(kinds(&mut e, before), ["click"]);
+            assert_eq!(turns(&mut e, &["return window.hit"]), Value::Null);
+            assert_replays(
+                &mut e,
+                "[document.activeElement.id, document.body.outerHTML]",
+            );
+        }
+    }
+    // A target that only moved is still the target.
+    let mut e = page_with("<div id=d></div><button id=b>Go</button>");
+    let arm = "document.getElementById('b').addEventListener('focusin', e => document.getElementById('d').append(e.target))";
+    turns(&mut e, &[HITS, arm]);
+    let r = act(&mut e, json!({"action":"click","locator":"#b"}));
+    assert_eq!(r["outcome"], "dispatched", "{r}");
+    assert_eq!(turns(&mut e, &["return window.hit"]), "Go");
+}
+
+/// Which of these are checked: as a script reads them, then as their rows say.
+fn checks(e: &mut EngineState, ids: &[&str]) -> Vec<bool> {
+    let mut found = Vec::new();
+    for id in ids {
+        let read = format!("return document.getElementById('{id}').checked");
+        let on = turns(e, &[&read]).as_bool().unwrap();
+        let row = node(e, &format!("#{id}"));
+        assert_eq!(row["state"], json!({"checked":on}), "{id}");
+        found.push(on);
+    }
+    found
+}
+
+/// Click, and return what the page heard besides focus.
+fn heard(e: &mut EngineState, selector: &str) -> Value {
+    turns(e, &["window.log = []"]);
+    let r = act(e, json!({"action":"click","locator":selector}));
+    assert_eq!(r["outcome"], "dispatched", "{selector}: {r}");
+    turns(e, &["return log"])
+}
+
+const CHOICES: &str = "for (const type of ['click', 'input', 'change']) \
+    document.addEventListener(type, e => { log.push(type + ':' + e.target.id + (e.target.checked ? '+' : '')) })";
+
+#[test]
+fn a_click_checks_a_checkbox_unless_the_page_prevents_it() {
+    let mut e = page_with(
+        "<input id=c type=checkbox><input id=odd type=checkbox><input id=no type=checkbox checked>\
+         <input id=gone type=checkbox><fieldset disabled><input id=off type=checkbox></fieldset>",
+    );
+    turns(
+        &mut e,
+        &[
+            CHOICES,
+            "const el = id => document.getElementById(id);
+             Object.defineProperty(el('odd'), 'checked', {get: () => false, set() {}});
+             el('odd').preventDefault = () => { throw Error('not yours') };
+             el('odd').dispatchEvent = () => false;
+             el('no').addEventListener('click', e => { log.push('saw ' + e.target.checked); e.preventDefault() });
+             el('gone').addEventListener('click', e => e.target.remove())",
+        ],
+    );
+    // The page sees the new state while it hears the click, as in a browser.
+    assert_eq!(
+        heard(&mut e, "#c"),
+        json!(["click:c+", "input:c+", "change:c+"])
+    );
+    assert_eq!(checks(&mut e, &["c"]), [true]);
+    assert_eq!(
+        heard(&mut e, "#c"),
+        json!(["click:c", "input:c", "change:c"])
+    );
+    assert_eq!(checks(&mut e, &["c"]), [false]);
+    // The page can fool its own script, not the engine.
+    assert_eq!(
+        heard(&mut e, "#odd"),
+        json!(["click:odd", "input:odd", "change:odd"])
+    );
+    assert_eq!(node(&mut e, "#odd")["state"], json!({"checked":true}));
+    assert_eq!(heard(&mut e, "#no"), json!(["saw false", "click:no"]));
+    assert_eq!(checks(&mut e, &["no"]), [true]);
+    // It left the page while it heard the click, so there is no change to tell of.
+    assert_eq!(heard(&mut e, "#gone"), json!(["click:gone+"]));
+    let r = act(&mut e, json!({"action":"click","locator":"#off"}));
+    assert_eq!(r["outcome"], "rejected", "{r}");
+    assert_eq!(checks(&mut e, &["off"]), [false]);
+    heard(&mut e, "#c");
+    assert_replays(
+        &mut e,
+        "[[...document.querySelectorAll('input')].map(n => n.checked), document.activeElement.id]",
+    );
+}
+
+#[test]
+fn a_click_moves_a_radio_choice_within_its_group() {
+    let radio = |id: &str, more: &str| format!("<input type=radio id={id} {more}>");
+    let page = [
+        radio("a1", "name=g checked"),
+        radio("a2", "name=g"),
+        radio("other", "name=h checked"),
+        radio("n1", "checked"),
+        radio("n2", ""),
+        "<form id=f>".into(),
+        radio("f1", "name=g checked"),
+        radio("f2", "name=g"),
+        "</form><form>".into(),
+        radio("k1", "name=g checked"),
+        "</form>".into(),
+        // Outside the form it belongs to.
+        radio("f3", "name=g form=f"),
+    ]
+    .concat();
+    let ids = ["a1", "a2", "other", "n1", "n2", "f1", "f2", "k1", "f3"];
+    let mut e = page_with(&page);
+    turns(&mut e, &[CHOICES, "window.log = []"]);
+    let mut on = vec!["a1", "other", "n1", "f1", "k1"];
+    for (click, off) in [
+        ("a2", Some("a1")),
+        ("a2", None),
+        ("n2", None),
+        ("f3", Some("f1")),
+        ("f2", Some("f3")),
+        ("a1", Some("a2")),
+    ] {
+        let was = on.contains(&click);
+        let seen = heard(&mut e, &format!("#{click}"));
+        if was {
+            assert_eq!(seen, json!([format!("click:{click}+")]));
+        } else {
+            let all = ["click", "input", "change"].map(|t| format!("{t}:{click}+"));
+            assert_eq!(seen, json!(all));
+            on.push(click);
+        }
+        on.retain(|id| Some(*id) != off);
+        let expected: Vec<_> = ids.iter().map(|id| on.contains(id)).collect();
+        assert_eq!(checks(&mut e, &ids), expected, "{click}");
+    }
+    assert_replays(
+        &mut e,
+        "[[...document.querySelectorAll('input')].map(n => n.checked), document.activeElement.id]",
+    );
+}
+
+#[test]
+fn a_prevented_radio_click_gives_the_choice_back() {
+    let mut e = page_with("<input type=radio name=g id=a checked><input type=radio name=g id=b>");
+    turns(&mut e, &[CHOICES, "document.getElementById('b').addEventListener('click', e => { log.push(document.getElementById('a').checked); e.preventDefault() })"]);
+    assert_eq!(heard(&mut e, "#b"), json!([false, "click:b+"]));
+    assert_eq!(checks(&mut e, &["a", "b"]), [true, false]);
+    assert_replays(&mut e, "document.getElementById('a').checked");
+}
+
+#[test]
+fn a_large_group_gives_way_to_one_choice() {
+    let many = "<input type=radio name=g checked hidden>".repeat(300);
+    let mut e = page_with(&format!("<input type=radio name=g id=a>{many}"));
+    for _ in 0..2 {
+        let r = act(&mut e, json!({"action":"click","locator":"#a"}));
+        assert_eq!(r["outcome"], "dispatched", "{r}");
+        assert_eq!(checks(&mut e, &["a"]), [true]);
+        let left = "return document.querySelectorAll('[checked]').length";
+        assert_eq!(turns(&mut e, &[left]), 1);
+    }
+}
+
+#[test]
+fn a_click_on_a_label_clicks_its_control_once() {
+    let mut e = page_with(
+        "<label id=l for=c>Agree</label><input id=c type=checkbox>\
+         <label id=w><b id=t>Wrapped</b> <input id=d type=checkbox> <a id=link href='#x'>Terms</a></label>\
+         <label id=h>Hidden <input id=hc type=checkbox style='display:none'></label>\
+         <label id=o for=off>Off</label><input id=off type=checkbox disabled>\
+         <label id=n for=name>Name</label><input id=name>\
+         <label id=no for=c>Prevented</label>\
+         <label id=self for=self>Self</label><label id=two for=self>Two</label><label id=lost for=none>Lost</label>\
+         <p id=near>Near</p>",
+    );
+    turns(
+        &mut e,
+        &[
+            CHOICES,
+            "document.getElementById('no').addEventListener('click', e => e.preventDefault());
+             const make = (tag, id, ...inside) => { const n = document.createElement(tag); n.id = id; n.append(...inside); return n };
+             const box = make('input', 'deep'); box.type = 'checkbox';
+             document.body.append(make('label', 'outer', 'Outer ', make('label', 'inner', 'Inner '), box))",
+        ],
+    );
+    let toggled = |label: &str, id: &str| {
+        json!([
+            format!("click:{label}"),
+            format!("click:{id}+"),
+            format!("input:{id}+"),
+            format!("change:{id}+")
+        ])
+    };
+    assert_eq!(heard(&mut e, "#l"), toggled("l", "c"));
+    assert_eq!(checks(&mut e, &["c"]), [true]);
+    // The click on the control passes the label on its way up, and is not followed again.
+    assert_eq!(heard(&mut e, "#t"), toggled("t", "d"));
+    assert_eq!(checks(&mut e, &["d"]), [true]);
+    assert_eq!(
+        heard(&mut e, "#d"),
+        json!(["click:d", "input:d", "change:d"])
+    );
+    assert_eq!(heard(&mut e, "#h"), toggled("h", "hc"));
+    assert_eq!(heard(&mut e, "#outer"), toggled("outer", "deep"));
+    assert_eq!(heard(&mut e, "#n"), json!(["click:n", "click:name"]));
+    let at = "return document.activeElement.id";
+    assert_eq!(turns(&mut e, &[at]), "name");
+    // A link in a label is its own target. The rest have no control to click, or may not.
+    for id in ["link", "o", "no", "self", "two", "lost", "inner", "near"] {
+        assert_eq!(
+            heard(&mut e, &format!("#{id}")),
+            json!([format!("click:{id}")])
+        );
+    }
+    assert_eq!(
+        checks(&mut e, &["c", "d", "off", "deep"]),
+        [true, false, false, true]
+    );
+    heard(&mut e, "#l");
+    assert_replays(
+        &mut e,
+        "[[...document.querySelectorAll('input')].map(n => n.checked), document.activeElement.id]",
     );
 }

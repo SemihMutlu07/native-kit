@@ -1128,12 +1128,7 @@ pub(crate) fn resolve_tracked(
         border_collapse: parent.border_collapse,
         visibility_visible: parent.visibility_visible,
         pointer_events: parent.pointer_events,
-        disabled: parent.disabled
-            || dom.attr(id, "inert").is_some()
-            || dom.attr(id, "disabled").is_some()
-            || dom
-                .attr(id, "aria-disabled")
-                .is_some_and(|v| v.eq_ignore_ascii_case("true")),
+        disabled: parent.disabled || dom.turns_off(id),
         custom_vars: parent.custom_vars.clone(),
         ..ComputedStyle::default()
     };

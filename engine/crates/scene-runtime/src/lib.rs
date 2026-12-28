@@ -12,7 +12,7 @@ use assets::{Assets, Script};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use scene_gpu::{encode_png, pixel_diff_ratio, render_rgba, render_tab_iosurface};
-use scene_ir::{audit_frame, diff_frames, ClockMode, Rect, SceneFrame, Viewport};
+use scene_ir::{audit_frame, diff_frames, ClockMode, Rect, SceneFrame, SceneNode, Viewport};
 use scene_js::{make_engine, JsEngine, JsEvalOutput};
 use scene_layout::css::{matches_selector, parse_selector_list};
 use scene_layout::dom::{DomArena, NodeId, NodeKind};
@@ -33,6 +33,7 @@ const MAX_SCENES: usize = 128;
 const MAX_REPLAY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DOCUMENT_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_CACHED_PNG: usize = 4 * 1024 * 1024;
+const UNRESPONSIVE: &str = "Target is disabled or ignores pointer events";
 const MAX_INLINE_PNG: usize = 24 * 1024 * 1024;
 
 type JsFactory = fn() -> Result<Box<dyn JsEngine>, String>;
@@ -450,6 +451,17 @@ impl SceneTab {
                 self.visible_url = value.to_owned();
                 continue;
             }
+            if kind == "check" {
+                let dom = Arc::make_mut(&mut self.dom);
+                let nodes = |field: &str| op[field].as_array().into_iter().flatten();
+                for id in nodes("on").filter_map(Value::as_u64) {
+                    dom.set_attr(id as usize, "checked", "");
+                }
+                for id in nodes("off").filter_map(Value::as_u64) {
+                    dom.remove_attr(id as usize, "checked");
+                }
+                continue;
+            }
             // Keys were read before this commit. A node moved by it keeps its ID until the end.
             let Some(&id) = self.by_key.get(op["key"].as_str().unwrap_or("")) else {
                 continue;
@@ -540,8 +552,7 @@ impl SceneTab {
             }
             ReplayEntry::Eval(code) => self.js()?.eval(code, previous_clock)?,
             ReplayEntry::Event(key, kind, detail) => {
-                self.js()?
-                    .dispatch_event(key, kind, detail, previous_clock)?
+                return Ok((self.event(key, kind, detail, sid)?, fired));
             }
             ReplayEntry::Tick(mode, _) => {
                 let out = match self.js.as_mut() {
@@ -597,6 +608,121 @@ impl SceneTab {
         Ok((out.value, fired + out.timers_fired))
     }
 
+    /// One event and what the page did about it, committed before the next one is sent.
+    fn dispatch(
+        &mut self,
+        key: &str,
+        kind: &str,
+        detail: &Value,
+        sid: &str,
+    ) -> Result<Value, String> {
+        let now = self.latest_frame.clock_ms;
+        let out = self.js()?.dispatch_event(key, kind, detail, now)?;
+        self.next_timer_ms = out.next_timer_ms;
+        if self.apply_js_output(&out)? {
+            self.relayout(sid)?;
+        }
+        Ok(out.value)
+    }
+
+    /// An action as a browser runs it: focus moves, then the target hears the event. It is all
+    /// one step, so a replay repeats every part. An error in the value means that the page saw
+    /// focus move and took the target away, and the event was not sent.
+    fn event(&mut self, key: &str, kind: &str, detail: &Value, sid: &str) -> Result<Value, String> {
+        let mut detail = detail.clone();
+        if matches!(kind, "click" | "input") {
+            // The caller named an observation. What the target says has to outlive the focus
+            // move. Its state need not: focus can open a menu button.
+            let same = detail.as_object_mut().and_then(|d| d.remove("same"));
+            let says =
+                |n: &SceneNode| (n.tag.clone(), n.role.clone(), n.name.clone(), n.interactive);
+            let said = self.node(key).map(says);
+            let holder = if kind == "input" {
+                key.to_owned()
+            } else {
+                self.focus_holder(key)
+            };
+            self.dispatch(&holder, "focus", &Value::Null, sid)?;
+            let Some(node) = self.node(key) else {
+                return Ok(err("stale_target", "Missing or stale target"));
+            };
+            if same.is_some() && said != Some(says(node)) {
+                return Ok(err(
+                    "stale_target",
+                    "Target has changed since that observation",
+                ));
+            }
+            if !node.takes_events() {
+                return Ok(err("operation_failed", UNRESPONSIVE));
+            }
+        }
+        if kind == "input" {
+            // A focus handler can clear a field, so its value is read only now.
+            let id = self.by_key[key];
+            let clear = detail.as_object_mut().and_then(|d| d.remove("clear"));
+            let mut value = if clear == Some(json!(true)) {
+                String::new()
+            } else if self.dom.tag_name(id) == Some("textarea") {
+                self.dom.text_content(id)
+            } else {
+                self.dom.attr(id, "value").unwrap_or("").to_owned()
+            };
+            value.push_str(detail["data"].as_str().unwrap_or(""));
+            detail["value"] = json!(value);
+        }
+        if kind != "click" {
+            return self.dispatch(key, kind, &detail, sid);
+        }
+        let label = self.dom.clicked_label(self.by_key[key]);
+        let label = label.map(|id| self.dom.node_key(id));
+        if self.click(key, &detail, sid)? {
+            if let Some(control) = label.and_then(|label| self.labelled(&label)) {
+                if self.node(&control).is_some_and(|n| n.focusable) {
+                    self.dispatch(&control, "focus", &Value::Null, sid)?;
+                }
+                // Focus can take the control away. The click on it is never followed further.
+                if self.is_enabled(&control) {
+                    self.click(&control, &detail, sid)?;
+                }
+            }
+        }
+        Ok(Value::Null)
+    }
+
+    /// Send a click, with the choice it makes. False if the page prevented it.
+    fn click(&mut self, key: &str, detail: &Value, sid: &str) -> Result<bool, String> {
+        let mut detail = detail.clone();
+        if let Some((on, off)) = self.dom.choice(self.by_key[key]) {
+            detail["choice"] = json!({"on":on,"off":off});
+        }
+        Ok(self.dispatch(key, "click", &detail, sid)? == true)
+    }
+
+    /// The control that a click on this label also clicks. It need not be visible.
+    fn labelled(&self, label: &str) -> Option<String> {
+        let control = self.dom.labelled_control(*self.by_key.get(label)?)?;
+        Some(self.dom.node_key(control)).filter(|key| self.is_enabled(key))
+    }
+
+    fn is_enabled(&self, key: &str) -> bool {
+        let id = self.by_key.get(key);
+        id.is_some_and(|&id| !self.dom.is_disabled(id))
+    }
+
+    /// What a click on this node gives focus to: itself or the nearest control around it.
+    /// Nothing means the body.
+    fn focus_holder(&self, key: &str) -> String {
+        let nodes = &self.latest_frame.nodes;
+        let mut at = self.node(key);
+        while let Some(node) = at.filter(|n| n.tag != "body") {
+            if node.focusable {
+                return node.node_key.clone();
+            }
+            at = usize::try_from(node.parent).ok().map(|p| &nodes[p]);
+        }
+        String::new()
+    }
+
     fn record(&mut self, entry: ReplayEntry, sid: &str) -> Result<(Value, usize), Value> {
         if self.needs_reload {
             return Err(err(
@@ -647,8 +773,22 @@ impl SceneTab {
         result.map_err(|e| err("javascript", &e))
     }
 
+    fn node(&self, key: &str) -> Option<&SceneNode> {
+        self.latest_frame.nodes.iter().find(|n| n.node_key == key)
+    }
+
     // Use the same text runs as the renderer. DOM descendants alone include
     // CSS-hidden labels and join adjacent flex children into a single word.
+    /// Whether a preview_wait_for condition holds now.
+    fn shows(&self, condition: &str, value: &str) -> bool {
+        match condition {
+            "url" => self.visible_url.contains(value),
+            "text" => self.displayed_text().contains(value),
+            "selector" => find_dom_node_by_selector(&self.dom, value).is_some(),
+            _ => self.pending_fetches == 0 && self.clock_ms >= self.idle_at,
+        }
+    }
+
     fn displayed_text(&self) -> String {
         let frame = &self.latest_frame;
         let mut out = String::new();
@@ -806,6 +946,15 @@ impl EngineState {
     }
 
     pub fn call(&mut self, name: &str, args: &Value) -> Value {
+        let mut out = self.answer(name, args);
+        // An action that got further than a refusal has said so already.
+        if name == "preview_act" && out.get("error").is_some() && out.get("outcome").is_none() {
+            out["outcome"] = json!("rejected");
+        }
+        out
+    }
+
+    fn answer(&mut self, name: &str, args: &Value) -> Value {
         if name == "scene_fixture_script" {
             return match network::fixture(&args["network"], false) {
                 Ok(s) => json!({"script":s.source.as_ref()}),
@@ -883,7 +1032,7 @@ impl EngineState {
                     Err(e) => e,
                 }
             }
-            "preview_act" => self.act(args),
+            "preview_act" => self.act(id, args).unwrap_or_else(|e| e),
             "preview_snapshot" => self.snapshot(args),
             "preview_capture" => self.capture(args),
             "preview_trace" => self.trace(args),
@@ -1222,135 +1371,183 @@ impl EngineState {
         status
     }
 
-    fn act(&mut self, args: &Value) -> Value {
-        let id = args
-            .get("tabId")
-            .and_then(Value::as_str)
-            .unwrap_or("default");
+    /// Act once, then look for the result the caller expects. Nothing here sends an event again.
+    fn act(&mut self, id: &str, args: &Value) -> Result<Value, Value> {
+        let expect = args.get("expect");
+        if expect.is_some_and(|expect| !valid_condition(expect)) {
+            return Err(err("invalid_arguments", "Expected condition and value"));
+        }
+        // Seeing a result that is there already would say nothing about this action.
+        let shown = expect
+            .filter(|expect| expect["condition"] != "network_idle")
+            .zip(self.tabs.get(id));
+        if shown.is_some_and(|(expect, tab)| {
+            tab.shows(
+                expect["condition"].as_str().unwrap_or(""),
+                expect["value"].as_str().unwrap_or(""),
+            )
+        }) {
+            return Err(err(
+                "operation_failed",
+                "The expected result is already on the page",
+            ));
+        }
+        let mut out = self.perform(id, args)?;
+        out["value"] = json!(true);
+        out["dispatch"] = json!("scene");
+        out["outcome"] = json!("dispatched");
+        if let Some(expect) = expect {
+            let mut wait = expect.clone();
+            wait["tabId"] = json!(id);
+            let mut seen = self.wait_for(&wait);
+            if seen.get("error").is_some() {
+                // The event was sent, whatever kept the condition from holding.
+                seen["outcome"] = json!("timeout");
+                if let Some(steps) = out.get("scrolled") {
+                    seen["scrolled"] = steps.clone();
+                }
+                return Err(seen);
+            }
+            out["outcome"] = json!("verified");
+        }
+        Ok(out)
+    }
+
+    /// What the action did: the node it acted on, if any.
+    fn perform(&mut self, id: &str, args: &Value) -> Result<Value, Value> {
         let action = args["action"].as_str().unwrap_or("");
-        let Some(tab) = self.tabs.get(id) else {
-            return err("unknown_tab", "Unknown tab");
-        };
+        let tab = self
+            .tabs
+            .get(id)
+            .ok_or_else(|| err("unknown_tab", "Unknown tab"))?;
         if args["native"] == true {
-            return err(
+            return Err(err(
                 "unsupported_operation",
                 "Native events require backend='wk'",
-            );
+            ));
         }
         if let Some(seen) = args.get("sceneId") {
             let (Some(seen), Some(key)) = (seen.as_str(), live_reference(args)) else {
-                return err(
+                return Err(err(
                     "invalid_arguments",
                     "sceneId requires a scene-node= or aria-ref= locator",
-                );
+                ));
             };
-            if let Err(e) = self.check_target(&tab.latest_frame, seen, key) {
-                return e;
-            }
+            self.check_target(&tab.latest_frame, seen, key)?;
         }
+        let distance = |axis: &str| args[axis].as_f64().unwrap_or(0.0) as f32;
+        let (dx, dy) = (distance("deltaX"), distance("deltaY"));
         // A locator with no distance asks for that element to be brought into view.
-        if action == "scroll"
-            && args.get("locator").is_some()
-            && args["deltaX"].as_f64().unwrap_or(0.0) == 0.0
-            && args["deltaY"].as_f64().unwrap_or(0.0) == 0.0
-        {
-            return self.reveal(id, args);
-        }
-        let entry = if action == "scroll" {
-            let x = (tab.scroll_x + args["deltaX"].as_f64().unwrap_or(0.0) as f32).max(0.0);
-            let y = (tab.scroll_y + args["deltaY"].as_f64().unwrap_or(0.0) as f32).max(0.0);
+        let show = action == "scroll" && args.get("locator").is_some() && (dx, dy) == (0.0, 0.0);
+        if action == "scroll" && !show {
+            let x = (tab.scroll_x + dx).max(0.0);
+            let y = (tab.scroll_y + dy).max(0.0);
             if !x.is_finite() || !y.is_finite() {
-                return err("invalid_arguments", "Invalid scroll distance");
+                return Err(err("invalid_arguments", "Invalid scroll distance"));
             }
-            ReplayEntry::Scroll(x, y)
-        } else {
-            let Some(key) = resolve_target_key(&tab.dom, &tab.latest_frame, args) else {
-                return missing_target(args);
-            };
-            let Some(node) = tab.latest_frame.nodes.iter().find(|n| n.node_key == key) else {
-                return missing_target(args);
-            };
-            if node.disabled || !node.pointer_events {
-                return err(
-                    "operation_failed",
-                    "Target is disabled or ignores pointer events",
-                );
+            self.mutate(id, ReplayEntry::Scroll(x, y))?;
+            return Ok(json!({}));
+        }
+        let missing = || missing_target(args);
+        let key = resolve_target_key(&tab.dom, &tab.latest_frame, args).ok_or_else(missing)?;
+        let node = tab.node(&key).ok_or_else(missing)?;
+        let mut target = observe::row(&tab.latest_frame, node);
+        target
+            .as_object_mut()
+            .unwrap()
+            .retain(|field, _| matches!(field.as_str(), "tag" | "role" | "name" | "nodeKey"));
+        if show {
+            let steps = self.reveal(id, &key)?;
+            return Ok(json!({"target":target,"scrolled":steps}));
+        }
+        if !node.takes_events() {
+            return Err(err("operation_failed", UNRESPONSIVE));
+        }
+        let &did = tab.by_key.get(&key).ok_or_else(missing)?;
+        let kind = match action {
+            "click" => "click",
+            "double_click" => "dblclick",
+            "right_click" => "contextmenu",
+            "hover" => "mousemove",
+            "type" => "input",
+            _ => {
+                return Err(err(
+                    "unsupported_operation",
+                    &format!("Action {action} requires backend='wk'"),
+                ))
             }
-            if node.box_rect.intersection(&node.clip).is_none() {
-                return err("operation_failed", "Clipped target");
-            }
-            if let Some(blocker) = args
-                .get("locator")
-                .and_then(|_| tab.latest_frame.interaction_blocker(node.id))
-            {
-                return err(
-                    "occluded_target",
-                    &format!("Target {key} is occluded by node {blocker}"),
-                );
-            }
-            let Some(&did) = tab.by_key.get(&key) else {
-                return missing_target(args);
-            };
-            let kind = match action {
-                "click" => "click",
-                "double_click" => "dblclick",
-                "right_click" => "contextmenu",
-                "hover" => "mousemove",
-                "type" => "input",
-                _ => {
-                    return err(
-                        "unsupported_operation",
-                        &format!("Action {action} requires backend='wk'"),
-                    )
-                }
-            };
-            let mut detail = json!({"isTrusted":false});
-            if action == "type" {
-                if !matches!(node.tag.as_str(), "input" | "textarea")
-                    || tab.dom.attr(did, "readonly").is_some()
-                    || tab
-                        .dom
-                        .attr(did, "type")
-                        .is_some_and(|t| t.eq_ignore_ascii_case("file"))
-                {
-                    return err("operation_failed", "Expected editable target");
-                }
-                let Some(text) = args["text"].as_str() else {
-                    return err("invalid_arguments", "Missing text");
-                };
-                let mut value = if args["clear"] == true {
-                    String::new()
-                } else if node.tag == "textarea" {
-                    tab.dom.text_content(did)
-                } else {
-                    tab.dom.attr(did, "value").unwrap_or("").to_owned()
-                };
-                value.push_str(text);
-                detail["value"] = Value::String(value);
-                detail["data"] = json!(text);
-            }
-            ReplayEntry::Event(key, kind, detail)
         };
-        match self.mutate(id, entry) {
-            Ok(_) => json!({"value":true,"dispatch":"scene"}),
-            Err(e) => e,
+        let mut detail = json!({"isTrusted":false});
+        if action == "type" {
+            if !matches!(node.tag.as_str(), "input" | "textarea")
+                || tab.dom.attr(did, "readonly").is_some()
+                || tab
+                    .dom
+                    .attr(did, "type")
+                    .is_some_and(|t| t.eq_ignore_ascii_case("file"))
+            {
+                return Err(err("operation_failed", "Expected editable target"));
+            }
+            let Some(text) = args["text"].as_str() else {
+                return Err(err("invalid_arguments", "Missing text"));
+            };
+            detail["data"] = json!(text);
+            detail["clear"] = json!(args["clear"] == true);
+        }
+        if args.get("sceneId").is_some() && matches!(kind, "click" | "input") {
+            detail["same"] = json!(true);
+        }
+        // A target in view stays where it is. One found by x and y is in view already.
+        let steps = if args.get("locator").is_some() && node.is_clipped() {
+            self.reveal(id, &key)?
+        } else {
+            0
+        };
+        self.check_reachable(id, &key, args)
+            .and_then(|()| {
+                let entry = ReplayEntry::Event(key, kind, detail);
+                let (mut answer, _) = self.mutate(id, entry).map_err(broken)?;
+                if answer.get("error").is_some() {
+                    answer["outcome"] = json!("failed");
+                    return Err(answer);
+                }
+                Ok(())
+            })
+            .map_err(|e| begun(e, steps))?;
+        let mut out = json!({"target":target});
+        if steps > 0 {
+            out["scrolled"] = json!(steps);
+        }
+        Ok(out)
+    }
+
+    fn check_reachable(&self, id: &str, key: &str, args: &Value) -> Result<(), Value> {
+        let tab = &self.tabs[id];
+        let node = tab.node(key).ok_or_else(|| missing_target(args))?;
+        if node.is_clipped() {
+            return Err(err("operation_failed", "Clipped target"));
+        }
+        match args
+            .get("locator")
+            .and_then(|_| tab.latest_frame.interaction_blocker(node.id))
+        {
+            Some(blocker) => Err(err(
+                "occluded_target",
+                &format!("Target {key} is occluded by node {blocker}"),
+            )),
+            None => Ok(()),
         }
     }
 
     /// Scroll a target into view as `scrollIntoView({block:'nearest'})` would: each
     /// scrolling ancestor from the inside out, then the page. Every scroll is its
     /// own timeline step. Clipping and cover are still judged by the action after.
-    fn reveal(&mut self, id: &str, args: &Value) -> Value {
+    fn reveal(&mut self, id: &str, key: &str) -> Result<usize, Value> {
         let tab = &self.tabs[id];
         let frame = &tab.latest_frame;
-        let key = resolve_target_key(&tab.dom, frame, args);
-        let Some(node) = key
-            .as_ref()
-            .and_then(|key| frame.nodes.iter().find(|n| &n.node_key == key))
-        else {
-            return missing_target(args);
+        let Some(node) = tab.node(key) else {
+            return Ok(0);
         };
-        let key = node.node_key.clone();
         // A fixed box does not move with the page or with anything outside it.
         let mut pinned = node.fixed;
         let mut scrollers = Vec::new();
@@ -1370,12 +1567,11 @@ impl EngineState {
         let mut steps = 0;
         for scroller in scrollers {
             let tab = &self.tabs[id];
-            let frame = &tab.latest_frame;
-            let Some(target) = frame.nodes.iter().find(|n| n.node_key == key) else {
+            let Some(target) = tab.node(key) else {
                 break;
             };
             let (view, at) = match &scroller {
-                Some(k) => match frame.nodes.iter().find(|n| &n.node_key == k) {
+                Some(k) => match tab.node(k) {
                     Some(n) => (n.box_rect, tab.scrolls.get(k).copied().unwrap_or_default()),
                     None => continue,
                 },
@@ -1400,12 +1596,10 @@ impl EngineState {
                 Some(k) => ReplayEntry::ScrollNode(k, x, y),
                 None => ReplayEntry::Scroll(x, y),
             };
-            if let Err(e) = self.mutate(id, entry) {
-                return e;
-            }
+            self.mutate(id, entry).map_err(|e| begun(e, steps))?;
             steps += 1;
         }
-        json!({"value":true,"dispatch":"scene","scrolled":steps})
+        Ok(steps)
     }
 
     fn snapshot(&mut self, args: &Value) -> Value {
@@ -1491,26 +1685,18 @@ impl EngineState {
             .get("tabId")
             .and_then(|v| v.as_str())
             .unwrap_or("default");
-        let cond = args["condition"].as_str().unwrap_or("");
-        let value = args["value"].as_str().unwrap_or("");
-        if !matches!(cond, "text" | "url" | "selector" | "network_idle")
-            || (cond != "network_idle" && value.is_empty())
-        {
+        if !valid_condition(args) {
             return err("invalid_arguments", "Expected condition and value");
         }
+        let cond = args["condition"].as_str().unwrap_or("");
+        let value = args["value"].as_str().unwrap_or("");
         let timeout = args["timeoutMs"].as_u64().unwrap_or(15000).min(60000);
         let deadline = Instant::now() + Duration::from_millis(timeout);
         loop {
             let Some(tab) = self.tabs.get(id) else {
                 return err("unknown_tab", "Unknown tab");
             };
-            let ok = match cond {
-                "url" => tab.visible_url.contains(value),
-                "text" => tab.displayed_text().contains(value),
-                "selector" => find_dom_node_by_selector(&tab.dom, value).is_some(),
-                _ => tab.pending_fetches == 0 && tab.clock_ms >= tab.idle_at,
-            };
-            if ok {
+            if tab.shows(cond, value) {
                 return json!({"value":true});
             }
             if tab.clock_mode == ClockMode::Manual {
@@ -2102,6 +2288,30 @@ fn live_reference(args: &Value) -> Option<&str> {
     locator
         .strip_prefix("scene-node=")
         .or_else(|| locator.strip_prefix("aria-ref="))
+}
+
+/// An action that scrolled the page before it was refused is no longer a plain refusal.
+fn begun(mut error: Value, steps: usize) -> Value {
+    if steps > 0 {
+        error["outcome"] = json!("failed");
+        error["scrolled"] = json!(steps);
+    }
+    error
+}
+
+/// A page error while the event ran undoes the step, and the tab then asks for a reload.
+fn broken(mut error: Value) -> Value {
+    if error["code"] == "javascript" {
+        error["outcome"] = json!("failed");
+    }
+    error
+}
+
+fn valid_condition(args: &Value) -> bool {
+    match args["condition"].as_str() {
+        Some("text" | "url" | "selector") => args["value"].as_str().is_some_and(|v| !v.is_empty()),
+        condition => condition == Some("network_idle"),
+    }
 }
 
 fn missing_target(args: &Value) -> Value {
