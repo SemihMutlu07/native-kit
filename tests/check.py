@@ -6,6 +6,7 @@ import random
 import struct
 import subprocess
 import tempfile
+import time
 
 CLI = Path(os.getenv('DORMER_CLI', 'build/dormer')).resolve()
 
@@ -552,6 +553,45 @@ def provenance(page):
     assert 'error' in json.loads(run(page,'--allow-changed-network','--json',code=2))
 
 
+def folders(page):
+    # A run without a report gives its folder back, screenshots and all, and nothing else.
+    proof = page.parent/'proof'
+    def expire(ms, session=False):
+        call = dict(path=str(page),directory=str(proof),timeoutMs=ms)
+        if session:
+            line = json.dumps(dict(v=2,id=1,name='preview_check',arguments=call))
+            return json.loads(subprocess.check_output([CLI,'session'],input=line+'\n',text=True,timeout=30))['result']
+        done = subprocess.run([CLI,'preview_check',json.dumps(call)],text=True,capture_output=True,timeout=30)
+        return json.loads(done.stdout)
+    page.write_text('<!doctype html><p>Slow</p><script>const end=performance.now()+400;while(performance.now()<end);</script>')
+    assert expire(100)['code'] == 'timeout' and not proof.exists()
+    assert expire(100,True)['code'] == 'timeout' and not proof.exists()
+    # Late enough to have written screenshots, and still short of a report.
+    page.write_text("""<!doctype html><button id="go" style="position:absolute;left:1700px">Go</button>"""
+        + ''.join(f'<button id="b{n}" onclick="const end=performance.now()+300;while(performance.now()<end);">B{n}</button>' for n in range(8)))
+    seen = False
+    process = subprocess.Popen([CLI,'preview_check',json.dumps(dict(path=str(page),directory=str(proof),timeoutMs=4000))],
+                               text=True,stdout=subprocess.PIPE)
+    while process.poll() is None:
+        seen = seen or (proof/'failure-1.png').exists()
+        time.sleep(.02)
+    assert json.loads(process.stdout.read())['code'] == 'timeout' and seen and not proof.exists()
+    process.stdout.close()
+    # A file from anyone else keeps the folder and all that is in it.
+    process = subprocess.Popen([CLI,'preview_check',json.dumps(dict(path=str(page),directory=str(proof),timeoutMs=4000))],
+                               text=True,stdout=subprocess.PIPE)
+    while process.poll() is None:
+        if (proof/'failure-1.png').exists(): (proof/'notes.txt').write_text('mine')
+        time.sleep(.02)
+    process.stdout.close()
+    assert (proof/'notes.txt').read_text() == 'mine' and (proof/'failure-1.png').exists()
+    # So does a folder that was there before.
+    held = sorted(proof.iterdir())
+    assert 'error' in expire(4000) and sorted(proof.iterdir()) == held
+    scan(page,'--save',page.parent/'whole')
+    assert (page.parent/'whole/report.json').exists()
+
+
 def interactions(page):
     page.write_text('''<!doctype html>
         <input id="query" aria-label="Query" oninput="document.querySelector('button').hidden=false">
@@ -772,7 +812,7 @@ def evidence(page):
 
 
 if __name__ == '__main__':
-    for check in (form_names, command, responsive, load_replay, replay, identity, verdicts, crafted, provenance, interactions, accessibility, diagnostics, protocol, evidence):
+    for check in (form_names, command, responsive, load_replay, replay, identity, verdicts, crafted, provenance, folders, interactions, accessibility, diagnostics, protocol, evidence):
         with tempfile.TemporaryDirectory(prefix='dormer check ') as directory:
             check(Path(directory)/'index.html')
         print(f'check {check.__name__} passed', flush=True)

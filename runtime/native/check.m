@@ -7,19 +7,38 @@
 @property(copy) NSString *folder;
 @property(weak) DMRTab *tab;
 @property NSUInteger count, examples;
+@property(strong) NSMutableSet *written;
+@property BOOL over;
+- (NSError *)save:(NSData *)data as:(NSString *)name;
+- (void)discard;
 @end
 
 @implementation DMRCheckEvidence
+- (NSError *)save:(NSData *)data as:(NSString *)name {
+    NSError *error = nil;
+    if (![data writeToFile:[self.folder stringByAppendingPathComponent:name] options:NSDataWritingWithoutOverwriting error:&error])
+        return error ?: [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:nil];
+    [self.written addObject:name];
+    return nil;
+}
+// Without a report the rest is of no use and only holds the name. Keep a folder that anyone else wrote in.
+- (void)discard {
+    self.over = YES;
+    NSFileManager *fs = NSFileManager.defaultManager;
+    NSArray *held = [fs contentsOfDirectoryAtPath:self.folder error:nil];
+    if (![[NSSet setWithArray:held ?: @[]] isSubsetOfSet:self.written]) return;
+    for (NSString *name in held) unlink([self.folder stringByAppendingPathComponent:name].fileSystemRepresentation);
+    rmdir(self.folder.fileSystemRepresentation);
+}
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message
                 replyHandler:(void (^)(id, NSString *))reply {
+    if (self.over) return reply(nil, @"The check is over");
     if (message.frameInfo.isMainFrame && self.tab && [message.body isKindOfClass:NSString.class]) {
         NSData *html = [message.body dataUsingEncoding:NSUTF8StringEncoding];
         if (html.length > 131072 || self.examples >= 8) return reply(nil, @"Example limit reached");
         NSString *file = [NSString stringWithFormat:@"repro-%lu.html", (unsigned long)++self.examples];
-        NSError *error = nil;
-        if (![html writeToFile:[self.folder stringByAppendingPathComponent:file]
-                       options:NSDataWritingWithoutOverwriting error:&error]) return reply(nil,error.localizedDescription);
-        return reply(file,nil);
+        NSError *error = [self save:html as:file];
+        return reply(error ? nil : file,error.localizedDescription);
     }
     NSArray *size = message.body;
     if (!message.frameInfo.isMainFrame || !self.tab || self.count >= 8 ||
@@ -31,6 +50,8 @@
     NSString *name = [NSString stringWithFormat:@"failure-%lu.png", (unsigned long)++self.count];
     Capture(self.tab, [self.folder stringByAppendingPathComponent:name], nil,
         NSMakeRect(0,0,[size[0] integerValue],[size[1] integerValue]), ^(Object result) {
+            if (!result[@"error"]) [self.written addObject:name];
+            if (self.over) [self discard]; // It was still being written when the check ended.
             reply(result[@"error"] ? nil : name, result[@"error"]);
         });
 }
@@ -238,6 +259,7 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
             return done(Failure(error.localizedDescription ?: @"Choose a new report folder"));
         evidence = [DMRCheckEvidence new];
         evidence.folder = folder;
+        evidence.written = [NSMutableSet set];
         options[@"save"] = @YES;
         [config.userContentController addScriptMessageHandlerWithReply:evidence
             contentWorld:WKContentWorld.defaultClientWorld name:@"evidence"];
@@ -253,6 +275,7 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
     Reply finish = Deadline(timeout, ^(Object result) {
         tab.navigation = nil;
         [tab dispose];
+        if (result[@"error"]) [evidence discard];
         done(result);
     });
     __weak DMRTab *target = tab;
@@ -265,17 +288,14 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
             if (![report isKindOfClass:NSDictionary.class]) return finish(Failure(@"No check result"));
             if (report[@"issues"]) report = Finished(report,recorded,changed,[args[@"allowChangedNetwork"] boolValue]);
             if (evidence) {
-                NSString *output = [evidence.folder stringByAppendingPathComponent:@"report.json"];
                 NSError *error = nil;
                 if ([report[@"minimized"] count]) {
-                    NSString *cases = [evidence.folder stringByAppendingPathComponent:@"repro.json"];
                     NSMutableDictionary *minimal = [@{@"issues":report[@"minimized"]} mutableCopy];
                     for (NSString *key in @[@"version",@"dormerVersion",@"networkMocked",@"networkFingerprint"]) minimal[key] = report[key];
-                    if (![Encoded(minimal) writeToFile:cases options:NSDataWritingWithoutOverwriting error:&error])
-                        return finish(Failure(error.localizedDescription));
+                    error = [evidence save:Encoded(minimal) as:@"repro.json"];
                 }
-                if (![Encoded(report) writeToFile:output options:NSDataWritingWithoutOverwriting error:&error])
-                    return finish(Failure(error.localizedDescription));
+                error = error ?: [evidence save:Encoded(report) as:@"report.json"];
+                if (error) return finish(Failure(error.localizedDescription));
             }
             finish(report);
         });
