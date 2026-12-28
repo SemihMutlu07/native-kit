@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -123,6 +124,64 @@ def check_errors(package):
             assert result['steps'][0]['target']['name'] == 'Go', result
 
 
+# Each shipped example runs below, apart from two that need a dependency the SDK does not have.
+RUN = {'capture.py', 'cancel.py', 'catalog.c', 'embed.rs', 'preview.mts', 'session.mts', 'cancel.mts'}
+NOT_RUN = {'effect.mts': 'needs Effect 4', 'gpui.rs': 'needs a GPUI application'}
+
+
+def compiler():
+    """A TypeScript compiler this machine already has, or None. Set TSC to the path of a tsc.js to choose one."""
+    found = shutil.which('tsc')
+    places = [os.environ.get('TSC'), found and Path(found).resolve(),
+              Path.home() / '.bun/install/global/node_modules/typescript/lib/tsc.js']
+    return next((place for place in places if place and Path(place).is_file()), None)
+
+
+# How a caller reads the results. tsc fails on an expected error that is not one.
+USAGE = """
+import {call, DormerError, Session, type ActError, type RunStopped} from './lib/index.mjs';
+const kit = new Session();
+const status = await kit.call('preview_open', {url: 'about:blank'}, {signal: AbortSignal.timeout(100)});
+const width: number = status.viewport.width, crashed: boolean | undefined = status.crashed;
+const shot = await kit.call('preview_capture');
+const data: string = shot.screenshot ? shot.screenshot.data : shot.screenshotPath;
+const name: string = (await kit.tools())[0].name;
+// @ts-expect-error
+await kit.call('preview_open', {});
+// @ts-expect-error
+status.nothing;
+try {
+  call('preview_act', {action: 'click', locator: '#a'}).outcome;
+} catch (error) {
+  if (error instanceof DormerError) {
+    const told: ActError | undefined = error.result, words: string[] = [error.tool, error.code, error.message];
+  }
+}
+// @ts-expect-error
+new DormerError<RunStopped>('preview_run', 'Stopped').result.stoppedAt;
+"""
+USAGE_SCENE = """
+const full = await kit.call('scene_query'), rows = await kit.call('scene_query', {compact: true});
+const w: number = full.nodes[0].box.w, h: number = rows.nodes[0].box[3];
+const changes = await kit.call('scene_query', {sinceSceneId: rows.sceneId, compact: true});
+const removed: string[] = changes.removed;
+const either = await kit.call('scene_query', {compact: Math.random() > 1});
+const id: string = either.sceneId;
+// @ts-expect-error
+await kit.call('scene_query', {maxNode: 3});
+"""
+
+
+def check_types(package, scene):
+    tsc = compiler()
+    if not tsc: return print('Skipped the type check: no TypeScript compiler here')
+    (package / 'usage.mts').write_text(USAGE + USAGE_SCENE * scene)
+    examples = sorted(f'examples/{name}' for name in RUN if name.endswith('.mts'))
+    run(package, 'node', tsc, '--noEmit', '--strict', '--target', 'esnext', '--module', 'nodenext', '--lib', 'esnext,dom',
+        '--allowImportingTsExtensions', 'usage.mts', *examples)
+    print('Declarations and TypeScript examples type-check')
+
+
 def check_mcp(package, catalog, output):
     calls = [('initialize', {'protocolVersion': '2025-06-18'}), ('tools/list', {}),
              ('tools/call', {'name': 'media_probe', 'arguments': {'path': str(output)}})]
@@ -213,6 +272,14 @@ def main():
         assert json.loads(run(package, 'node', '--input-type=module', '-e', node, output)) == catalog
         assert run(package, 'node', 'examples/preview.mts').strip() == '42'
         assert run(package, 'node', 'examples/session.mts').strip() == 'one, two'
+        told = ['cancelled' if DARWIN else 'timeout', 'navigation.finished']
+        assert run(package, 'node', 'examples/cancel.mts').split() == told
+        assert run(package, sys.executable, '-B', 'examples/cancel.py',
+                   env=dict(os.environ, PYTHONPATH=str(package / 'python'))).split() == told
+        shipped = {path.name for path in (package / 'examples').iterdir() if path.is_file()}
+        assert shipped == RUN | NOT_RUN.keys(), shipped
+        for name, reason in NOT_RUN.items(): print(f'Did not run examples/{name}: {reason}')
+        check_types(package, 'scene_query' in names)
         subprocess.run([sys.executable, '-B', Path(__file__).with_name('clients.py').resolve(), package], timeout=300, check=True)
         assert all(item['_meta']['version'] == (3 if item['_meta']['capability'] == 'scene' else 2) for item in catalog)
         print('Extracted CLI, C, Python, Rust, Node, TypeScript and MCP passed', flush=True)
