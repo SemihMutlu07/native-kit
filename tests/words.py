@@ -219,8 +219,6 @@ def crowd(call, page):
     if time.monotonic()-start>8: return f'took {time.monotonic()-start:.1f} s'
     # Every one of these is found by the name its row shows.
     names = ["'x'.repeat(65536)","'a\\u0001\\u0007b'","'half \\ud83d'","'\\u202eevas'","'\"}],\\\\'","'\\ud83d\\ude00'.repeat(300)"]
-    # Scene cannot take half a surrogate pair back from any script, so a page there cannot write one.
-    if call.backend=='scene': names.pop(2)
     for name in names:
         page('<button id=b></button><button id=c>Other</button>',f"document.getElementById('b').setAttribute('aria-label',{name})")
         row = call('scene_query',role='button')['nodes'][0]

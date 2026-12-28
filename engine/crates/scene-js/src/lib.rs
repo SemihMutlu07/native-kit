@@ -1,4 +1,5 @@
 use serde_json::{json, Value};
+use std::borrow::Cow;
 #[cfg(feature = "quickjs")]
 use std::{
     cell::Cell,
@@ -19,12 +20,35 @@ mod jsc;
 #[cfg(all(feature = "javascriptcore", target_os = "macos"))]
 pub use jsc::javascriptcore;
 
+/// A script can hold half a surrogate pair, and JSON.stringify writes that as an escape no text
+/// in Rust can hold. Read it as U+FFFD, which is what a browser shows for it.
+pub fn whole_text(json: &str) -> Cow<'_, str> {
+    if !json.contains("\\ud") {
+        return json.into();
+    }
+    let (mut out, mut rest) = (String::with_capacity(json.len()), json);
+    while let Some((before, escape)) = rest.find('\\').map(|at| rest.split_at(at)) {
+        out += before;
+        // An escaped backslash is taken whole, so that text which only reads like an escape stays.
+        let half = escape.starts_with("\\ud");
+        let size = if half { 6 } else { 2 };
+        out += if half {
+            "\u{fffd}"
+        } else {
+            escape.get(..2).unwrap_or(escape)
+        };
+        rest = escape.get(size..).unwrap_or("");
+    }
+    (out + rest).into()
+}
+
 #[cfg(feature = "quickjs")]
 fn parse_output(json_str: &str) -> Result<JsEvalOutput, String> {
     if json_str.len() > 4 * 1024 * 1024 {
         return Err("JavaScript output exceeds 4 MiB".into());
     }
-    let parsed: Value = serde_json::from_str(json_str).map_err(|e| format!("js json: {e}"))?;
+    let parsed: Value =
+        serde_json::from_str(&whole_text(json_str)).map_err(|e| format!("js json: {e}"))?;
     Ok(JsEvalOutput {
         next_timer_ms: parsed.get("next_timer_ms").and_then(Value::as_f64),
         value: parsed.get("value").cloned().unwrap_or(Value::Null),

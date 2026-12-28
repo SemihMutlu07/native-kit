@@ -362,7 +362,9 @@ impl SceneTab {
         let texts = weak.clone();
         js.bind_text(Box::new(move |id| Some(texts.upgrade()?.text_content(id))))?;
         js.bind_selector(Box::new(move |selector, pending| {
-            let pending = pending.map(|rows| serde_json::from_str(&rows).map(DomArena::from_rows));
+            let pending = pending.map(|rows| {
+                serde_json::from_str(&scene_js::whole_text(&rows)).map(DomArena::from_rows)
+            });
             let (dom, first) = match pending {
                 Some(dom) => (Arc::new(dom.ok()?), 1),
                 None => (weak.upgrade()?, 0),

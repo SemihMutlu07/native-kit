@@ -2470,3 +2470,19 @@ fn a_long_chain_of_steps_is_answered_at_once() {
         start.elapsed()
     );
 }
+
+#[test]
+fn half_a_surrogate_pair_is_shown_as_a_browser_shows_it() {
+    let mut e = page_with("<p id=p></p>");
+    let write = "const p = document.getElementById('p'); p.textContent = 'a\\ud83d'; p.title = '\\\\ud83d \\ude00 \\ud83d\\ude00'; console.log('\\udead'); return '\\ud83db'";
+    assert_eq!(turns(&mut e, &[write]), "\u{fffd}b");
+    assert_eq!(
+        turns(
+            &mut e,
+            &["const p = document.getElementById('p'); return [p.textContent, p.title]"]
+        ),
+        json!(["a\u{fffd}", "\\ud83d \u{fffd} \u{1f600}"])
+    );
+    let r = e.call("scene_query", &json!({"selector":"#p"}));
+    assert_eq!(r["nodes"][0]["name"], "a\u{fffd}", "{r}");
+}
