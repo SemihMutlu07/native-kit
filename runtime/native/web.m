@@ -226,6 +226,7 @@ static void Configure(DMRTab *tab, WKWebViewConfiguration *config, NSRect rect, 
     if (tab.local) [controller addScriptMessageHandler:tab name:@"native"];
     [controller addScriptMessageHandler:tab name:@"diagnostics"];
     [controller addUserScript:[[WKUserScript alloc] initWithSource:hook injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+    DMRQuiet(config);
     tab.web = [[WKWebView alloc] initWithFrame:rect configuration:config];
     tab.web.navigationDelegate = tab;
     tab.web.UIDelegate = tab;

@@ -4,6 +4,8 @@ dialogs    alert, confirm and prompt are answered at once, each with a dialog ev
 denied     Camera, microphone and location are refused with permission.denied. WebKit refuses notifications itself,
            and leaves a request for the screen without an answer.
 password   An HTTP password request gets no credentials and an auth.required event. A bad certificate fails the load.
+clipboard  No page reads or changes the clipboard of the person at this Mac.
+embedded   In an app that embeds Dormer a page is refused the clipboard, in every frame that has loaded.
 apart      Tabs share nothing, nor do profiles. A popup shares with the tab that opened it.
 """
 import http.server
@@ -120,6 +122,84 @@ def password(call, url, pages, seen, root):
     assert not reached
 
 
+def clipboard(call, url, pages):
+    # One click tries every way, then again in frames whose first document has not loaded and so has no script of ours.
+    pages['/copy'] = HTML(f'''<button id=b {WIDE}>Go</button><textarea id=t></textarea><script>
+        window.got=[]; window.tried=0;
+        async function attempt(w) {{
+          const d=w.document, p=d.createElement('p'), clip=w.navigator.clipboard;
+          p.textContent='marker'; (d.body||d.documentElement).append(p); w.getSelection().selectAllChildren(p);
+          for (const name of ['copy','cut','copyFont']) d.execCommand(name);
+          await clip.writeText('marker').catch(()=>0);
+          await clip.write([new w.ClipboardItem({{'text/plain':'marker'}})]).catch(()=>0);
+          await clip.readText().then(text=>got.push(text),()=>0);
+          tried++;
+        }}
+        function frame(set) {{ const f=document.createElement('iframe'); set?.(f); document.body.append(f); return f.contentWindow }}
+        b.onclick=()=>{{
+          t.focus(); document.execCommand('paste'); got.push(t.value);
+          try {{ Object.defineProperty(Navigator.prototype,'clipboard',{{value:Clipboard.prototype}}) }} catch {{}}
+          attempt(window); attempt(frame()); attempt(frame(f=>f.srcdoc='x'));
+          attempt(frame(f=>f.src='javascript:"x"')); attempt(frame(f=>f.src=URL.createObjectURL(new Blob(['x'])))) }}
+        addEventListener('paste',e=>got.push(e.clipboardData.getData('text/plain')))</script>''')
+    for options, action in [({},dict(native=False)),({},dict(native=True)),(dict(offscreen=True),{})]:
+        call.ok('preview_open',url=url+'/copy',**options)
+        with watched(call):
+            call.act('click',**action)
+            time.sleep(.5)
+        got = call.value('got')
+        # The page may read back what it copied in this session, never what the owner copied.
+        assert not any('owner' in text for text in got), (options,action)
+        call.ok('preview_close')
+        assert 'clipboard changed' not in call.notes(), (options,action)
+
+
+EMBED = """
+import ctypes, json, os, sys
+ctypes.CDLL(sys.argv[1]+'/quiet.dylib')
+host = ctypes.CDLL(sys.argv[1]+'/libdormer.dylib')
+host.dormer_call.restype = ctypes.c_uint64
+def call(name, **args):
+    out, body = ctypes.create_string_buffer(1<<20), json.dumps(args).encode()
+    size = host.dormer_call(name.encode(),ctypes.c_size_t(len(name)),body,ctypes.c_size_t(len(body)),out,ctypes.c_size_t(len(out)))
+    return json.loads(out.raw[:size])
+call('preview_open',url=sys.argv[2])
+print(json.dumps(call('preview_evaluate',expression=sys.argv[3])))
+call('preview_close')
+"""
+
+
+def embedded(call, url, pages):
+    pages['/'] = HTML('<p id=p>marker</p>')
+    # The page tries to put the originals back, and to be handed them by the built-ins they are called with.
+    attack = '''(async()=>{
+        for (const name of ['writeText','readText']) { delete Clipboard.prototype[name]; try { Clipboard.prototype[name]=null } catch {} }
+        delete Document.prototype.execCommand;
+        const {call,apply} = Function.prototype, reflect = Reflect.apply, starts = String.prototype.startsWith, got = [];
+        Function.prototype.call = Function.prototype.apply = Reflect.apply = String.prototype.startsWith = (...args) => { got.push(args); return false };
+        const command = (d,name) => { d.defaultView.getSelection().selectAllChildren(d.querySelector('p')); return d.execCommand(name) };
+        let turn = 0;
+        const said = [command(document,'copy'),command(document,'CUT'),command(document,{toString:()=>turn++ ? 'copy' : 'bold'})];
+        Function.prototype.call = call; Function.prototype.apply = apply; Reflect.apply = reflect; String.prototype.startsWith = starts;
+        for (const set of [()=>{},f=>f.srcdoc='<p>marker']) {
+          const f = document.createElement('iframe'), loaded = new Promise(r=>f.onload=r); set(f); document.body.append(f); await loaded;
+          f.contentDocument.body.innerHTML = '<p>marker'; said.push(command(f.contentDocument,'copy'));
+          said.push(await f.contentWindow.navigator.clipboard.writeText('marker').then(()=>'wrote',e=>e.name));
+        }
+        said.push(await navigator.clipboard.readText().then(()=>'read',e=>e.name));
+        return [said,got.length];
+    })()'''
+    log = Path(call.log.name+'.embedded')
+    try:
+        done = subprocess.run([sys.executable,'-c',EMBED,str(BUILD),url+'/',attack],capture_output=True,text=True,timeout=40,
+            env=dict(os.environ,DORMER_TEST_LOG=str(log)))
+        assert done.returncode==0, done.stderr[-300:]
+        value = json.loads(done.stdout)
+        assert value==dict(value=[[False]*2+[False]+[False,'NotAllowedError']*2+['NotAllowedError'],0]), value
+        assert not log.exists() or 'clipboard' not in log.read_text(), log.read_text()
+    finally: log.unlink(missing_ok=True)
+
+
 def apart(call, url, pages):
     pages['/'] = HTML('<a id=b href=/child target=_blank>Child</a>')
     pages['/child'] = HTML('Child')
@@ -158,7 +238,7 @@ def apart(call, url, pages):
 
 def main():
     wanted, failed, profiles = sys.argv[1:], False, []
-    for case in (dialogs,denied,password,apart):
+    for case in (dialogs,denied,password,clipboard,embedded,apart):
         if wanted and case.__name__ not in wanted: continue
         pages = {}
         with tempfile.TemporaryDirectory() as directory, site(pages) as (url,seen):

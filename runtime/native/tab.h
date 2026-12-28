@@ -40,6 +40,7 @@ void CheckPages(Object args, NSString *script, Reply done);
 @end
 @interface DMRTab (Windows) <NSWindowDelegate>
 @end
+void DMRQuiet(WKWebViewConfiguration *config);
 extern NSString *const WKSceneState;
 void ForgetWKScenes(NSString *key);
 Object WKObservedTarget(DMRTab *tab, Object args);

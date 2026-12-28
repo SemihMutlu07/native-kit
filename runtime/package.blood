@@ -5,7 +5,7 @@ Package {
     ffi: Ffi {
         symbols: ["dormer_host_*"]
         macos: Link {
-            c_sources: ["native/host.m", "native/stream.m", "native/scheme.m", "native/web.m", "native/check.m", "native/windows.m", "native/profiles.m", "native/input.m", "native/perception.m", "native/network.m", "native/files.m", "native/snapshot.m", "native/media.m", "native/scene_bridge.m"]
+            c_sources: ["native/host.m", "native/stream.m", "native/scheme.m", "native/web.m", "native/check.m", "native/windows.m", "native/profiles.m", "native/input.m", "native/perception.m", "native/network.m", "native/files.m", "native/quiet.m", "native/snapshot.m", "native/media.m", "native/scene_bridge.m"]
             c_flags: ["-fobjc-arc", "-Wall", "-Wextra", "-Werror"]
             ld_flags: ["-Lbuild"]
             libs: ["z", "dormer_scene"]
