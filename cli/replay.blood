@@ -13,9 +13,110 @@ fn settle_replay() -> str needs { kit.Native } fails { std.json.Bad } {
     }
 }
 
+// Print text from a page or a report as one line that no terminal can act on. JSON stays valid.
+fn shown(text: str) -> str {
+    let bytes: [u8] = text
+    let out = std.bytes.Bytes.with_capacity(bytes.len)
+    let hex: [u8] = "0123456789abcdef"
+    let at: u64 = 0
+    while at < bytes.len {
+        let byte = bytes[at]
+        at += 1
+        // UTF-8 writes U+0080 to U+009F as 194 and then the code itself.
+        let high = byte == 194 && at < bytes.len && bytes[at] < 160
+        if high { byte = bytes[at]; at += 1 }
+        if high || byte == 127 || (byte < 32 && byte != 9) {
+            out.push_str("\\u00")
+            out.push_byte(hex[(byte / 16).to_u64()])
+            out.push_byte(hex[(byte % 16).to_u64()])
+        } else { out.push_byte(byte) }
+    }
+    out.to_str() ?? ""
+}
+
+fn quoted(text: str, limit: u64) -> str {
+    if text.len() <= limit { return shown(std.json.encode(text)) }
+    shown(std.json.encode("${text[0..text.floor_char_boundary(limit)]}..."))
+}
+
+// What Scene has at the finding's selector now that its steps have run. The checker's replay
+// in WebKit is the verdict. This is context for whoever looks into the finding.
+fn scene_view(issue: std.json.Cursor, json: bool) -> str needs { kit.Native } fails { std.json.Bad } {
+    let note = "Scene's view of the finding, not the checker's verdict. For that run dormer check --replay"
+    let check = issue.str_or("check", "") ?? ""
+    let id = issue.str_or("id", "") ?? ""
+    let name = if id.is_empty() { "null" } else { quoted(id, 128) }
+    let label = quoted(check, 128)
+    let selector = issue.str_or("selector", "") ?? ""
+    let target = quoted(selector, 2048)
+    let page = quoted(issue.field("page")?.as_str()?, 1024)
+    let width = issue.field("width")?.as_u64()?
+    let height = issue.field("height")?.as_u64()?
+    // The audit that looks for the same thing, and what it says when it finds it.
+    let kind = match check { "clipped" | "text_clipped" => "clip", "occluded" => "occluded", _ => "" }
+    let wanted = match check { "clipped" => "clipped by ancestor bounds", "text_clipped" => "text clipped by overflow", _ => "occluded by node" }
+    let match_kind = "none"
+    let element = "null"
+    let seen = if selector == "window" { "none, the finding names the window" } else { "none that Scene lays out" }
+    let result = if kind.is_empty() { "not_comparable" } else { "not_run" }
+    let detail = ""
+    let scene = std.json.Cursor.new(kit.call("scene_query", "{\"selector\":${std.json.encode(selector)},\"maxNodes\":2}"))
+    if scene.get_field("error")?.is_some() {
+        match_kind = "unreadable"
+        seen = "unknown, Scene cannot read the selector"
+    } else {
+        let nodes = scene.field("nodes")?
+        let others = nodes
+        others.next_elem()?
+        if nodes.next_elem()? is .Some(node) {
+            match_kind = if others.next_elem()?.is_some() { "many" } else { "one" }
+            seen = "more than one, so none is described"
+            if match_kind == "one" {
+                let role = quoted(node.field("role")?.as_str()?, 128)
+                let title = quoted(node.field("name")?.as_str()?, 256)
+                let box = node.field("box")?
+                let x = box.field("x")?.as_f64()?
+                let y = box.field("y")?.as_f64()?
+                let w = box.field("w")?.as_f64()?
+                let h = box.field("h")?.as_f64()?
+                element = "{\"role\":$role,\"name\":$title,\"box\":{\"x\":$x,\"y\":$y,\"w\":$w,\"h\":$h}}"
+                seen = "one match, $role named $title, at $x,$y size $w x $h"
+                if !kind.is_empty() {
+                    let audit = std.json.Cursor.new(kit.call("scene_audit", "{\"checks\":[\"$kind\"]}"))
+                    let row = node.field("id")?.as_u64()?
+                    let issues = audit.field("issues")?
+                    while issues.next_elem()? is .Some(found) {
+                        if found.field("nodeId")?.as_u64()? == row { detail = found.field("detail")?.as_str()? }
+                    }
+                    result = if detail.starts_with(wanted) { "reported" }
+                        else if !detail.is_empty() { "other" }
+                        else if audit.bool_or("truncated", false)? { "unknown" }
+                        else { "none" }
+                }
+            }
+        }
+    }
+    let said = quoted(detail, 256)
+    if json {
+        let audit = if kind.is_empty() { "null" } else { "\"$kind\"" }
+        let reason = if detail.is_empty() { "null" } else { said.clone() }
+        return "{\"source\":\"scene\",\"note\":\"$note\",\"id\":$name,\"check\":$label,\"selector\":$target,\"page\":$page,\"width\":$width,\"height\":$height,\"match\":\"$match_kind\",\"element\":$element,\"audit\":{\"kind\":$audit,\"result\":\"$result\",\"detail\":$reason}}"
+    }
+    let audit = match result {
+        "reported" => "Scene's $kind audit reports $said",
+        "other" => "Scene's $kind audit reports something else, $said",
+        "none" => "Scene's $kind audit reports nothing for this element",
+        "unknown" => "Scene's $kind audit was cut short before this element",
+        "not_run" => "Scene's $kind audit needs one element",
+        _ => "not comparable, Scene has no audit for this check",
+    }
+    let known = if id.is_empty() { "none in this report" } else { name }
+    std.text.join(["$note", "  id        $known", "  check     $label", "  selector  $target on $page at $width x $height", "  element   $seen", "  audit     $audit"], "\n")
+}
+
 // Treat reports as data. Validate the complete path before opening any page.
 // Only the caller's local build supplies the root and executable scripts.
-fn debug_replay(path: str, network: str, source: str, index: u64) -> str needs { kit.Native, std.sys.Fs } fails { std.json.Bad } {
+fn debug_replay(path: str, network: str, source: str, index: u64, mut finding: str) -> str needs { kit.Native, std.sys.Fs } fails { std.json.Bad } {
     let report = std.json.Cursor.new(source)
     let end = report
     end.skip_value()?
@@ -26,6 +127,7 @@ fn debug_replay(path: str, network: str, source: str, index: u64) -> str needs {
         return kit.error("Replay needs the original --network file")
     }
     let issue = report.field("issues")?.index(index)?
+    finding = std.text.from_utf8_slice(issue.raw()?) ?? ""
     let page = issue.field("page")?.as_str()?
     if page.starts_with("/") || std.path.normalize(page) != page || page.starts_with("../") ||
        (!page.ends_with(".html") && !page.ends_with(".htm")) {

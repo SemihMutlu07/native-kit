@@ -66,6 +66,14 @@ def experiments(site):
     assert [v['nodes'][0]['box']['w'] for v in data[1:]] == [100,1800], data
 
 
+def commands(result):
+    """What the commands printed, after the status line and the six lines of the Scene block."""
+    lines = result.stdout.splitlines()
+    assert lines[0].startswith('default  step') and lines[1].startswith("Scene's view of the finding"), lines
+    assert [line.split()[0] for line in lines[2:7]]==['id','check','selector','element','audit'], lines
+    return lines[7:]
+
+
 def reproduce(site):
     folder = site/'catalog'
     folder.mkdir()
@@ -114,16 +122,16 @@ def reproduce(site):
     spacer = '<div style="height:1200px"></div>'
     button = '<button id="go" onclick="this.textContent=`Done`">Go</button>'
     result = below(spacer+button+spacer)
-    lines = result.stdout.splitlines()
-    assert result.returncode==0 and [l.split()[-1] for l in lines[1:6]]==['load','clock','scroll','#go','clock'], result
+    lines = commands(result)
+    assert result.returncode==0 and [l.split()[-1] for l in lines[:5]]==['load','clock','scroll','#go','clock'], result
     first, second = [json.loads(line) for line in lines if line.startswith('{')]
     assert all(first[k]==second[k] for k in ('contentHash','nodes','clockMs')) and first['nodes'][0]['name']=='Done' and first['nodes'][0]['box']['y']==826, first
     # Like the browser's nearest alignment, a control that already spans the viewport or
     # starts before the page origin needs no scroll, so none is recorded.
     for style in ['top:-100px;height:2000px','top:-10px;height:40px','left:-10px;width:60px']:
         result = below(f'<button id="go" style="position:absolute;{style}" onclick="this.textContent=`Done`">Go</button>')
-        lines = result.stdout.splitlines()
-        assert result.returncode==0 and [l.split()[-1] for l in lines[1:5]]==['load','clock','#go','clock'], (style,result)
+        lines = commands(result)
+        assert result.returncode==0 and [l.split()[-1] for l in lines[:4]]==['load','clock','#go','clock'], (style,result)
     for markup, reason in [
             (spacer+button+'<div style="position:fixed;inset:0;background:#fff"></div>','occluded'),
             ('<button id="go" style="position:fixed;top:2000px">Go</button>','could not scroll'),
@@ -136,9 +144,9 @@ def reproduce(site):
     for overflow in ['auto','hidden']:
         result = below(spacer+f'<div id="list" style="height:100px;overflow:{overflow}">'+spacer+button+'</div>'+spacer,
             'timeline\nquery #go\nback\nback\nback\nforward\nforward\nforward\nquery #go\n')
-        lines = result.stdout.splitlines()
-        assert result.returncode==0 and [l.split()[-1] for l in lines[1:7]]==['load','clock','#list','scroll','#go','clock'], (overflow,result)
-        assert lines[3].endswith('scroll #list'), lines
+        lines = commands(result)
+        assert result.returncode==0 and [l.split()[-1] for l in lines[:6]]==['load','clock','#list','scroll','#go','clock'], (overflow,result)
+        assert lines[2].endswith('scroll #list'), lines
         first, second = [json.loads(line) for line in lines if line.startswith('{')]
         assert all(first[k]==second[k] for k in ('contentHash','nodes','clockMs')) and first['nodes'][0]['name']=='Done', (overflow,first)
     (site/'index.html').write_text(HTML)
@@ -146,6 +154,66 @@ def reproduce(site):
         saved.write_text(invalid)
         failure=subprocess.run(cmd,input='exit\n',text=True,capture_output=True,timeout=5)
         assert failure.returncode==2 and failure.stderr and not failure.stdout, failure
+
+
+def quiet(text):
+    """No character that a terminal acts on, apart from the end of a line."""
+    return not any(ord(c)<32 and c!='\n' or 127<=ord(c)<160 for c in text)
+
+
+def scene_view(site):
+    """After the recorded steps, one block says what Scene has at the selector. It never judges the finding."""
+    saved = site/'view.json'
+    wide = 'white-space:nowrap;overflow:hidden;width:60px;display:block'
+    (site/'index.html').write_text(f"""<!doctype html><style>body{{margin:0}}</style>
+        <div style="overflow:hidden;width:100px;height:40px"><button id="cut" style="width:200px;height:30px">Pay</button></div>
+        <a id="long" href="#" style="{wide}">Continue to the payment page</a>
+        <div style="position:relative;height:40px"><button id="under" style="position:absolute;left:0;top:0;width:80px;height:30px">Under</button>
+        <div style="position:absolute;left:0;top:0;width:90px;height:40px;background:#fff"></div></div>
+        <p class="twin">One</p><p class="twin">Two</p><button id="gone" style="display:none">Gone</button>
+        <button id="odd" aria-label="a&#27;[31m\x9bb">Odd</button>""")
+    def view(check, selector, *more, **fields):
+        issue = dict(id='0123456789ab',page='index.html',variant='original',width=390,height=844,steps=[],check=check,selector=selector,detail='',widths=[[390,390]])
+        saved.write_text(json.dumps(dict(version=1,issues=[{**issue,**fields}])))
+        result = subprocess.run([CLI,'debug',site,'--replay',saved,*more],input='',text=True,capture_output=True,timeout=8)
+        assert result.returncode==0 and quiet(result.stdout), result
+        assert not any(word in result.stdout.lower() for word in ('reproduced','fixed')), result
+        return result.stdout if not more else json.loads(result.stdout)
+    seen = view('clipped','#cut','--json')
+    assert seen['source']=='scene' and seen['id']=='0123456789ab' and seen['check']=='clipped' and seen['selector']=='#cut', seen
+    assert (seen['page'],seen['width'],seen['height'],seen['match'])==('index.html',390,844,'one'), seen
+    assert seen['element']['role']=='button' and seen['element']['name']=='Pay' and seen['element']['box']['w']==200, seen
+    assert seen['audit']==dict(kind='clip',result='reported',detail='clipped by ancestor bounds'), seen
+    assert "check --replay" in seen['note'], seen
+    for check, selector, kind, result in [
+            ('text_clipped','#long','clip','reported'), ('text_clipped','#cut','clip','other'), ('clipped','#under','clip','none'),
+            ('occluded','#under','occluded','reported'), ('occluded','#cut','occluded','none'),
+            *[(check,'#cut',None,'not_comparable') for check in ('overflow','unnamed','keyboard','offscreen','resource','later')]]:
+        audit = view(check,selector,'--json')['audit']
+        assert (audit['kind'],audit['result'])==(kind,result), (check,selector,audit)
+    for selector, match in [('.twin','many'),('#gone','none'),('#missing','none'),('a[','unreadable'),('','unreadable'),
+                            (':is('*40+'a'+')'*40,'unreadable'),('#a'*200000,'unreadable')]:
+        seen = view('clipped',selector,'--json')
+        assert (seen['match'],seen['element'],seen['audit']['result'])==(match,None,'not_run'), (selector[:40],seen)
+        assert len(json.dumps(seen))<6000, selector[:40]
+    assert view('script_error','window','--json')['match']=='none'
+    assert view('unnamed','#odd','--json')['element']['name']=='a\x1b[31m\x9bb'
+    text = view('clipped','#cut')
+    for line in ['id        "0123456789ab"','check     "clipped"','selector  "#cut" on "index.html" at 390 x 844','element   one match, "button" named "Pay", at 0.0,0.0 size 200.0 x 30.0',
+                 'audit     Scene\'s clip audit reports "clipped by ancestor bounds"']:
+        assert '  '+line in text.splitlines(), (line,text)
+    assert 'not comparable' in view('unnamed','#cut') and 'more than one' in view('clipped','.twin') and 'cannot read' in view('clipped','a[')
+    # The viewport is the failing one, and an old report without an id still opens.
+    seen = view('clipped','#cut','--json',width=800,startWidth=390,id=None)
+    assert seen['width']==800 and seen['id'] is None, seen
+    odd = view(7,None,'--json')
+    assert (odd['check'],odd['selector'],odd['match'])==('','','unreadable'), odd
+    alone = subprocess.run([CLI,'debug',site,'--json'],input='',text=True,capture_output=True,timeout=8)
+    assert alone.returncode==2 and '--replay' in json.loads(alone.stdout)['error'], alone
+    # A page cannot steer the terminal through the other commands either.
+    (site/'index.html').write_text('<!doctype html><button id="x&#27;[31m">a&#27;[31m\x9bb</button><div style="position:fixed;inset:0;background:#fff"></div>')
+    result = subprocess.run([CLI,'debug',site],input='show\nquery button\nclick button\n',text=True,capture_output=True,timeout=8)
+    assert result.returncode==1 and 'occluded' in result.stderr and quiet(result.stdout) and quiet(result.stderr), result
 
 
 def keys(site):
@@ -214,6 +282,7 @@ if __name__ == '__main__':
         debug(site)
         experiments(site)
         reproduce(site)
+        scene_view(site)
         keys(site)
         (site/'index.html').write_text(HTML)
         time_travel(site, os.environ)
