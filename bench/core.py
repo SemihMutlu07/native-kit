@@ -127,6 +127,31 @@ def tasks(backend, root):
     return result
 
 
+def sequence(backend, root):
+    """The same four steps as four calls and as one preview_run: round trips, bytes both ways and time."""
+    acts = [dict(action='type',locator='#name',text='Ada'),
+            dict(action='click',target=dict(role='button',name='Greet'),expect=dict(condition='text',value='Hello Ada')),
+            click('#add')]
+    look = dict(within='#out',compact=True)
+    report = {}
+    for way in ('single','run'):
+        session = Session()
+        session.open(backend,root,'index.html')
+        calls = [('preview_act',act) for act in acts]+[('scene_query',look)] if way=='single' else \
+            [('preview_run',dict(steps=[dict(act=act) for act in acts]+[dict(observe=look)]))]
+        start, sent = time.perf_counter_ns(), 0
+        for name, args in calls:
+            reply = session.call(name,**args)
+            assert 'error' not in reply, reply
+            sent += size(dict(name=name,arguments=args))+size(reply)
+        ms = (time.perf_counter_ns()-start)/1e6
+        done = f"{get('out')}.textContent==='Hello Ada' && {get('count')}.textContent==='1'"
+        assert session.call('preview_evaluate',expression=done)['value'] is True
+        report[way] = dict(calls=len(calls),bytes=sent,ms=ms)
+        session.close()
+    return report
+
+
 def payloads(backend):
     rows = {}
     session = Session()
@@ -172,6 +197,8 @@ def main():
                           medianMs={name:round(statistics.median(values),2) for name,values in sorted(times.items())},
                           hostPeakBytes=statistics.median(r['peakBytes'] for r in runs) if first['peakBytes'] else None)
             if 'interference' in first: report['interference'] = [r['interference'] for r in runs]
+            ways = [sequence(backend,root) for _ in range(TRIALS)]
+            report['sequence'] = {way:dict(ways[0][way],ms=round(statistics.median(w[way]['ms'] for w in ways),2)) for way in ways[0]}
             if backend=='scene':
                 report['sameHashesEveryTrial'] = all(r['hashes']==first['hashes'] for r in runs)
                 report['seekRestoresHash'] = all(r['seekRestoresHash'] for r in runs)
@@ -187,6 +214,7 @@ def main():
         print('  bytes over',len(report['payloadBytes']),'pages:',total)
         print('  median ms:',report['medianMs'])
         print('  host peak bytes:',report['hostPeakBytes'],'| extras:',{k:v for k,v in report.items() if k.startswith(('same','seek'))})
+        print('  four steps:',report['sequence'])
         if 'interference' in report: print('  interference:',report['interference'][0])
     print('\ncheck replay repeats:',receipts['checkReplayRepeats'])
     if '--save' in sys.argv[1:]:
