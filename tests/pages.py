@@ -150,16 +150,28 @@ def clipboard(call, url, pages):
           attempt(window); attempt(frame()); attempt(frame(f=>f.srcdoc='x'));
           attempt(frame(f=>f.src='javascript:"x"')); attempt(frame(f=>f.src=URL.createObjectURL(new Blob(['x'])))) }}
         addEventListener('paste',e=>got.push(e.clipboardData.getData('text/plain')))</script>''')
+    # First a click that only reads. If WebKit no longer looks its clipboard up where the session and this test
+    # can stand in for it, stop here, before a page writes to the owner's.
+    pages['/paste'] = HTML(f'''<textarea id=t></textarea><button id=b {WIDE}
+        onclick="t.focus();document.execCommand('paste');navigator.clipboard.readText().catch(()=>0)">Go</button>''')
+    call.ok('preview_open',url=url+'/paste')
+    call.act('click',native=True)
+    time.sleep(.3)
+    assert call.value('t.value')==''
+    call.ok('preview_close')
+    assert call.log.read()=='session clipboard asked for\n', 'WebKit does not ask NSPasteboard by name any more'
     for options, action in [({},dict(native=False)),({},dict(native=True)),(dict(offscreen=True),{})]:
         call.ok('preview_open',url=url+'/copy',**options)
         with watched(call):
             call.act('click',**action)
             time.sleep(.5)
         got = call.value('got')
-        # The page may read back what it copied in this session, never what the owner copied.
         assert not any('owner' in text for text in got), (options,action)
         call.ok('preview_close')
-        assert 'clipboard changed' not in call.notes(), (options,action)
+        # The copy went to the session's clipboard, so it did not go anywhere this test cannot see.
+        time.sleep(.05)
+        lines = call.log.read()
+        assert '\nclipboard changed' not in '\n'+lines and 'session clipboard changed' in lines, (options,action,lines)
 
 
 EMBED = """

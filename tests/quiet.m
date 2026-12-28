@@ -3,7 +3,8 @@
 
 // Loaded into a Dormer session by tests/quiet.py. The session gets a clipboard of the test's own in place
 // of the real one, so no test reads, writes or loses what the owner copied. Writes a line to DORMER_TEST_LOG
-// for each thing an outside probe cannot see: a change of that clipboard, a key window and a child window.
+// for each thing an outside probe cannot see: a change of that clipboard, use of
+// the one a session keeps for its pages, a key window and a child window.
 static void Note(const char *line) {
     FILE *log = fopen(getenv("DORMER_TEST_LOG"),"a");
     if (!log) abort();
@@ -14,12 +15,20 @@ static void Note(const char *line) {
 __attribute__((constructor)) static void Begin(void) {
     if (!getenv("DORMER_TEST_LOG")) return;
     @autoreleasepool {
+        __block NSPasteboard *kept = nil;
         NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
         [board setString:@"copied by the owner" forType:NSPasteboardTypeString];
         Method named = class_getClassMethod(NSPasteboard.class,@selector(pasteboardWithName:));
         NSPasteboard *(*lookup)(id, SEL, NSString *) = (void *)method_getImplementation(named);
         method_setImplementation(named,imp_implementationWithBlock(^(id type, NSString *name) {
-            return [name isEqual:NSPasteboardNameGeneral] ? board : lookup(type,@selector(pasteboardWithName:),name);
+            if ([name isEqual:NSPasteboardNameGeneral]) return board;
+            NSPasteboard *other = lookup(type,@selector(pasteboardWithName:),name);
+            // The clipboard a session keeps for its pages. Its use says that WebKit still asks here.
+            if ([name hasSuffix:NSPasteboardNameGeneral]) {
+                if (!kept) Note("session clipboard asked for");
+                kept = other;
+            }
+            return other;
         }));
         method_setImplementation(class_getClassMethod(NSPasteboard.class,@selector(generalPasteboard)),
             imp_implementationWithBlock(^(id type) { (void)type; return board; }));
@@ -36,9 +45,14 @@ __attribute__((constructor)) static void Begin(void) {
             if ([window isKindOfClass:NSClassFromString(@"DMRTabWindow")]) Note("child window");
             add(window,@selector(addChildWindow:ordered:),child,place);
         }));
-        __block NSInteger count = board.changeCount;
+        __block NSInteger count = board.changeCount, keptCount = 0;
         [NSThread detachNewThreadWithBlock:^{
             for (;; usleep(5000)) @autoreleasepool {
+                NSPasteboard *own = kept;
+                if (own && own.changeCount != keptCount) {
+                    keptCount = own.changeCount;
+                    Note("session clipboard changed");
+                }
                 if (board.changeCount == count) continue;
                 count = board.changeCount;
                 Note("clipboard changed");

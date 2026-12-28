@@ -89,9 +89,9 @@ class Session:
         raise AssertionError(f'no {kind}')
 
     def notes(self):
-        """What the library inside the session saw since the last call."""
+        """The harm that the library inside the session saw since the last call."""
         time.sleep(.05)
-        return self.log.read().split('\n')[:-1]
+        return [line for line in self.log.read().split('\n')[:-1] if not line.startswith('session clipboard')]
 
 
 @contextlib.contextmanager
