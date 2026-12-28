@@ -107,3 +107,90 @@ def watched(session, shown=False):
     assert probe.returncode==0, said
     # Far fewer samples than time allows would mean that it was not watching.
     assert int(said)>elapsed*25, (said,elapsed)
+
+
+PICKERS = {
+    'select': f'<select id=b {WIDE}><option>a<option>b</select>',
+    'date': f'<input type=date id=b {WIDE}>',
+    'colour': f'<input type=color id=b {WIDE}>',
+    'suggestions': f'<input list=l id=b {WIDE}><datalist id=l><option value=aa><option value=ab></datalist>',
+    'validation': f'<form><input required><button id=b {WIDE}>Go</button></form>',
+    'date script': f'<input type=date id=s><button id=b {WIDE} onclick="s.showPicker()">Go</button>',
+    'colour script': f'<input type=color id=s><button id=b {WIDE} onclick="s.showPicker()">Go</button>',
+    'select script': f'<select id=s><option>a</select><button id=b {WIDE} onclick="s.showPicker()">Go</button>',
+    'file': f'<input type=file id=b {WIDE}>',
+    'read': f'<button id=b {WIDE} onclick="navigator.clipboard.readText()">Go</button>',
+    'paste': f'<textarea id=t></textarea><button id=b {WIDE} onclick="t.focus();document.execCommand(\'paste\')">Go</button>',
+    'share': f'<button id=b {WIDE} onclick="navigator.share({{url:location.href}})">Go</button>',
+    'screen': f'<button id=b {WIDE} onclick="navigator.mediaDevices.getDisplayMedia()">Go</button>',
+    'dialogs': f'<button id=b {WIDE} onclick="alert(1);confirm(2);prompt(3)">Go</button>',
+}
+
+
+def pickers(call, url, pages):
+    """Each control that WebKit gives a menu, a panel or a bubble. None may appear or stop the session."""
+    for name, body in PICKERS.items():
+        pages['/picker'] = (200,{},'<!doctype html>'+body)
+        for options in [{},dict(offscreen=True)]:
+            with watched(call):
+                call.ok('preview_open',url=url+'/picker',**options)
+                call.act('click',native=True)
+                if name=='suggestions':
+                    call.act('type',text='a')
+                    call.act('press_key',key='ArrowDown')
+                time.sleep(.3)
+                assert call.value('6*7')==42
+                call.ok('preview_close')
+            assert call.notes()==[], (name,options)
+
+
+def work(call, url, pages, root):
+    """The rest of what a tab does, in one go."""
+    pages['/work'] = (200,{},f'''<!doctype html><title>Work</title><button id=b {WIDE}>Go</button><input id=i>
+        <input type=file id=f><a id=p href=/next target=_blank>Popup</a><br><a id=d href=/data download>Save</a>
+        <div style="height:3000px"></div><script>let hits=[];for(const t of ['click','keydown','mousemove','wheel'])
+        addEventListener(t,e=>hits.push(t+e.isTrusted),true)</script>''')
+    pages['/next'] = (200,{},'<!doctype html>Next')
+    pages['/data'] = (200,{'Content-Type':'application/octet-stream'},b'data')
+    (root/'up.txt').write_text('up')
+    for options in [{},dict(offscreen=True)]:
+        with watched(call):
+            call.ok('preview_open',url=url+'/work',popups=True,lockOrigin=True,uploadRoot=str(root),downloadDirectory=str(root),**options)
+            call.act('click',native=False)
+            call.act('click',native=True)
+            call.act('double_click',native=True)
+            call.act('right_click')
+            call.act('type',locator='#i',text='words')
+            call.act('press_key',locator='#i',key='Enter')
+            call.act('press_key',locator='#i',key='Escape')
+            call.act('hover')
+            call.act('hover',native=True)
+            call.ok('preview_act',action='scroll',deltaY=200,native=True)
+            call.act('upload_file',locator='#f',path='up.txt')
+            call.act('click',locator='#d')
+            assert Path(call.event('download.finished')['path']).read_bytes()==b'data'
+            call.act('click',locator='#p')
+            popup = call.event('popup.opened')['tabId']
+            call.ok('preview_capture',tabId=popup)
+            call.ok('preview_close',tabId=popup)
+            hits = call.value('hits')
+            assert {'clickfalse','clicktrue','keydowntrue','wheeltrue'}<=set(hits), hits
+            call.ok('preview_capture')
+            call.ok('preview_navigate',url=url+'/next')
+            call.ok('preview_back')
+            call.ok('preview_resize',width=500,height=400)
+            call.ok('preview_close')
+        assert call.notes()==[]
+
+
+def main():
+    pages = {}
+    with tempfile.TemporaryDirectory() as directory, site(pages) as (url,_):
+        root = Path(directory).resolve()
+        for case in (pickers,work):
+            with Session() as call: case(call,url,pages,*([root] if case is work else []))
+            print(f'{case.__name__:8} pass')
+
+
+if __name__=='__main__':
+    sys.exit(main())

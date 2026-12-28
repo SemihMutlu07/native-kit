@@ -7,6 +7,8 @@ password   An HTTP password request gets no credentials and an auth.required eve
 clipboard  No page reads or changes the clipboard of the person at this Mac.
 embedded   In an app that embeds Dormer a page is refused the clipboard, in every frame that has loaded.
 sound      Nothing plays until a handoff window shows the tab, and nothing plays after it.
+handoff    A window that a person is shown keeps its pickers and validation messages.
+refused    A hidden tab gets no picker, and its fields still work.
 apart      Tabs share nothing, nor do profiles. A popup shares with the tab that opened it.
 """
 import http.server
@@ -257,6 +259,7 @@ def sound(call, url, pages):
     call.ok('preview_close')
     # A person is shown the tab for a moment. It plays, silently, then stops again.
     profile = str(uuid.uuid4())
+    call.profiles.append(profile)
     call.ok('preview_open',url=url+'/play',profile=profile)
     call.act('click',native=True)
     time.sleep(.3)
@@ -273,8 +276,59 @@ def sound(call, url, pages):
     after = call.value('state()')
     assert before[1]==after[1] and before[3]==after[3], (before,after)
     call.ok('preview_close')
-    call.profiles.append(profile)
     assert set(left[0])=={'suspendedfalse'} and left[1]==0, left
+
+
+FIELDS = f'''<style>*{{margin:0}}</style><input type=date id=date {WIDE}><input type=color id=colour {WIDE}>
+    <input id=text list=l {WIDE}><datalist id=l><option value=aa></datalist><select id=select {WIDE}><option>a<option>b</select>
+    <form onsubmit="return false"><input id=need required {WIDE}><button id=send {WIDE}>Send</button></form><script>
+    window.seen=[]; for (const type of ['focus','input','change','cancel','invalid']) addEventListener(type,e=>seen.push(type+':'+e.target.id),true)
+    window.open_=id=>{{ try {{ return document.getElementById(id).matches(':open') }} catch {{ return null }} }}</script>'''
+
+
+def handoff(call, url, pages):
+    pages['/fields'] = HTML(FIELDS)
+    profile = str(uuid.uuid4())
+    call.profiles.append(profile)
+    call.ok('preview_open',url=url+'/fields',profile=profile)
+    call.notes()
+    with watched(call,shown=True):
+        call.ok('preview_handoff',show=True)
+        for locator in ['#date','#send']:
+            call.act('click',locator=locator,native=True)
+            time.sleep(.25)
+            assert 'child window' in call.notes(), locator
+        # The probe does see a window. Told to expect none, it fails.
+        probe = subprocess.run([BUILD/'background',str(call.process.pid),'watch'],stdin=subprocess.DEVNULL,capture_output=True,text=True)
+        assert probe.returncode==1 and 'showing a window' in probe.stdout, probe
+        call.ok('preview_handoff',show=False)
+    call.ok('preview_close')
+
+
+def refused(call, url, pages):
+    pages['/fields'] = HTML(FIELDS)
+    told = {}
+    with watched(call):
+        call.ok('preview_open',url=url+'/fields')
+        for name in ['date','colour','text','select','send']:
+            call.value('(seen.length=0,1)')
+            answer = call.act('click',locator='#'+name,native=True)['outcome']
+            time.sleep(.2)
+            told[name] = [answer,call.value(f'[open_("{name}"),document.activeElement.id,seen]')]
+        for locator, text in [('#date','2026-01-02'),('#text','aa')]:
+            call.act('type',locator=locator,text=text)
+            assert call.value(f'document.querySelector("{locator}").value')==text
+        call.act('select_option',locator='#select',value='b')
+        assert call.value('select.value')=='b'
+        call.act('click',locator='#date',native=True)
+        call.act('press_key',locator='#date',key='ArrowUp')
+        assert call.value('date.value')=='2026-01-03'
+        call.ok('preview_close')
+    assert call.notes()==[]
+    # The click arrives and moves focus. WebKit takes the first three for open, so :open matches with nothing shown.
+    assert told==dict(date=['dispatched',[True,'date',['focus:date']]],colour=['dispatched',[True,'colour',['focus:colour']]],
+        text=['dispatched',[True,'text',['focus:text']]],select=['dispatched',[False,'select',['focus:select']]],
+        send=['dispatched',[False,'need',['invalid:need','focus:need']]]), told
 
 
 def apart(call, url, pages):
@@ -315,7 +369,7 @@ def apart(call, url, pages):
 
 def main():
     wanted, failed, profiles = sys.argv[1:], False, []
-    for case in (dialogs,denied,password,clipboard,embedded,sound,apart):
+    for case in (dialogs,denied,password,clipboard,embedded,sound,handoff,refused,apart):
         if wanted and case.__name__ not in wanted: continue
         pages = {}
         with tempfile.TemporaryDirectory() as directory, site(pages) as (url,seen):
