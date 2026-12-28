@@ -51,3 +51,8 @@ test "target takes the place of a locator" {
         r#"{"action":"click","target":{"role":"button","name":"Save","name":"Send"}}"#,
     ] { assert !web.validate(std.json.Cursor.new(bad))?.is_empty() }
 }
+
+test "a selector nests at most 32 parentheses" {
+    for flat in ["(".repeat(32), "()".repeat(99), "[a='${"(".repeat(99)}']", "\\(".repeat(99), "/*${"(".repeat(99)}*/b"] { assert !web.too_deep(flat) }
+    for deep in ["(".repeat(33), "[a='(']${"(".repeat(33)}", "/*'*/${"(".repeat(33)}", "[a='\\'']${"(".repeat(33)}"] { assert web.too_deep(deep) }
+}

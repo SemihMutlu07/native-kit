@@ -1,6 +1,7 @@
 """The words a step is written in, the same on Scene and WebKit.
 
 gone      A condition with not holds once the thing has left, in preview_wait_for and in expect.
+steep     A selector that nests past 32 parentheses reaches no engine. A long flat one is answered at once.
 unread    A selector the engine cannot read is refused at once, and nothing is sent.
 named     target names the one element whose row has that role and name.
 unsure    No such element, or several, is refused and nothing is sent.
@@ -61,6 +62,29 @@ def unread(call, page):
             acted = call('preview_act',action='click',locator='#b',expect=dict(condition='selector',value=value,**negated))
             if said(acted)!=('invalid_arguments','rejected'): return f'expecting {value[:20]} {negated} answered {acted}'
     if call.clicks(): return f'a refusal reached the page: {call.clicks()}'
+
+
+def steep(call, page):
+    page('<div>'*40+'<button id=b>Go</button>'+'</div>'*40)
+    def ways(selector):
+        yield 'preview_act',dict(action='click',locator=selector,timeoutMs=300)
+        yield 'preview_act',dict(action='click',locator='#b',expect=dict(condition='selector',value=selector,timeoutMs=100))
+        yield 'preview_wait_for',dict(condition='selector',value=selector,timeoutMs=300)
+        yield 'scene_query',dict(selector=selector)
+        yield 'scene_query',dict(within=selector)
+    for deep in [':is('*33+'b'+')'*33,':not(:is('*5000]:
+        for name, args in ways(deep):
+            refused = call(name,**args)
+            if (refused.get('code'),refused.get('error'))!=('invalid_arguments','Selector nests too deep') or \
+                name=='preview_act' and refused.get('outcome')!='rejected': return f'{name} answered {refused}'
+    if call.clicks(): return f'a refusal reached the page: {call.clicks()}'
+    # Parentheses in text nest nothing, and nor do those one after the other.
+    for fine in ['[title="'+'('*40+'"]',':not(i)'*40]:
+        for name, args in ways(fine):
+            if 'too deep' in str(call(name,**args)): return f'{fine} was refused'
+    start = time.monotonic()
+    for name, args in ways('i '+'div '*14+'button'): call(name,**args)
+    if time.monotonic()-start>3: return f'a long chain took {time.monotonic()-start:.1f} s'
 
 
 def named(call, page):
@@ -264,4 +288,4 @@ def cut(call, page):
 
 
 if __name__=='__main__':
-    actions.main(gone,unread,named,unsure,shifting,part,partial,crowd,liar,nested,cut)
+    actions.main(gone,unread,steep,named,unsure,shifting,part,partial,crowd,liar,nested,cut)

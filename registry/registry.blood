@@ -42,6 +42,7 @@ pub fn platform_unsupported(macos: bool, data: std.json.Cursor) -> str fails { s
 pub fn validate(item: Entry, data: std.json.Cursor) -> str fails { std.json.Bad } {
     let issue = item.tool.validate(data)?
     if !issue.is_empty() { return issue }
+    if web.deep_selector(data)? { return "Selector nests too deep" }
     match item.domain {
         "web" => web.validate(data)?,
         "media" => media.validate(data)?,

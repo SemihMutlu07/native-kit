@@ -230,3 +230,22 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
         }
     }
 }
+
+test "no tool takes a selector that nests too deep" {
+    let deep = ":is(".repeat(33)
+    for item in registry.platform_entries(true) {
+        let args = match item.tool.name {
+            "preview_act" => "{\"action\":\"click\",\"locator\":\"$deep\"}",
+            "preview_wait_for" => "{\"condition\":\"selector\",\"value\":\"$deep\"}",
+            "scene_query" => "{\"within\":\"$deep\"}",
+            "scene_motion" => "{\"selector\":\"$deep\"}",
+            _ => continue,
+        }
+        assert registry.validate(item, std.json.Cursor.new(args))? == "Selector nests too deep"
+    }
+    for item in registry.platform_entries(false) {
+        if item.tool.name != "preview_wait_for" { continue }
+        assert registry.validate(item, std.json.Cursor.new("{\"condition\":\"selector\",\"value\":\"$deep\"}"))? == "Selector nests too deep"
+        assert registry.validate(item, std.json.Cursor.new("{\"condition\":\"text\",\"value\":\"$deep\"}"))?.is_empty()
+    }
+}

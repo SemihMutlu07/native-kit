@@ -370,6 +370,52 @@ pub fn script(name: str) -> str {
     }
 }
 
+/// WebKit's parser runs out of stack on a selector that nests without end, and the page's process ends.
+/// Counts parentheses as CSS does: not in strings or comments, and not escaped.
+pub fn too_deep(selector: str) -> bool {
+    let bytes: [u8] = selector
+    let depth: u64 = 0
+    let quote: u8 = 0
+    let comment = false
+    let at: u64 = 0
+    while at < bytes.len {
+        let byte = bytes[at]
+        let after = if at + 1 < bytes.len { bytes[at + 1] } else { 0 }
+        at += 1
+        if comment {
+            if byte == 42 && after == 47 { comment = false; at += 1 }
+        } else if byte == 92 {
+            at += 1
+        } else if quote != 0 {
+            // A line break ends a string that was not closed.
+            if byte == quote || byte == 10 || byte == 12 || byte == 13 { quote = 0 }
+        } else if byte == 34 || byte == 39 {
+            quote = byte
+        } else if byte == 47 && after == 42 {
+            comment = true
+            at += 1
+        } else if byte == 40 {
+            depth += 1
+            if depth > 32 { return true }
+        } else if byte == 41 && depth > 0 {
+            depth -= 1
+        }
+    }
+    false
+}
+
+/// Every place a call can hold a selector: a locator, a filter, a part of the page or a condition.
+pub fn deep_selector(a: std.json.Cursor) -> bool fails { std.json.Bad } {
+    for key in ["locator", "selector", "within"] {
+        let selector = a.str_or(key, "")?
+        // A reference is a key, not CSS.
+        if !selector.starts_with("scene-node=") && !selector.starts_with("aria-ref=") && too_deep(selector) { return true }
+    }
+    if a.str_or("condition", "")? == "selector" && too_deep(a.str_or("value", "")?) { return true }
+    if a.get_field("expect")? is .Some(expect) { return deep_selector(expect)? }
+    false
+}
+
 priv fn negated_idle(condition: std.json.Cursor) -> bool fails { std.json.Bad } {
     condition.bool_or("not", false)? && condition.str_or("condition", "")? == "network_idle"
 }
