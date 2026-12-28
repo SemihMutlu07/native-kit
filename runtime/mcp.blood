@@ -60,7 +60,7 @@ priv fn problem(parsed: std.json.Cursor) -> str fails { std.json.Bad } {
             parts.push("\"steps\":[${std.text.join(steps, ",")}]")
         } else if key != "error" && key != "code" {
             let value = raw(f.value)
-            if value.len() <= 512 { parts.push("\"$key\":$value") }
+            if value.len() <= 512 { parts.push("${std.json.encode(key)}:$value") }
         }
     }
     "{${std.text.join(parts, ",")}}"
