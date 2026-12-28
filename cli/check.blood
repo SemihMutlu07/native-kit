@@ -45,7 +45,7 @@ With no path, look for index.html in dist, out, build or the current folder.
   --deep           Try longer labels, more interactions and other screen heights
   --minimize       Shorten failing paths and save verified static repros with --save
   --save DIR       Write report.json and up to eight screenshots to a new folder
-  --replay FILE    Repeat failing cases from a saved JSON report
+  --replay FILE    Repeat failing cases from a saved JSON report, with a verdict for each
   --json           Print one JSON object for an agent or script
 
 Exit codes: 0 passed, 1 found issues, 2 incomplete or invalid request"#
@@ -112,7 +112,8 @@ fn check_summary(report: std.json.Cursor) -> str fails { std.json.Bad } {
         let stress = if issue.str_or("variant", "")? == "long-text" { " [long labels]" } else { "" }
         let shot = issue.str_or("screenshot", "")?
         let evidence = if shot.is_empty() { "" } else { "  [$shot]" }
-        lines.push("$page$stress  $ranges  $target  $detail$evidence")
+        let fresh = if issue.bool_or("new", false)? { " [new]" } else { "" }
+        lines.push("$page$stress$fresh  $ranges  $target  $detail$evidence")
         let steps = issue.field("steps")?
         // Every sweep starts at 320 px. Name the start only where a path depends on it.
         let first = steps
@@ -130,6 +131,17 @@ fn check_summary(report: std.json.Cursor) -> str fails { std.json.Bad } {
             lines.push("  $action $selector$suffix")
         }
         if start > 0 { lines.push("  resize to $ranges") }
+    }
+    if report.get_field("replayed")? is .Some(replayed) {
+        let rows = replayed
+        while rows.next_elem()? is .Some(row) {
+            let verdict = row.field("verdict")?.as_str()?
+            let id = row.field("id")?.as_str()?
+            let page = row.field("page")?.as_str()?
+            let check = row.field("check")?.as_str()?
+            let target = row.field("selector")?.as_str()?
+            lines.push("$verdict  $id  $page  $check  $target")
+        }
     }
     let pages = report.field("pages")?.as_u64()?
     let layouts = report.field("layouts")?.as_u64()?

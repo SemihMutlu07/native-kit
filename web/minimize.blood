@@ -30,6 +30,8 @@ fn minimize_script() -> str {
                     diagnostics(doc, example);
                     inspect(doc, example);
                     if (!probe.found) continue;
+                    const siblings = places(doc.querySelector(selector));
+                    if (siblings.length) example.siblings = siblings;
                     if (options.save && !['script_error', 'rejection', 'resource'].includes(check)) {
                         // A page can shadow DOM methods on its forms. Lose the copy, never the report.
                         let source;

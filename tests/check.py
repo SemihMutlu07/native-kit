@@ -256,8 +256,9 @@ def replay(page):
     assert any(x['selector'] == '#lost' and x['steps'] == covered['steps'] for x in report['issues']), report
     saved.write_text(json.dumps(report))
     page.write_text(page.read_text().replace('height:0','height:300px'))
-    stale = scan(page, '--replay', saved, code=2)
-    assert stale['status'] == 'incomplete' and any(x['check'] == 'occluded' for x in stale['issues']), stale
+    stale = scan(page, '--replay', saved)
+    assert {r['verdict'] for r in stale['replayed']} == {'unreached'}, stale
+    assert stale['incomplete'] and any(x['check'] == 'occluded' and x['new'] for x in stale['issues']), stale
 
     # These actions cannot be covered by clicking at two fixed viewport sizes.
     page.write_text('''<!doctype html><style>
@@ -349,6 +350,158 @@ def identity(page):
     page.write_text('<!doctype html><p>Shop</p>'+'<button><svg width="9" height="9"></svg></button>'*3000)
     report = scan(page,code=2)
     assert len({i['id'] for i in report['issues']}) == len(report['issues']) == 64, report['incomplete']
+
+
+def verdicts(page):
+    # An app can lose a defect by losing the control it was on. That is not a fix.
+    saved = page.parent/'saved.json'
+    def recording(html, **kwargs):
+        page.write_text(html)
+        report = scan(page,**kwargs)
+        saved.write_text(json.dumps(report))
+        return report
+    def judge(html, code):
+        page.write_text(html)
+        report = scan(page,'--replay',saved,code=code)
+        assert len(report['replayed']) == len(json.loads(saved.read_text())['issues']), report
+        return {r['check']:r['verdict'] for r in report['replayed']}, report
+
+    broken = """<!doctype html><p>Shop</p>
+        <button id="menu" onclick="document.querySelector('#lost')?.removeAttribute('hidden')">Menu</button>
+        <button id="lost" hidden style="position:absolute;left:1700px">Lost</button>"""
+    original = recording(broken)
+    assert {(i['check'],i['selector']) for i in original['issues']} == {('overflow','html'),('offscreen','#lost')}, original
+    found, report = judge(broken,1)
+    assert found == {'overflow':'reproduced','offscreen':'reproduced'}, report
+    assert not any('new' in i for i in report['issues']), report
+    assert [[r[k] for k in ('id','check','selector','page')] for r in report['replayed']] == \
+        [[i[k] for k in ('id','check','selector','page')] for i in original['issues']], report
+    fixed = broken.replace('left:1700px','left:20px;top:80px')
+    found, report = judge(fixed,0)
+    assert found == {'overflow':'not_reproduced','offscreen':'not_reproduced'}, report
+    lost = broken[broken.index('<button id="lost"'):]
+    for name, html in dict(
+            deleted=broken.replace(lost,''),
+            renamed=fixed.replace('id="lost"','id="found"'),
+            twice=fixed+'<button id="lost" style="position:absolute;top:120px">Lost</button>',
+            undisplayed=fixed.replace('left:20px','display:none'),
+            invisible=fixed.replace('left:20px','visibility:hidden'),
+            inert=fixed.replace(' hidden style',' hidden inert style'),
+            disabled=fixed.replace(' hidden style',' hidden disabled style'),
+            replaced=broken.replace(lost,'<p id="lost">Lost</p>')).items():
+        found, report = judge(html,2)
+        assert found == {'overflow':'not_reproduced','offscreen':'target_missing'}, (name,report)
+        assert report['status'] == 'incomplete' and report['incomplete'], (name,report)
+    # Shown at some of the recorded widths only. The others say nothing.
+    found, report = judge(fixed+'<style>@media (width:390px) {#lost {display:none}}</style>',2)
+    assert found['offscreen'] == 'target_missing', report
+    found, report = judge('<!doctype html><p>Shop</p>',2)
+    assert set(found.values()) == {'unreached'}, report
+    # A step that leaves the page busy did not reach the recorded state.
+    found, report = judge(fixed.replace("removeAttribute('hidden')","removeAttribute('hidden');document.body.setAttribute('aria-busy','true')"),2)
+    assert set(found.values()) == {'unreached'}, report
+
+    # Something else broke in the same state. The recorded finding is still answered for itself.
+    found, report = judge(fixed+'<button id="other"><svg width="18" height="18"></svg></button>',1)
+    assert set(found.values()) == {'not_reproduced'}, report
+    assert [(i['check'],i['selector'],i['new']) for i in report['issues']] == [('unnamed','#other',True)], report
+    page.write_text(broken.replace(lost,''))
+    output = run(page,'--replay',saved,code=2)
+    row, = [i['id'] for i in original['issues'] if i['check']=='offscreen']
+    assert f'target_missing  {row}  index.html  offscreen  #lost\n' in output, output
+
+    # Without an id a control is found by its place. Deleting it hands that place to its neighbour.
+    row = """<!doctype html><p>Cart</p><div><button>One</button>
+        <button style="position:absolute;left:1800px">Two</button><button>Three</button></div>"""
+    recording(row)
+    found, report = judge(row.replace('left:1800px','top:90px'),0)
+    found, report = judge(row.replace('<button style="position:absolute;left:1800px">Two</button>',''),2)
+    assert found == {'overflow':'not_reproduced','offscreen':'target_missing'}, report
+    # The same control under a better name is still the same control.
+    found, report = judge(row.replace('<button style','<button id="two" style'),1)
+    assert found['offscreen'] == 'reproduced' and not any('new' in i for i in report['issues']), report
+
+    # Clicks that pass through a control do not uncover it.
+    cover = """<!doctype html><button id="go">Go</button>
+        <div id="mask" style="position:absolute;inset:0;height:60px"></div>"""
+    recording(cover)
+    assert judge(cover.replace('60px','0'),0)[0] == {'occluded':'not_reproduced'}
+    assert judge(cover.replace('id="go"','id="go" style="pointer-events:none"'),2)[0] == {'occluded':'target_missing'}
+    # Here the cover is met by scrolling to the control before the click.
+    cover = """<!doctype html><div style="height:1500px"></div>
+        <button id="go" onclick="this.hidden=true">Go</button>
+        <div style="position:fixed;left:0;right:0;bottom:0;height:300px;background:#ccc"></div>"""
+    recording(cover)
+    assert judge(cover,1)[0] == {'occluded':'reproduced'}
+    assert judge(cover.replace('height:300px','height:0'),0)[0] == {'occluded':'not_reproduced'}
+
+    # Failures with no control of their own are the same when their kind and trigger are,
+    # and for a resource the element that asked for it.
+    startup = '<!doctype html><p>Ready</p><script>throw Error()</script>'
+    recording(startup)
+    assert judge(startup,1)[0] == {'script_error':'reproduced'}
+    assert judge(startup.replace('throw Error()','Promise.reject()'),1)[0] == {'script_error':'not_reproduced'}
+    assert judge('<!doctype html><p>Ready</p>',0)[0] == {'script_error':'not_reproduced'}
+    # The page keeps at most 64 failures. A full list may have dropped the recorded one.
+    noise = "for(let i=0;i<64;i++)dispatchEvent(new ErrorEvent('error',{message:'ResizeObserver loop completed with undelivered notifications.'}));"
+    assert judge(startup.replace('throw',noise+'throw'),2)[0] == {'script_error':'unreached'}
+    click = '<!doctype html><button id="try" onclick="throw Error()">Try</button>'
+    recording(click)
+    assert judge(click,1)[0] == {'script_error':'reproduced'}
+    assert judge(click.replace('throw Error()',''),0)[0] == {'script_error':'not_reproduced'}
+    assert judge(click.replace('id="try"','id="retry"'),2)[0] == {'script_error':'unreached'}
+    image = '<!doctype html><p>Ready</p><img id="logo" alt="Logo" src="missing.png">'
+    recording(image)
+    assert judge(image,1)[0] == {'resource':'reproduced'}
+    assert judge('<!doctype html><p>Ready</p>',0)[0] == {'resource':'not_reproduced'}
+
+
+def crafted(page):
+    # A report is data from outside. It can ask only for what a check could have found.
+    saved = page.parent/'crafted.json'
+    html = '<!doctype html><p>Shop</p><button id="go" style="position:absolute;left:1700px">Go</button>'
+    page.write_text(html)
+    report = scan(page)
+    issue, = [i for i in report['issues'] if i['check']=='offscreen']
+    def replay(*issues, **kwargs):
+        saved.write_text(json.dumps(dict(report,issues=list(issues),**kwargs)))
+        result = subprocess.run([CLI,'check',page,'--replay',saved,'--json'],text=True,capture_output=True,timeout=90)
+        answer = json.loads(result.stdout)
+        assert result.returncode == {'pass':0,'fail':1}.get(answer.get('status'),2), answer
+        return answer
+    assert replay(issue)['status'] == 'fail'
+    page.write_text(html.replace('left:1700px','top:80px'))
+    assert replay(issue)['status'] == 'pass'
+    for wrong in [dict(id=7),dict(id=None),dict(id='../../escape'),dict(id='ABCDEF012345'),dict(id='0'*13),
+                  dict(page=7),dict(page='../index.html'),dict(page='/etc/hosts.html'),dict(page='a\nb.html'),
+                  dict(check=['offscreen']),dict(check='style'),dict(check='constructor'),
+                  dict(selector={}),dict(selector='#go\x1b[2J'),dict(steps='click'),dict(steps=[None]),
+                  dict(widths=None),dict(height='844'),dict(variant=1)]:
+        assert 'error' in replay(dict(issue,**wrong)), wrong
+    for wrong in [None,'issue',[],7]:
+        assert 'error' in replay(wrong), wrong
+    # Two findings under one id would let a reader lose one of them.
+    assert 'error' in replay(issue,dict(issue,selector='#other'))
+    assert [r['verdict'] for r in replay(issue,issue)['replayed']] == ['not_reproduced']*2
+    # An id is a label. Taking the id of a finding that is fixed answers nothing.
+    for selector in ['#gone','p','*','#go, p','::','','button#go:hover']:
+        answer = replay(dict(issue,selector=selector))
+        assert answer.get('status') != 'pass', (selector[:40],answer)
+    # However it is spelled, a selector that names the control gets the answer for that control.
+    assert replay(dict(issue,selector=':is('*2000+'#go'+')'*2000))['status'] == 'pass'
+    page.write_text(html)
+    assert replay(dict(issue,selector='button'))['replayed'][0]['verdict'] == 'reproduced'
+    page.write_text(html.replace('left:1700px','top:80px'))
+    secret = page.parent/'secret.png'
+    secret.write_bytes(b'private')
+    answer = replay(dict(issue,screenshot='../secret.png',html='../secret.png',detail='x'*1000))
+    assert answer['status'] == 'pass' and 'secret' not in json.dumps(answer), answer
+    assert secret.read_bytes() == b'private'
+    saved.write_text(json.dumps(dict(report,padding='x'*1048576)))
+    assert 'error' in json.loads(run(page,'--replay',saved,'--json',code=2))
+    # A form that names a control after a DOM method must not decide a verdict.
+    page.write_text(html.replace('left:1700px','top:80px')+'<form><input name="querySelectorAll" aria-label="q"><input name="children" aria-label="c"></form>')
+    assert replay(issue)['status'] == 'pass'
 
 
 def interactions(page):
@@ -571,7 +724,7 @@ def evidence(page):
 
 
 if __name__ == '__main__':
-    for check in (form_names, command, responsive, load_replay, replay, identity, interactions, accessibility, diagnostics, protocol, evidence):
+    for check in (form_names, command, responsive, load_replay, replay, identity, verdicts, crafted, interactions, accessibility, diagnostics, protocol, evidence):
         with tempfile.TemporaryDirectory(prefix='dormer check ') as directory:
             check(Path(directory)/'index.html')
         print(f'check {check.__name__} passed', flush=True)
