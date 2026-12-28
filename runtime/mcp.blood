@@ -80,6 +80,9 @@ pub fn command(line: str) -> str needs { Native } {
     let request = std.json.Cursor.new(line)
     let end = request
     if !(try end.skip_value()).is_ok() || !end.at_end() { return error("Malformed request") }
+    // The macOS reader has acted on a cancel by now. One that gets here names nothing to call off, and has no answer.
+    let calls = (request.get_field("name") ?? .None).is_some()
+    if !calls && (request.get_field("cancel") ?? .None).is_some() && (request.u64_or("v", 0) ?? 0) == 2 { return "" }
     let id = if (request.get_field("id") ?? .None) is .Some(token) {
         let kind = token.kind() ?? .Null
         if !(kind is .Number) && !(kind is .Str) { return error("Expected string or numeric id") }

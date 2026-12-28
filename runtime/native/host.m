@@ -99,22 +99,21 @@ NSData *Encoded(Object result) {
 }
 
 static void RunMedia(NSString *name, Object args, Reply done) {
-    if (!Streaming()) return done(MediaCall(name,args));
     static dispatch_queue_t worker;
     if (!worker) worker = dispatch_queue_create("dormer.media", DISPATCH_QUEUE_SERIAL);
-    dispatch_async(worker, ^{ @autoreleasepool {
-        Object result;
-        @try { result = MediaCall(name,args); }
-        @catch (NSException *e) { result = Failure(e.reason); }
-        dispatch_async(dispatch_get_main_queue(), ^{ done(result); });
-    }});
+    HandOver(^Object { return MediaCall(name,args); }, done, ^(dispatch_block_t work) {
+        dispatch_async(worker, ^{ @autoreleasepool { work(); } });
+    });
 }
 
 void Invoke(NSString *domain, NSString *name, Object args, NSString *script, Reply done) {
     if ([name isEqual:@"preview_act"]) {
         // The page scripts, Input and Scene say how far an action got. An error without that never reached them.
         Reply told = done;
-        done = ^(Object result) { told(result[@"error"] && !result[@"outcome"] ? Outcome(result,@"rejected") : result); };
+        done = ^(Object result) {
+            NSString *outcome = [result[@"code"] isEqual:@"cancelled"] ? @"cancelled" : @"rejected";
+            told(result[@"error"] && !result[@"outcome"] ? Outcome(result,outcome) : result);
+        };
     }
     @try {
         if ([domain isEqual:@"web"]) return WebCall(name,args,script,done);
@@ -123,7 +122,8 @@ void Invoke(NSString *domain, NSString *name, Object args, NSString *script, Rep
         if (args[@"iosurfaceIds"]) {
             return SceneSubmit(^Object { return PrepareSceneFrames(args); }, ^(Object prepared) {
                 if (prepared[@"error"]) return done(prepared);
-                RunMedia(name,prepared,done);
+                // The surfaces are used up by now, so a cancel comes too late.
+                Resume(nil, ^{ RunMedia(name,prepared,done); });
             });
         }
         RunMedia(name,args,done);

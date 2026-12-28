@@ -53,7 +53,17 @@ static void Wait(NSUUID *uuid, BOOL share, double until, void (^then)(DMRClaim *
     Object problem = nil;
     DMRClaim *claim = (share ? [claims objectForKey:uuid] : nil) ?: Claim(uuid,&problem);
     if (claim || NSProcessInfo.processInfo.systemUptime >= until) return then(claim,problem);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_MSEC),dispatch_get_main_queue(), ^{ Wait(uuid,share,until,then); });
+    id job = Current();
+    __block BOOL over = NO;
+    void (^once)(dispatch_block_t) = ^(dispatch_block_t work) {
+        if (over) return;
+        over = YES;
+        Resume(job,work);
+    };
+    OnCancel(job, ^(Object cancelled) { once(^{ then(nil,cancelled); }); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_MSEC),dispatch_get_main_queue(), ^{
+        once(^{ Wait(uuid,share,until,then); });
+    });
 }
 
 WKWebsiteDataStore *ProfileStore(NSUUID *uuid) {
@@ -95,6 +105,8 @@ void Profiles(Object args, Reply done) {
         double now = NSProcessInfo.processInfo.systemUptime;
         return Wait(uuid,NO,now + 1, ^(DMRClaim *claim, Object problem) {
             if (!claim) return done(problem);
+            // From here the data goes, so a cancel comes too late.
+            OnCancel(Current(), ^(Object cancelled) { (void)cancelled; });
             Remove(uuid,claim,now + 5,done);
         });
     }

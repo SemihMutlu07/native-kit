@@ -85,6 +85,15 @@ test "an action the host refuses says that nothing reached the page" {
     }
 }
 
+test "a cancel has no answer and a request that mentions one does" {
+    provide { kit.Native } {
+        for line in [r#"{"v":2,"cancel":7}"#, r#"{"v":2,"cancel":"a"}"#, r#"{"v":2,"cancel":null}"#] { assert kit.command(line).is_empty() }
+        assert kit.rpc(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#).is_empty()
+        assert kit.command(r#"{"v":3,"cancel":7}"#).contains("invalid_arguments")
+        assert kit.command(r#"{"v":2,"id":1,"cancel":7,"name":"preview_status","arguments":{"tabId":"none"}}"#).contains("unknown")
+    }
+}
+
 test "Scene tools complete through JSON-RPC on a manual tab" {
     if !std.os.macos() { return }
     provide { kit.Native } {

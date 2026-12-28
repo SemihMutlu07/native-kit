@@ -2,6 +2,11 @@
 
 human     While the handoff window is shown nothing but reads, handoff and close work on that tab.
 closed    A person closing that window gives the tab back, still loaded, with handoff.closed.
+cancel    A cancel answers a waiting request, a running one and an unread one at once, and frees the lane.
+acts      A cancelled action says how far it got, and does nothing more.
+flood     Cancels for finished, unknown and wrongly typed ids change nothing. Each request answers once.
+scene     A queued Scene request is cancelled. A running one finishes and says so.
+mcp       notifications/cancelled does the same over MCP.
 profiles  A profile belongs to one process. It can be listed, and removed once nobody has it.
 """
 import contextlib
@@ -202,6 +207,155 @@ def closed():
         assert done.returncode==0, done.stderr[-400:]
 
 
+def cancel():
+    with site() as url, Session() as s:
+        s.ok('preview_open',url=url,tabId='a')
+        cancelled = ('cancelled',None)
+        # Running, one of each kind that waits in WebKit. The next command gets its own answer.
+        for name, args in [('preview_wait_for',dict(condition='selector',value='#never',timeoutMs=20000)),
+                ('preview_evaluate',dict(expression='new Promise(r=>setTimeout(()=>r("late"),500))',timeoutMs=20000)),
+                ('preview_navigate',dict(url=url+'slow',timeoutMs=20000)),('preview_snapshot',{})]:
+            if name=='preview_snapshot': s.start('preview_evaluate',tabId='a',expression='(()=>{const e=Date.now()+600;while(Date.now()<e);})()',ident='busy')
+            running = s.start(name,tabId='a',**args)
+            time.sleep(.15)
+            start = time.monotonic()
+            s.cancel(running)
+            assert code(s.answer(running,3))==cancelled, name
+            assert time.monotonic()-start<.4, f'{name} took {time.monotonic()-start:.2f} s'
+            if name=='preview_snapshot': s.answer('busy')
+            assert s.value('new Promise(r=>setTimeout(()=>r("next"),700))',tabId='a')=='next', name
+        # A new wait is not the old one: it holds although the first one never did.
+        old = s.start('preview_wait_for',tabId='a',condition='selector',value='#never')
+        s.cancel(old)
+        assert code(s.answer(old,2))==cancelled
+        s.value("setTimeout(()=>document.body.id='now',300)",tabId='a')
+        s.ok('preview_wait_for',tabId='a',condition='selector',value='#now',timeoutMs=3000)
+        # An open that is called off leaves no tab.
+        opening = s.start('preview_open',tabId='b',url=url+'slow')
+        time.sleep(.2)
+        s.cancel(opening)
+        assert code(s.answer(opening,2))==cancelled
+        s.ok('preview_open',tabId='b',url='about:blank')
+        # 32 outstanding, more lines behind them. One line, its request and its cancel, arrive together.
+        stuck = [s.start('preview_evaluate',tabId='a',expression=BUSY if not n else f'window.ran={n}',timeoutMs=20000) for n in range(40)]
+        time.sleep(.2)
+        s.cancel(stuck[20],stuck[39])
+        for ident in (stuck[20],stuck[39]): assert code(s.answer(ident,1))==cancelled, 'not while the session is full'
+        s.cancel(stuck[0])
+        assert code(s.answer(stuck[0],1))==cancelled
+        values = [s.answer(ident)['value'] for ident in stuck[1:39] if ident!=stuck[20]]
+        assert values==[n for n in range(1,39) if n!=20], values
+        assert s.value('ran',tabId='a')==38
+        # An untagged request holds back what follows, but not a cancel.
+        running = s.start('preview_wait_for',tabId='a',condition='selector',value='#never')
+        s.write(dict(name='preview_wait_for',arguments=dict(tabId='b',condition='selector',value='#never',timeoutMs=1500)))
+        behind = s.start('preview_evaluate',tabId='b',expression='window.ran=1')
+        time.sleep(.2)
+        s.cancel(running,behind)
+        assert code(s.answer(running,.8))==code(s.answer(behind,.8))==cancelled
+        assert s.answer(None,3)['code']=='timeout'
+        assert s.value('typeof ran',tabId='b')=='undefined'
+        s.quiet()
+
+
+def acts():
+    with Session() as s:
+        s.ok('preview_open',url='about:blank')
+        def page(html='<button id=b onclick=hits++>Go</button>'): s.value('(()=>{window.hits=0;document.body.innerHTML='+json.dumps(html)+'})()')
+        def calling(wait, **args):
+            acting = s.start('preview_act',action='click',**args)
+            time.sleep(wait)
+            s.cancel(acting)
+            return code(s.answer(acting,2))
+        click = dict(locator='#b')
+        # In its lane.
+        page()
+        blocker = s.start('preview_evaluate',expression=BUSY)
+        assert calling(.1,**click)==('cancelled','cancelled')
+        s.cancel(blocker)
+        s.answer(blocker,2)
+        assert s.value('hits')==0
+        # Sent, while its result is awaited.
+        never = dict(condition='selector',value='#never',timeoutMs=20000)
+        for native in (False,True):
+            page()
+            assert calling(.6,native=native,expect=never,**click)==('cancelled','dispatched'), native
+            assert s.value('hits')==1, native
+        # Under way. A native event is not sent after the cancel. A scripted one cannot be known, but a
+        # target that turns up later is left alone.
+        for native, outcome in ((True,'failed'),(False,'ambiguous')):
+            page('')
+            assert calling(.3,native=native,timeoutMs=20000,**click)==('cancelled',outcome), native
+            page()
+            time.sleep(.4)
+            assert s.value('hits')==0, native
+        s.quiet()
+
+
+def flood():
+    with Session() as s:
+        s.ok('preview_open',url='about:blank')
+        number, text = s.start('preview_wait_for',ident=7,condition='selector',value='#never',timeoutMs=1500), s.start('preview_status',ident='x')
+        s.cancel('7','r1',99,'',True,None,[7],{'id':7},7.5,-7)
+        assert s.answer(number)['code']=='timeout' and s.answer(text)['url']=='about:blank'
+        s.quiet()
+        # Page text and an argument that look like a cancel are only text.
+        held = s.start('preview_wait_for',condition='selector',value='#never',timeoutMs=700)
+        s.write(dict(v=2,id='t',name='preview_status',cancel=held,arguments={}),dict(v=2,id='u',name='preview_status',arguments=dict(tabId=json.dumps(dict(v=2,cancel=held)))))
+        assert s.answer(held)['code']=='timeout'
+        assert 'error' not in s.answer('t') and s.answer('u')['error']
+        # A wrong version is refused as before.
+        s.write(dict(v=3,cancel=7))
+        assert s.answer(None)['code']=='invalid_arguments'
+        # Each request is cancelled as it is answered. It answers once, either way.
+        for n in range(300):
+            ident, request = s.request('preview_status',{},n)
+            s.write(request,dict(v=2,cancel=n),dict(v=2,cancel=n))
+        for n in range(300): assert s.answer(n).get('code') in (None,'cancelled')
+        running = s.start('preview_evaluate',expression=BUSY)
+        s.cancel(*range(20000))
+        s.cancel(running)
+        assert s.answer(running,5)['code']=='cancelled'
+        # An id can be used again.
+        assert s.answer(s.start('preview_status',ident=running))['url']=='about:blank'
+        s.quiet()
+
+
+def scene():
+    with Session() as s:
+        for tab in 'ab': s.ok('preview_open',tabId=tab,url='about:blank',backend='scene')
+        s.value("(()=>{document.body.innerHTML='<button id=b>Go</button>';window.hits=0;document.getElementById('b').onclick=()=>hits++})()",tabId='b')
+        spin = '(()=>{const e=Date.now()+90;while(Date.now()<e);return 5})()'
+        # One Scene thread: the act waits there behind the other tab, though it is first in its own lane.
+        running = [s.start('preview_evaluate',tabId='a',expression=spin) for _ in range(6)]
+        waiting = s.start('preview_wait_for',tabId='a',condition='selector',value='#never',timeoutMs=9000)
+        act = s.start('preview_act',tabId='b',action='click',locator='#b')
+        queued = s.start('preview_evaluate',tabId='b',expression='hits=9')
+        s.cancel(act,queued)
+        told, later = s.answer(act,3), s.answer(queued,3)
+        hits = s.value('hits',tabId='b')
+        assert later['code']=='cancelled'
+        assert (code(told),hits) in [(('cancelled','cancelled'),0),((None,'dispatched'),1)], (told,hits)
+        for ident in running: s.answer(ident)
+        s.cancel(waiting)
+        assert s.answer(waiting,1)['code']=='cancelled'
+        s.ok('preview_status',tabId='a')
+        s.quiet()
+
+
+def mcp():
+    with Session('mcp') as s:
+        s.ok('preview_open',url='about:blank')
+        running = s.start('preview_wait_for',condition='selector',value='#never',ident=5)
+        waiting = s.start('preview_act',action='click',x=1,y=1)
+        s.cancel('5',waiting,5)
+        assert code(s.answer(waiting,2))==('cancelled','cancelled')
+        assert code(s.answer(running,2))==('cancelled',None)
+        s.write(dict(jsonrpc='2.0',method='notifications/cancelled'),dict(jsonrpc='2.0',method='notifications/cancelled',params=[5]))
+        assert s.value('1')==1
+        s.quiet()
+
+
 def profiles():
     with profile() as own, Session() as a, Session() as b:
         a.ok('preview_open',url='about:blank',profile=own)
@@ -210,6 +364,9 @@ def profiles():
         for spelled in (own,own.upper()):
             assert b.call('preview_open',url='about:blank',profile=spelled)['code']=='profile_in_use'
             for s in (a,b): assert s.call('preview_profiles',remove=spelled)['code']=='profile_in_use'
+        waiting = b.start('preview_open',url='about:blank',profile=own)
+        b.cancel(waiting)
+        assert b.answer(waiting,.5)['code']=='cancelled'
         assert b.call('preview_status')['code']=='unknown_tab'
         for odd in ['','..','../'+own,own+'/..',own+'\n',' '+own,'{'+own+'}',own[:-1],own.replace('-',''),'*','/',7,None,[own]]:
             assert b.call('preview_profiles',remove=odd)['code']=='invalid_arguments', odd
@@ -231,7 +388,7 @@ def profiles():
 
 if __name__=='__main__':
     failed = False
-    for case in (human,closed,profiles):
+    for case in (human,closed,cancel,acts,flood,scene,mcp,profiles):
         if sys.argv[1:] and case.__name__ not in sys.argv[1:]: continue
         problem = None
         try: case()

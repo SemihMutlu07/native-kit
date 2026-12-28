@@ -24,6 +24,13 @@ void WebCall(NSString *name, Object args, NSString *script, Reply done);
 void SceneSubmit(Object (^operation)(void), Reply done);
 void SceneShutdown(void);
 void SceneCall(NSString *name, Object args, NSString *script, Reply done);
+// The session command being carried out, or nil. What it starts later goes on as that command with Resume.
+id Current(void);
+void Resume(id job, dispatch_block_t work);
+// How to end the thing a command now waits for. It is called at once if the command has been cancelled.
+void OnCancel(id job, Reply finish);
+// Do the work on another thread and answer here. A cancel answers instead until that thread begins.
+void HandOver(Object (^operation)(void), Reply done, void (^submit)(dispatch_block_t work));
 void Invoke(NSString *domain, NSString *name, Object args, NSString *script, Reply done);
 BOOL Streaming(void);
 void DMREnqueue(NSString *domain, NSString *name, Object args, NSString *script);

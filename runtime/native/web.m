@@ -88,8 +88,9 @@ static void WaitForScene(Object probe, double deadline, Reply done) {
             return done(result);
         double left = deadline - NSProcessInfo.processInfo.systemUptime;
         if (left <= 0) return done(result);
+        id job = Current();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,MIN(0.016,left)*NSEC_PER_SEC),dispatch_get_main_queue(), ^{
-            WaitForScene(probe,deadline,done);
+            Resume(job, ^{ WaitForScene(probe,deadline,done); });
         });
     });
 }
@@ -172,14 +173,17 @@ DMRTab *DMRTabForKey(NSString *key) { return tabs[key ?: @"default"]; }
 
 Reply Deadline(double seconds, Reply done) {
     __block Reply pending = done;
+    id job = Current();
     Reply finish = ^(Object result) {
         Reply callback = pending;
         pending = nil;
-        if (callback) callback(result);
+        if (callback) Resume(job, ^{ callback(result); });
     };
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,seconds*NSEC_PER_SEC),dispatch_get_main_queue(), ^{
         if (pending) finish(Problem(@"timeout",@"Operation timed out"));
     });
+    // A cancel is a deadline that comes early.
+    OnCancel(job,finish);
     return finish;
 }
 
@@ -377,7 +381,11 @@ void WebCall(NSString *name, Object args, NSString *script, Reply done) {
         return done(tab.status);
     }
     if (act) return Input(tab,args,script,done);
-    done = Deadline(timeout,done);
+    Reply answer = done;
+    done = Deadline(timeout, ^(Object result) {
+        tab.committed = nil;
+        answer(result);
+    });
     if ([name isEqual:@"preview_evaluate"]) {
         NSString *body = [NSString stringWithFormat:@"return await (\n%@\n);",args[@"expression"]];
         return PageScript(tab,body,@{},NO,done);
