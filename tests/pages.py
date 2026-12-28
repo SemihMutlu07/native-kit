@@ -209,6 +209,7 @@ PLAYER = f'''<button id=b {WIDE}>Go</button><audio id=a src=/silent.wav loop></a
     b.onclick=()=>{{ play(); c=new AudioContext(); const g=c.createGain(), o=c.createOscillator();
       g.gain.value=0; o.connect(g).connect(c.destination); o.start(); c.resume().catch(()=>0); setInterval(play,20);
       const u=new SpeechSynthesisUtterance(' '); u.volume=0; u.onstart=()=>spoke=true; speechSynthesis.speak(u) }};
+    setInterval(()=>document.title=JSON.stringify(state()),50);
     window.state=()=>[a.paused,a.currentTime,c?.state,c?.currentTime,spoke,tries>5]</script>'''
 
 
@@ -267,7 +268,8 @@ def sound(call, url, pages):
     with watched(call,shown=True):
         call.ok('preview_handoff',show=True)
         time.sleep(.6)
-        shown = call.value('state()')
+        # A person has the tab, so this only reads. The page says in its title what it is doing.
+        shown = json.loads(call.ok('preview_status')['title'])
         call.ok('preview_handoff',show=False)
     assert shown[0] is False and shown[1]>0 and shown[2]=='running' and shown[3]>0, shown
     time.sleep(.2)
@@ -287,22 +289,31 @@ FIELDS = f'''<style>*{{margin:0}}</style><input type=date id=date {WIDE}><input 
 
 
 def handoff(call, url, pages):
-    pages['/fields'] = HTML(FIELDS)
-    profile = str(uuid.uuid4())
-    call.profiles.append(profile)
-    call.ok('preview_open',url=url+'/fields',profile=profile)
-    call.notes()
-    with watched(call,shown=True):
-        call.ok('preview_handoff',show=True)
-        for locator in ['#date','#send']:
-            call.act('click',locator=locator,native=True)
-            time.sleep(.25)
-            assert 'child window' in call.notes(), locator
-        # The probe does see a window. Told to expect none, it fails.
-        probe = subprocess.run([BUILD/'background',str(call.process.pid),'watch'],stdin=subprocess.DEVNULL,capture_output=True,text=True)
+    # A person has the tab once it is shown, so the page does this itself: the last click before that is what allows
+    # a picker, and the page opens it a moment later. That the person's own click opens one is not proven here.
+    pages['/late'] = HTML(f'''<button id=b {WIDE} onclick="setTimeout(()=>{{ try {{ LATE; document.title='asked' }}
+        catch(e) {{ document.title=e.name }} }},400)">Go</button><input type=date id=date><input id=need required>''')
+    late = pages['/late'][2]
+    for action in ['date.showPicker()','need.reportValidity()']:
+        pages['/late'] = HTML(late.replace('LATE',action))
+        profile = str(uuid.uuid4())
+        call.profiles.append(profile)
+        call.ok('preview_open',url=url+'/late',profile=profile)
+        call.act('click',native=True)
+        time.sleep(.6)
+        assert call.ok('preview_status')['title']=='asked' and 'child window' not in call.notes(), action
+        call.ok('preview_reload')
+        call.act('click',native=True)
+        with watched(call,shown=True):
+            call.ok('preview_handoff',show=True)
+            time.sleep(.7)
+            title, notes = call.ok('preview_status')['title'], call.notes()
+            # The probe does see a window. Told to expect none, it fails.
+            probe = subprocess.run([BUILD/'background',str(call.process.pid),'watch'],stdin=subprocess.DEVNULL,capture_output=True,text=True)
+            call.ok('preview_handoff',show=False)
+        assert title=='asked' and 'child window' in notes, (action,title,notes)
         assert probe.returncode==1 and 'showing a window' in probe.stdout, probe
-        call.ok('preview_handoff',show=False)
-    call.ok('preview_close')
+        call.ok('preview_close')
 
 
 def refused(call, url, pages):
