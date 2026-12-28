@@ -87,6 +87,20 @@ test "an action the host refuses says that nothing reached the page" {
     }
 }
 
+test "half a surrogate pair in the arguments is refused on every platform" {
+    provide { kit.Native } {
+        for half in [r#"a\ud800"#, r#"a\uDBFFb"#, r#"\udc00"#, r#"\udc00\ud83d"#, r#"\ud83d\ud83d\ude00"#, r#"\ud83d\n"#, r#"\ud83d\u0041"#] {
+            let reply = kit.call("preview_act", "{\"action\":\"click\",\"tabId\":\"none\",\"locator\":\"$half\"}")
+            assert reply.contains("not Unicode") && reply.contains(r#""outcome":"rejected""#)
+            assert kit.call("preview_wait_for", "{\"tabId\":\"none\",\"condition\":\"text\",\"value\":\"$half\"}").contains("not Unicode")
+        }
+        // A whole pair is text, and so is a backslash before the letters.
+        for whole in [r#"\ud83d\ude00"#, r#"\\ud800"#, r#"\uD7FF\ue000"#, r#"a\\\\udc00"#] {
+            assert !kit.call("preview_act", "{\"action\":\"click\",\"tabId\":\"none\",\"locator\":\"$whole\"}").contains("not Unicode")
+        }
+    }
+}
+
 test "a run is refused whole when one of its steps is" {
     let good = r#"{"act":{"action":"click","locator":"a","expect":{"condition":"text","value":"Saved"}}}"#
     let rest = r#"{"wait":{"condition":"url","value":"done","timeoutMs":60000}},{"observe":{"compact":true}},{"clock":{"mode":"manual","frames":2}}"#

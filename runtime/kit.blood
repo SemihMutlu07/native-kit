@@ -70,12 +70,36 @@ pub fn check_steps(data: std.json.Cursor) -> str fails { std.json.Bad } {
     ""
 }
 
+/// Whether an escape holds half a surrogate pair. That is not text, and neither native side can carry it.
+fn half_pair(json: str) -> bool {
+    let bytes: [u8] = json
+    let at: u64 = 0
+    let high = false
+    while at < bytes.len {
+        // 92 is a backslash and 117 is u. Any other escape is two bytes.
+        if bytes[at] != 92 || at + 5 >= bytes.len || bytes[at + 1] != 117 {
+            if high { return true }
+            at += if bytes[at] == 92 { 2 } else { 1 }
+            continue
+        }
+        // D800 to DBFF open a pair and DC00 to DFFF close one.
+        let second = bytes[at + 3]
+        let surrogate = bytes[at + 2] == 100 || bytes[at + 2] == 68
+        let low = surrogate && ((second >= 99 && second <= 102) || (second >= 67 && second <= 70))
+        if (high && !low) || (low && !high) { return true }
+        high = surrogate && (second == 56 || second == 57 || second == 97 || second == 98 || second == 65 || second == 66)
+        at += 6
+    }
+    high
+}
+
 /// Leave the native reply in its thread-local slot for C callers or the transport.
 pub fn dispatch(name: str, args: str) -> u64 needs { Native } {
     if args.len() > 1048576 { return Native.save(refuse(name, "invalid_arguments", "Request exceeds 1 MiB")) }
     let data = std.json.Cursor.new(args)
     let check = data
     if !(try check.skip_value()).is_ok() || !check.at_end() { return Native.save(refuse(name, "invalid_arguments", "Malformed arguments")) }
+    if half_pair(args) { return Native.save(refuse(name, "invalid_arguments", "Arguments hold text that is not Unicode")) }
     for item in registry.entries() {
         if name != item.tool.name { continue }
         // Name a macOS-only option before the narrower Linux schema calls it unexpected.
