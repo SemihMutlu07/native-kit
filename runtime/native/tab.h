@@ -48,6 +48,7 @@ void DispatchScene(NSString *name, Object args, Reply done);
 DMRTab *DMRTabForKey(NSString *key);
 BOOL Local(NSURL *url);
 BOOL Permitted(NSURL *url, NSURL *origin, BOOL local);
+NSString *Clip(NSString *text);
 void Append(NSMutableArray *list, id value);
 Reply Deadline(double seconds, Reply done);
 void DMRCancelTransfers(DMRTab *tab);

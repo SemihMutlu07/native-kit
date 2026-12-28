@@ -1,5 +1,9 @@
 """What a page in a WebKit tab can ask for, and what the caller hears about it.
 
+dialogs    alert, confirm and prompt are answered at once, each with a dialog event. A page gets no beforeunload.
+denied     Camera, microphone and location are refused with permission.denied. WebKit refuses notifications itself,
+           and leaves a request for the screen without an answer.
+password   An HTTP password request gets no credentials and an auth.required event. A bad certificate fails the load.
 apart      Tabs share nothing, nor do profiles. A popup shares with the tab that opened it.
 """
 import http.server
@@ -29,6 +33,91 @@ def silence():
         out.setnchannels(1); out.setsampwidth(2); out.setframerate(8000)
         out.writeframes(bytes(2*8000*30))
     return data.getvalue()
+
+
+def dialogs(call, url, pages):
+    pages['/leave'] = HTML(f'''<button id=b {WIDE}>Go</button><script>addEventListener('beforeunload',e=>{{
+        localStorage.asked=1; e.preventDefault(); e.returnValue='Stay'; alert('Stay') }})</script>''')
+    pages['/plain'] = HTML('Plain')
+    call.ok('preview_open',url=url+'/leave')
+    assert call.value('[alert("Hi"),confirm("Sure?"),prompt("Name","Ada")]')==[None,False,None]
+    assert call.events('dialog')==[dict(kind='alert',message='Hi',answer=True),
+        dict(kind='confirm',message='Sure?',answer=False),dict(kind='prompt',message='Name',answer=None)]
+    # WebKit sends beforeunload only where a delegate could ask a person, and that delegate is not public.
+    call.act('click',native=True)
+    assert call.ok('preview_navigate',url=url+'/plain')['url']==url+'/plain'
+    call.ok('preview_back')
+    call.act('click',native=True)
+    call.value('(setTimeout(()=>location.href="/plain"),1)')
+    call.ok('preview_wait_for',condition='url',value='/plain')
+    assert call.value('localStorage.asked??null') is None and call.events('dialog')==[]
+    # Text a page picks to do harm: megabytes, half a surrogate pair, a pair across the cut, control characters.
+    call.value(r'(()=>{confirm("x".repeat(8e6));alert("\ud800");alert("x".repeat(199)+"\u{1F600}");alert("a\0\x1b\nb")})()')
+    messages = [e['message'] for e in call.events('dialog')]
+    assert len(messages)==4 and messages[0]=='x'*200 and all(len(m)<=200 for m in messages), messages
+    assert messages[3]=='a\0\x1b\nb', messages
+    start = time.monotonic()
+    call.value('(()=>{for (let i=0;i<5000;i++) alert(i)})()')
+    assert call.value('6*7')==42 and time.monotonic()-start<5
+    events = call.events()
+    assert len(events)==200 and events[-1]['data']['message']=='4999'
+    # A page that never stops asking keeps its own tab busy and no other.
+    call.ok('preview_open',tabId='other',url=url+'/plain')
+    assert call('preview_evaluate',expression='(()=>{for(;;) alert("x")})()',timeoutMs=300)['code']=='timeout'
+    assert call.value('6*7',tabId='other')==42
+    call.ok('preview_close')
+    assert call.value('6*7',tabId='other')==42
+    call.ok('preview_open',url=url+'/leave')
+    call.act('click',native=True)
+    call.ok('preview_close')
+
+
+def denied(call, url, pages):
+    pages['/'] = HTML('x')
+    call.ok('preview_open',url=url+'/')
+    ask = lambda what: call.value(f'navigator.mediaDevices.getUserMedia({what}).then(()=>"granted",e=>e.name)')
+    assert ask('{video:true}')==ask('{audio:true}')=='NotAllowedError'
+    assert call.value('new Promise(r=>navigator.geolocation.getCurrentPosition(()=>r("granted"),e=>r(e.code)))')==1
+    kinds = [e['kind'] for e in call.events('permission.denied')]
+    assert call.value('Notification.requestPermission()')=='denied'
+    assert kinds==['camera','microphone','geolocation'], kinds
+    with watched(call):
+        assert call.value('Promise.race([navigator.mediaDevices.getDisplayMedia(),new Promise(r=>setTimeout(()=>r("silent"),500))])')=='silent'
+
+
+def password(call, url, pages, seen, root):
+    realm = 'Staff only '+'x'*3000
+    pages['/secret'] = (401,{'WWW-Authenticate':f'Basic realm="{realm}"'},'Refused')
+    pages['/more'] = (401,{'WWW-Authenticate':'Basic realm="More"'},'Refused')
+    pages['/odd'] = (401,{'WWW-Authenticate':'Basic realm="a\tb\x01\xffc"'},'Refused')
+    call.ok('preview_open',url=url+'/secret')
+    assert call.value('document.body.innerText')=='Refused'
+    first, = call.events('auth.required')
+    assert first==dict(host='127.0.0.1',realm=realm[:200]), first
+    assert call.value('fetch("/more").then(r=>r.status)')==401
+    assert call.event('auth.required')==dict(host='127.0.0.1',realm='More')
+    # WebKit may drop a header with control characters. What it passes on has to reach the caller as JSON.
+    assert call.value('fetch("/odd").then(r=>r.status)')==401
+    assert all(set(e)=={'host','realm'} for e in call.events('auth.required'))
+    assert not any('Authorization' in headers for _,headers in seen)
+    call.ok('preview_close')
+    subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=127.0.0.1',
+        '-keyout',root/'key.pem','-out',root/'cert.pem'],check=True,capture_output=True)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(root/'cert.pem',root/'key.pem')
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self): reached.append(self.path)
+        def log_message(self, *_): pass
+    class Server(http.server.ThreadingHTTPServer):
+        # A client that refuses the certificate hangs up in the handshake.
+        def handle_error(self, *_): pass
+    reached = []
+    with Server(('127.0.0.1',0),Handler) as server:
+        server.socket = context.wrap_socket(server.socket,server_side=True)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        try: assert call('preview_open',url=f'https://127.0.0.1:{server.server_port}/')['code']=='navigation_failed'
+        finally: server.shutdown()
+    assert not reached
 
 
 def apart(call, url, pages):
@@ -69,7 +158,7 @@ def apart(call, url, pages):
 
 def main():
     wanted, failed, profiles = sys.argv[1:], False, []
-    for case in (apart,):
+    for case in (dialogs,denied,password,apart):
         if wanted and case.__name__ not in wanted: continue
         pages = {}
         with tempfile.TemporaryDirectory() as directory, site(pages) as (url,seen):

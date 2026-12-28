@@ -53,6 +53,15 @@ BOOL Permitted(NSURL *url, NSURL *origin, BOOL local) {
         done(result);
     });
 }
+- (void)webView:(WKWebView *)view didReceiveAuthenticationChallenge:(NSURLAuthenticationChallenge *)challenge
+        completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))complete {
+    NSURLProtectionSpace *space = challenge.protectionSpace;
+    // WebKit judges certificates. An invalid one still fails the load.
+    if ([@[NSURLAuthenticationMethodServerTrust,NSURLAuthenticationMethodClientCertificate] containsObject:space.authenticationMethod])
+        return complete(NSURLSessionAuthChallengePerformDefaultHandling,nil);
+    [self event:@"auth.required" data:@{@"host":Clip(space.host),@"realm":Clip(space.realm)}];
+    complete(NSURLSessionAuthChallengeCancelAuthenticationChallenge,nil);
+}
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)nav {
     if (self.committed) self.committed();
 }

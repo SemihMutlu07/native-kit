@@ -96,6 +96,9 @@ def declarations(catalog):
         '  | { type: "popup.failed" | "download.failed"; data: {code: string; error: string} }',
         '  | { type: "download.started"; data: {path: string; suggestedName: string} }',
         '  | { type: "download.finished"; data: {path: string} }',
+        '  | { type: "dialog"; data: {kind: "alert" | "confirm" | "prompt"; message: string; answer: boolean | null} }',
+        '  | { type: "permission.denied"; data: {kind: "camera" | "microphone" | "camera_and_microphone" | "geolocation"} }',
+        '  | { type: "auth.required"; data: {host: string; realm: string} }',
         '  | { type: "handoff.shown" | "handoff.hidden" | "handoff.closed" | "process.terminated"; data: object }))',
         '  | { v: 3; tabId: string; type: "backend.fallback"; data: {reason: string; detail: string; origin: string} };',
     ])
