@@ -125,6 +125,19 @@ def declarations(catalog):
             '  events: Array<{kind: string; frame: number; clockMs: number; detail: Record<string, unknown> | null}>;',
             '}',
         ])
+    if any(tool['name'] == 'preview_run' for tool in catalog):
+        lines.extend([
+            'type StepOf<Args> = Args & {tabId?: never};',
+            'export type RunStep = {act: StepOf<preview_act_args>; wait?: never; observe?: never; clock?: never}',
+            '  | {wait: StepOf<preview_wait_for_args>; act?: never; observe?: never; clock?: never}',
+            '  | {observe: StepOf<scene_query_args>; act?: never; wait?: never; clock?: never}',
+            '  | {clock: StepOf<clock_step_args>; act?: never; wait?: never; observe?: never};',
+            'export interface RunResult {',
+            '  value: true; outcome: "completed"; verified: boolean;',
+            '  steps: Array<{kind: "act"; ms: number; outcome: "dispatched" | "verified"; target?: {tag: string; role: string; name: string; nodeKey?: string}}',
+            '    | {kind: "wait" | "clock"; ms: number} | {kind: "observe"; ms: number; result: Record<string, unknown>}>;',
+            '}',
+        ])
     if any(tool['name'] == 'preview_check' for tool in catalog):
         lines.extend([
             'export type CheckStep = {selector: string} & (',
@@ -152,7 +165,8 @@ def declarations(catalog):
         fields = []
         for name, prop in schema['properties'].items():
             optional = '' if name in schema['required'] else '?'
-            fields.append(f'  {name}{optional}: {ts_type(prop)};')
+            kind = 'RunStep[]' if name == 'steps' else ts_type(prop)
+            fields.append(f'  {name}{optional}: {kind};')
         required = '' if schema['required'] else '?'
         args = tool['name'] + '_args'
         if tool['name'] == 'media_transcode' and 'sceneTabId' in schema['properties']:
@@ -183,6 +197,7 @@ def declarations(catalog):
         result = {'preview_events': '{events: TabEvent[]; dropped?: number}', 'preview_check': 'CheckReport', 'preview_compare': 'ComparisonReport',
                   'scene_timeline': 'SceneTimeline', 'scene_motion': 'SceneMotion', 'scene_experiment': 'SceneExperiment',
                   'scene_seek': 'Record<string, unknown> & {tabId: string; sceneId: string; timelineId: string; clockMs: number; step: number; lastStep: number}',
+                  'preview_run': 'RunResult',
                   'scene_export': '{output: string; steps: number; bytes: number; geometryOnly: true}'}.get(
             tool['name'], 'Record<string, unknown>')
         lines.append(f'export function {signature}: {result};')
