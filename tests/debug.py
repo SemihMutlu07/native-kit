@@ -161,6 +161,47 @@ def quiet(text):
     return not any(ord(c)<32 and c!='\n' or 127<=ord(c)<160 for c in text)
 
 
+def choose(site):
+    """An issue opens by its id in either file. The id is data from a file, so it is never trusted in print."""
+    (site/'index.html').write_text('<!doctype html><button id="a">First</button><button id="b">Second</button>')
+    saved = site/'ids.json'
+    def issue(name, **fields):
+        return dict(page='index.html',variant='original',width=390,height=844,steps=[],check='unnamed',selector=name,detail='',widths=[[390,390]],**fields)
+    def run(issues, pick, *more):
+        saved.write_text(json.dumps(dict(version=1,issues=issues)))
+        return subprocess.run([CLI,'debug',site,'--replay',saved,'--issue',pick,*more],input='',text=True,capture_output=True,timeout=8)
+    def opened(issues, pick):
+        result = run(issues, pick, '--json')
+        assert result.returncode==0, result
+        return json.loads(result.stdout)['selector']
+    named = [issue('#a',id='0123456789ab'),issue('#b',id='ba9876543210')]
+    assert opened(named,'ba9876543210')=='#b' and opened(named[::-1],'ba9876543210')=='#b'
+    assert opened(named,'2')=='#b' and opened([issue('#a'),issue('#b')],'2')=='#b'
+    # An id that reads as a number wins over the position with that number.
+    assert opened([issue('#a',id='2'),issue('#b',id='1')],'2')=='#a'
+    assert opened([issue('#a',id=2),issue('#b',id=None)],'2')=='#b'
+    for issues, pick, said in [
+            (named,'nothing',['"0123456789ab"','"ba9876543210"']), (named,'3',['"0123456789ab"']), (named,'0',['"0123456789ab"']),
+            ([issue('#a'),issue('#b')],'3',['from 1 to 2']), ([issue('#a')],'abc',['from 1 to 1']),
+            ([issue('#a',id='x'),issue('#b'),issue('#b',id='x')],'x',['1, 3']),
+            ([issue('#a',id=f'id{n}') for n in range(30)],'none',['"id7"','22 more']), ([],'1',['no issues'])]:
+        failed = run(issues, pick)
+        assert failed.returncode==2 and not failed.stdout and all(word in failed.stderr for word in said), (pick,failed)
+        assert '"id8"' not in failed.stderr, failed
+        told = run(issues, pick, '--json')
+        assert told.returncode==2 and all(word in json.loads(told.stdout)['error'] for word in said), told
+    hostile = ['\x1b]0;owned\x07','two\nlines\r','\x9b31m\x7f','\u00e9'*150000]
+    failed = run([issue('#a',id=text) for text in hostile],'none')
+    assert failed.returncode==2 and len(failed.stderr)<800 and quiet(failed.stderr) and failed.stderr.count('\n')==1, failed
+    for text in hostile[:3]:
+        for more in [(),('--json',)]:
+            result = run([issue('#a',id=text)],text,*more)
+            assert result.returncode==0 and quiet(result.stdout), result
+    assert json.loads(result.stdout)['id']==text
+    unused = subprocess.run([CLI,'debug',site,'--issue','abc'],input='',text=True,capture_output=True,timeout=8)
+    assert unused.returncode==2 and '--replay' in unused.stderr, unused
+
+
 def scene_view(site):
     """After the recorded steps, one block says what Scene has at the selector. It never judges the finding."""
     saved = site/'view.json'
@@ -282,6 +323,7 @@ if __name__ == '__main__':
         debug(site)
         experiments(site)
         reproduce(site)
+        choose(site)
         scene_view(site)
         keys(site)
         (site/'index.html').write_text(HTML)

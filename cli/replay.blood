@@ -39,6 +39,37 @@ fn quoted(text: str, limit: u64) -> str {
     shown(std.json.encode("${text[0..text.floor_char_boundary(limit)]}..."))
 }
 
+// Set the position of the issue with this id, or else with this number. Return what is wrong, or "".
+fn find_issue(issues: std.json.Cursor, pick: str, mut index: u64) -> str fails { std.json.Bad } {
+    let same: Vec<str> = []
+    let ids: Vec<str> = []
+    let named: u64 = 0
+    let count: u64 = 0
+    let rest = issues
+    while rest.next_elem()? is .Some(issue) {
+        count += 1
+        let id = issue.str_or("id", "") ?? ""
+        if id.is_empty() { continue }
+        named += 1
+        if ids.len() < 8 { ids.push(quoted(id, 32)) }
+        if id == pick {
+            index = count - 1
+            if same.len() < 8 { same.push("$count") }
+        }
+    }
+    if count == 0 { return "The report has no issues" }
+    if same.len() > 1 { return "Several issues have that id: ${std.text.join(same, ", ")}" }
+    if pick.is_empty() || same.len() == 1 { return "" }
+    let number = pick.parse_u64() ?? 0
+    if number >= 1 && number <= 64 && number <= count {
+        index = number - 1
+        return ""
+    }
+    if named == 0 { return "Choose an issue from 1 to ${std.num.min(count, 64)}" }
+    let more = if named > ids.len() { " and ${named - ids.len()} more" } else { "" }
+    "No issue has that id. The report has ${std.text.join(ids, ", ")}$more"
+}
+
 // What Scene has at the finding's selector now that its steps have run. The checker's replay
 // in WebKit is the verdict. This is context for whoever looks into the finding.
 fn scene_view(issue: std.json.Cursor, json: bool) -> str needs { kit.Native } fails { std.json.Bad } {
@@ -116,7 +147,7 @@ fn scene_view(issue: std.json.Cursor, json: bool) -> str needs { kit.Native } fa
 
 // Treat reports as data. Validate the complete path before opening any page.
 // Only the caller's local build supplies the root and executable scripts.
-fn debug_replay(path: str, network: str, source: str, index: u64, mut finding: str) -> str needs { kit.Native, std.sys.Fs } fails { std.json.Bad } {
+fn debug_replay(path: str, network: str, source: str, pick: str, mut finding: str) -> str needs { kit.Native, std.sys.Fs } fails { std.json.Bad } {
     let report = std.json.Cursor.new(source)
     let end = report
     end.skip_value()?
@@ -126,6 +157,9 @@ fn debug_replay(path: str, network: str, source: str, index: u64, mut finding: s
     if report.bool_or("networkMocked", false)? && network.is_empty() {
         return kit.error("Replay needs the original --network file")
     }
+    let index: u64 = 0
+    let problem = find_issue(report.field("issues")?, pick, mut index)?
+    if !problem.is_empty() { return kit.error(problem) }
     let issue = report.field("issues")?.index(index)?
     finding = std.text.from_utf8_slice(issue.raw()?) ?? ""
     let page = issue.field("page")?.as_str()?
