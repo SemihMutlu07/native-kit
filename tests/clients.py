@@ -5,10 +5,12 @@ cancel    A call can be called off. The host's answer reaches the caller, and wh
 close     Closing answers every open call at once and ends the child, however stuck it is, cleanup first.
 profiles  A tab handle adds its id to the tools that take one.
 tools     Both list the catalog.
+types     Every answer has the keys its TypeScript type names, no others, and every optional key turns up somewhere.
 """
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -373,13 +375,187 @@ def tools(hosts):
     assert seen[0] == catalog and seen[1][:2] == ['client', 'list'], seen[1]
 
 
+class Types:
+    """Reads the part of TypeScript that sdk/package.py writes for results, and checks JSON against it."""
+
+    def __init__(self, text):
+        text = re.sub(r'/\*.*?\*/|//[^\n]*', '', text, flags=re.S)
+        self.answers = {}
+        for tool, answer in re.findall(r"^export function call\(name: '(\w+)', .*\): (.*);$", text, re.M):
+            self.answers.setdefault(tool, []).append(answer)
+        self.named = {name: (base, body) for name, base, body in
+                      re.findall(r'^export (?:interface|type) (\w+)(?: extends (\w+))? ?=?(.*?)(?=^export|\Z)', text, re.M | re.S)}
+        self.optional, self.seen = set(), set()
+
+    def read(self, text, owner):
+        self.tokens, self.owner = re.findall(r'"[^"]*"|\w+|[^\w\s]', text), owner
+        return self.union()
+
+    def take(self, token=None):
+        assert token is None or self.tokens[0] == token, (token, self.tokens[:9])
+        return self.tokens.pop(0)
+
+    def skip(self, token):
+        return self.tokens[:1] == [token] and self.take()
+
+    def union(self):
+        self.skip('|')
+        parts = [self.both()]
+        while self.skip('|'): parts.append(self.both())
+        return ('union', parts) if len(parts) > 1 else parts[0]
+
+    def both(self):
+        parts = [self.item()]
+        while self.skip('&'): parts.append(self.item())
+        return ('both', parts) if len(parts) > 1 else parts[0]
+
+    def item(self):
+        token = self.take()
+        if token == '{':
+            fields, outer = {}, self.owner
+            while not self.skip('}'):
+                name = self.take()
+                optional = bool(self.skip('?'))
+                self.take(':')
+                self.owner = f'{outer}.{name}'
+                fields[name] = optional, self.union(), self.owner
+                self.skip(';')
+            self.owner, kind = outer, ('object', fields)
+        elif token == '(':
+            kind = self.union()
+            self.take(')')
+        elif token == '[':
+            kind = 'tuple', [self.union()]
+            while self.skip(','): kind[1].append(self.union())
+            self.take(']')
+        elif self.skip('<'):
+            kind = token, [self.union()]
+            while self.skip(','): kind[1].append(self.union())
+            self.take('>')
+        else: kind = 'word', token
+        while self.tokens[:2] == ['[', ']']:
+            self.tokens = self.tokens[2:]
+            kind = 'Array', [kind]
+        return kind
+
+    def lookup(self, name):
+        base, body = self.named[name]
+        kind = self.read(body, name)
+        return ('both', [self.lookup(base), kind]) if base else kind
+
+    def shapes(self, kind):
+        """The objects a type allows, each as its fields."""
+        name, parts = kind
+        if name == 'object': return [parts]
+        if name == 'word': return self.shapes(self.lookup(parts))
+        if name == 'union': return [shape for part in parts for shape in self.shapes(part)]
+        if name == 'Partial': return [{key: (True, *rest) for key, (_, *rest) in shape.items()} for shape in self.shapes(parts[0])]
+        assert name == 'both', kind
+        found = [{}]
+        for part in parts: found = [{**one, **two} for one in found for two in self.shapes(part)]
+        return found
+
+    def wrong(self, kind, value, at):
+        """What keeps the value from being of the type, or None."""
+        name, parts = kind
+        if name == 'word':
+            if parts in self.named: return self.wrong(self.lookup(parts), value, at)
+            fits = {'string': isinstance(value, str), 'boolean': isinstance(value, bool), 'null': value is None, 'true': value is True,
+                    'number': isinstance(value, (int, float)) and not isinstance(value, bool), 'unknown': True, 'never': False}
+            return None if fits.get(parts, json.dumps(value) == parts) else f'{at} is {str(value)[:80]!r} and not {parts}'
+        if name == 'Record': return None if isinstance(value, dict) else f'{at} is no object'
+        if name in ('Array', 'tuple'):
+            if not isinstance(value, list) or name == 'tuple' and len(value) != len(parts): return f'{at} is not that list'
+            problems = (self.wrong(parts[n if name == 'tuple' else 0], item, f'{at}[{n}]') for n, item in enumerate(value))
+            return next(filter(None, problems), None)
+        if name == 'union' and not isinstance(value, dict):
+            problems = [self.wrong(part, value, at) for part in parts]
+            return None if None in problems else ' or '.join(problems)
+        problems = []
+        for shape in self.shapes(kind) if isinstance(value, dict) else []:
+            self.optional |= {owner for optional, field, owner in shape.values() if optional and field != ('word', 'never')}
+            problem = next((f'{at}.{key} is undeclared' for key in value if key not in shape), None) or next(
+                (f'{at}.{key} is missing' for key, (optional, *_) in shape.items() if not optional and key not in value), None) or next(
+                filter(None, (self.wrong(shape[key][1], item, f'{at}.{key}') for key, item in value.items())), None)
+            if not problem:
+                self.seen |= {shape[key][2] for key in value}
+                return None
+            problems.append(problem)
+        return ' or '.join(problems) or f'{at} is {str(value)[:80]!r} and no object'
+
+
+PAGE = """(()=>{document.title='Page';document.head.insertAdjacentHTML('beforeend','<style>#a{color:#333}#list{height:40px;overflow:auto}</style>');
+document.body.innerHTML='<h1>Hello there</h1><label>Name <input id=i></label><button id=a aria-pressed=mixed aria-expanded=false>Go</button>'
++'<input type=checkbox id=c checked><p role=option aria-selected=true>One</p><div id=list><p style="height:200px">Tall</p><button id=low>Low</button></div>';
+console.log('hello')})()"""
+
+
+def types(hosts):
+    kinds = Types((PACKAGE / 'lib/index.d.mts').read_text())
+    def hold(name, value, answer=0):
+        problem = kinds.wrong(kinds.read(kinds.answers[name][answer] if name in kinds.answers else name, name), value, name)
+        assert not problem, problem
+        return value
+    def failed(tab, **arguments):
+        try: tab.call('preview_act', **arguments)
+        except DormerError as error: return hold('ActError', error.result)
+        raise AssertionError(f'{arguments} did not fail')
+    def walk(kit, count, **options):
+        with kit.open('about:blank', **options) as tab:
+            ask = lambda name, answer=0, **arguments: hold(name, tab.call(name, **arguments), answer)
+            wk = options.get('backend', 'wk') == 'wk'
+            hold('preview_open', tab.call('preview_status'))
+            for name, arguments in [('preview_navigate', dict(url='about:blank')), ('preview_resize', dict(width=640, height=400)),
+                                    ('preview_reload', {}), ('preview_status', {}), ('preview_evaluate', dict(expression=PAGE))]: ask(name, **arguments)
+            for value in ('null', '[1]', '"a"', '({a: 1})'): ask('preview_evaluate', expression=value)
+            ask('preview_wait_for', condition='selector', value='#a')
+            click = dict(action='click', locator='#a')
+            assert ask('preview_act', **click)['outcome'] == 'dispatched'
+            ask('preview_act', action='type', locator='#i', text='x')
+            ask('preview_act', action='scroll', deltaY=1)
+            gone = dict(condition='text', value='never', timeoutMs=200)
+            if DARWIN: assert failed(tab, action='click', locator='#low', expect=gone)['outcome'] == 'timeout'
+            ask('preview_act', action='scroll', locator='#low')
+            if wk: ask('preview_act', **click, native=True)
+            failed(tab, action='click', locator='#none', timeoutMs=200)
+            for number, (name, arguments) in enumerate([('preview_capture', {}), ('preview_snapshot', {}), ('preview_snapshot', dict(marks=True)),
+                                                        ('preview_snapshot', dict(includeImage=True))]):
+                ask(name, **arguments)
+                # The Scene worker writes no files.
+                if 'DORMER_SCENE_WORKER' not in os.environ: ask(name, **arguments, output=str(hosts / f'{count}-{number}.png'))
+            if not DARWIN: return
+            tab.evaluate("document.getElementById('a').addEventListener('click',()=>{document.title='Clicked';document.body.appendChild(document.createElement('hr'))})&&0")
+            assert ask('preview_act', **click, expect=dict(condition='selector', value='hr'))['outcome'] == 'verified'
+            ask('scene_query', 2)
+            ask('scene_query', 2, within='#list')
+            old = ask('scene_query', 1, compact=True)
+            tab.evaluate("(()=>{document.getElementById('a').textContent='Went';document.querySelector('hr').remove();document.body.appendChild(document.createElement('h2')).textContent='New'})()")
+            new = ask('scene_query', 0, sinceSceneId=old['sceneId'])
+            assert new['added'] and new['changed'] and new['removed'], new
+            if options.get('clock') == 'manual' and 'DORMER_SCENE_WORKER' not in os.environ:
+                tab.call('tab_fork', newTabId='fork')
+                hold('preview_status', kit.call('preview_status', tabId='fork'))
+                kit.call('preview_close', tabId='fork')
+    with Session() as kit:
+        walk(kit, 'wk', offscreen=True)
+        if DARWIN:
+            walk(kit, 'live', backend='scene')
+            walk(kit, 'manual', backend='scene', clock='manual', network=[dict(url='https://example.test/', delayMs=50)])
+    if not DARWIN: return
+    os.environ['DORMER_SCENE_WORKER'] = str(PACKAGE / 'bin/dormer-worker')
+    try:
+        with Session() as kit: walk(kit, 'worker', backend='scene', clock='manual')
+    finally: del os.environ['DORMER_SCENE_WORKER']
+    assert kinds.optional == kinds.seen & kinds.optional, f'declared and never answered: {sorted(kinds.optional - kinds.seen)}'
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='dormer clients ') as directory:
         hosts = Path(directory).resolve()
         for mode in [*MODES, *STUCK, 'ignores', 'counts']:
             (hosts / mode).write_text(HOST)
             (hosts / mode).chmod(0o755)
-        for case in (errors, cancel, close, profiles, tools):
+        for case in (errors, cancel, close, profiles, tools, types):
             if sys.argv[2:] and case.__name__ not in sys.argv[2:]: continue
             case(hosts)
             # No child of either client is left, not even as a zombie.

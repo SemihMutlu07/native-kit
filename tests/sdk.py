@@ -176,7 +176,8 @@ def main():
         direct, session = declarations.split('export class Session {')
         for source, expected in [(direct, names | {'list'}), (session, names)]:
             calls = re.findall(r"call\(name: '([^']+)'", source)
-            assert sorted(calls) == sorted(expected), calls
+            # scene_query has one signature for each form of its answer.
+            assert sorted(calls) == sorted([*expected, *['scene_query'] * (3 * ('scene_query' in names))]), calls
         guide = (package / 'README.md').read_text()
         example = re.search(r'bin/dormer session <<.JSONL.\n(.*?)\nJSONL', guide, re.S)[1]
         opened, value, closed = map(json.loads, run(package, 'bin/dormer', 'session', input=example+'\n').splitlines())
