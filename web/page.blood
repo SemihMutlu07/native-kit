@@ -422,6 +422,7 @@ priv fn negated_idle(condition: std.json.Cursor) -> bool fails { std.json.Bad } 
 
 pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
     if a.bool_or("deep", false)? && a.get_field("replay")?.is_some() { return "Replay replaces deep exploration" }
+    if a.get_field("allowChangedNetwork")?.is_some() && a.get_field("replay")?.is_none() { return "Only a replay can allow changed network fixtures" }
     let backend = a.str_or("backend", "wk")?
     if backend != "wk" && backend != "scene" && backend != "auto" { return "Invalid backend" }
     let clock = a.str_or("clock", "live")?

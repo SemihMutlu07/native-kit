@@ -155,17 +155,25 @@ def declarations(catalog):
             '  | {action: "click"} | {action: "press"; key: "Enter" | "Space" | "Escape"}',
             '  | {action: "type"; text: string} | {action: "select"; index: number});',
             'export interface CheckIssue {',
-            '  page: string; selector: string; check: string; detail: string; variant: "original" | "long-text";',
+            '  id: string; page: string; selector: string; check: string; detail: string; variant: "original" | "long-text";',
             '  width: number; height: number; widths: Array<[number, number]>; startWidth?: number; freshWidths?: number[];',
-            '  steps: CheckStep[]; screenshot?: string; screenshotY?: number;',
+            '  steps: CheckStep[]; siblings?: number[]; screenshot?: string; screenshotY?: number;',
+            '  /** Set by a replay on a finding that matches none in the replayed report. */',
+            '  new?: true;',
+            '}',
+            'export interface ReplayedFinding {',
+            '  id: string; check: string; selector: string; page: string;',
+            '  verdict: "reproduced" | "not_reproduced" | "target_missing" | "not_tested" | "unreached";',
             '}',
             'export interface ComparisonIssue extends CheckIssue {',
             '  properties?: string[]; values?: Record<string, [string, string]>; before?: number[]; after?: number[];',
             '}',
             'export type ComparisonReport = Omit<CheckReport, "issues"> & {comparison: true; issues: ComparisonIssue[]};',
-            'export type MinimalCase = Omit<CheckIssue, "detail" | "screenshot" | "screenshotY"> & {html?: string};',
+            'export type MinimalCase = Omit<CheckIssue, "detail" | "new" | "screenshot" | "screenshotY"> & {html?: string};',
             'export interface CheckReport {',
-            '  minimized?: MinimalCase[]; networkMocked: boolean;',
+            '  minimized?: MinimalCase[]; replayed?: ReplayedFinding[]; networkMocked: boolean;',
+            '  /** Absent from reports by older builds. */',
+            '  dormerVersion?: string; networkFingerprint?: string;',
             '  version: 1; backend: "wk"; input: "synthetic"; status: "pass" | "fail" | "incomplete";',
             '  pages: number; height: number; layouts: number; states: number; actions: number;',
             '  limited: boolean; warnings: string[]; incomplete: string[]; issues: CheckIssue[];',
@@ -188,7 +196,7 @@ def declarations(catalog):
                           '  & ({audioPath: string} | {audioOffsetMs?: never});'])
         elif tool['name'] == 'preview_check':
             lines.extend([f'export type {args} = {{', *fields, '} & (',
-                          '  | { deep?: false } | { replay?: never });'])
+                          '  | { deep?: false } | { replay?: never }) & ({ replay: string } | { allowChangedNetwork?: never });'])
         elif tool['name'] == 'scene_query':
             lines.extend([f'export type {args} = {{', *fields, '} & (',
                           '  | { compact?: false; sinceSceneId?: never }',

@@ -1,4 +1,5 @@
 #import "tab.h"
+#import <CommonCrypto/CommonDigest.h>
 
 // Only the isolated driver can request a screenshot. Page scripts cannot
 // supply a filename or ask the host to write outside the new report folder.
@@ -6,19 +7,38 @@
 @property(copy) NSString *folder;
 @property(weak) DMRTab *tab;
 @property NSUInteger count, examples;
+@property(strong) NSMutableSet *written;
+@property BOOL over;
+- (NSError *)save:(NSData *)data as:(NSString *)name;
+- (void)discard;
 @end
 
 @implementation DMRCheckEvidence
+- (NSError *)save:(NSData *)data as:(NSString *)name {
+    NSError *error = nil;
+    if (![data writeToFile:[self.folder stringByAppendingPathComponent:name] options:NSDataWritingWithoutOverwriting error:&error])
+        return error ?: [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteUnknownError userInfo:nil];
+    [self.written addObject:name];
+    return nil;
+}
+// Without a report the rest is of no use and only holds the name. Keep a folder that anyone else wrote in.
+- (void)discard {
+    self.over = YES;
+    NSFileManager *fs = NSFileManager.defaultManager;
+    NSArray *held = [fs contentsOfDirectoryAtPath:self.folder error:nil];
+    if (![[NSSet setWithArray:held ?: @[]] isSubsetOfSet:self.written]) return;
+    for (NSString *name in held) unlink([self.folder stringByAppendingPathComponent:name].fileSystemRepresentation);
+    rmdir(self.folder.fileSystemRepresentation);
+}
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message
                 replyHandler:(void (^)(id, NSString *))reply {
+    if (self.over) return reply(nil, @"The check is over");
     if (message.frameInfo.isMainFrame && self.tab && [message.body isKindOfClass:NSString.class]) {
         NSData *html = [message.body dataUsingEncoding:NSUTF8StringEncoding];
         if (html.length > 131072 || self.examples >= 8) return reply(nil, @"Example limit reached");
         NSString *file = [NSString stringWithFormat:@"repro-%lu.html", (unsigned long)++self.examples];
-        NSError *error = nil;
-        if (![html writeToFile:[self.folder stringByAppendingPathComponent:file]
-                       options:NSDataWritingWithoutOverwriting error:&error]) return reply(nil,error.localizedDescription);
-        return reply(file,nil);
+        NSError *error = [self save:html as:file];
+        return reply(error ? nil : file,error.localizedDescription);
     }
     NSArray *size = message.body;
     if (!message.frameInfo.isMainFrame || !self.tab || self.count >= 8 ||
@@ -30,6 +50,8 @@
     NSString *name = [NSString stringWithFormat:@"failure-%lu.png", (unsigned long)++self.count];
     Capture(self.tab, [self.folder stringByAppendingPathComponent:name], nil,
         NSMakeRect(0,0,[size[0] integerValue],[size[1] integerValue]), ^(Object result) {
+            if (!result[@"error"]) [self.written addObject:name];
+            if (self.over) [self discard]; // It was still being written when the check ended.
             reply(result[@"error"] ? nil : name, result[@"error"]);
         });
 }
@@ -38,6 +60,84 @@
 static BOOL IsPage(NSString *path) {
     NSString *ext = path.pathExtension.lowercaseString;
     return [ext isEqual:@"html"] || [ext isEqual:@"htm"];
+}
+
+static NSString *Digest(NSData *data) {
+    unsigned char bytes[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, bytes);
+    NSMutableString *hex = [NSMutableString string];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", bytes[i]];
+    return hex;
+}
+
+// What makes a finding the same one in another run or build. The page chose some of these
+// strings, so JSON keeps the fields apart. A report on disk can hold any type here.
+static NSData *Identity(Object issue) {
+    id (^plain)(id) = ^id(id value) {
+        if ([value isKindOfClass:NSNumber.class]) return @([value longLongValue]);
+        return [value isKindOfClass:NSString.class] ? value : NSNull.null;
+    };
+    NSMutableArray *parts = [NSMutableArray array];
+    for (NSString *key in @[@"page",@"check",@"selector",@"variant",@"height",@"startWidth"]) [parts addObject:plain(issue[key])];
+    NSArray *steps = [issue[@"steps"] isKindOfClass:NSArray.class] ? issue[@"steps"] : @[];
+    for (Object step in steps) {
+        if (![step isKindOfClass:NSDictionary.class]) continue;
+        NSMutableArray *action = [NSMutableArray array];
+        for (NSString *key in @[@"action",@"selector",@"key",@"text",@"index"]) [action addObject:plain(step[key])];
+        [parts addObject:action];
+    }
+    return [NSJSONSerialization dataWithJSONObject:parts options:0 error:nil];
+}
+
+// Name each finding. A replayed one keeps the name its report gave it. Forty-eight bits are few
+// enough for a page to look for two findings with one id, so the caller is told when that happens.
+static NSArray *Named(NSArray *issues, NSDictionary *recorded, BOOL *shared) {
+    NSMutableArray *all = [NSMutableArray array];
+    NSMutableDictionary *owners = [NSMutableDictionary dictionary];
+    for (Object issue in issues) {
+        NSData *identity = Identity(issue);
+        NSString *name = issue[@"id"] ?: recorded[identity] ?: [Digest(identity) substringToIndex:12];
+        if (owners[name] && ![owners[name] isEqual:identity]) *shared = YES;
+        owners[name] = identity;
+        NSMutableDictionary *named = [issue mutableCopy];
+        named[@"id"] = name;
+        [all addObject:named];
+    }
+    return all;
+}
+
+static Object Finished(Object result, NSDictionary *recorded, NSString *warning, BOOL allowed) {
+    NSMutableDictionary *report = [result mutableCopy];
+    BOOL shared = NO;
+    NSArray *issues = report[@"issues"] = Named(report[@"issues"],recorded,&shared);
+    if (shared) {
+        report[@"incomplete"] = [report[@"incomplete"] arrayByAddingObject:@"Two findings share an id"];
+        report[@"status"] = @"incomplete";
+    }
+    if (warning) {
+        report[@"warnings"] = [report[@"warnings"] arrayByAddingObject:warning];
+        // The recorded states never ran. Neither a pass nor a failure answers for them.
+        if (!allowed) {
+            report[@"incomplete"] = [report[@"incomplete"] arrayByAddingObject:@"The replay used other network fixtures than the report"];
+            report[@"status"] = @"incomplete";
+        }
+    }
+    if (report[@"minimized"]) {
+        NSMutableArray *cases = [NSMutableArray array];
+        for (Object example in report[@"minimized"]) {
+            NSMutableDictionary *named = [example mutableCopy];
+            named[@"id"] = issues[[example[@"of"] unsignedIntegerValue]][@"id"];
+            [named removeObjectForKey:@"of"];
+            [cases addObject:named];
+        }
+        report[@"minimized"] = cases;
+    }
+    return report;
+}
+
+static BOOL IsHex(id value, NSUInteger length) {
+    return [value isKindOfClass:NSString.class] && [value length] == length &&
+        [value rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet].location == NSNotFound;
 }
 
 static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
@@ -80,6 +180,11 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
     options[@"single"] = @((BOOL)!directory);
     options[@"networkMocked"] = @((BOOL)(args[@"network"] != nil));
     options[@"minimize"] = args[@"minimize"] ?: @NO;
+    // Of the parsed fixtures, so a file and a tool call that say the same agree.
+    if (args[@"network"]) options[@"networkFingerprint"] =
+        Digest([NSJSONSerialization dataWithJSONObject:args[@"network"] options:NSJSONWritingSortedKeys error:nil]);
+    NSString *changed;
+    NSMutableDictionary *recorded = [NSMutableDictionary dictionary];
     if (args[@"replay"]) {
         NSDictionary *attr = [fs attributesOfItemAtPath:args[@"replay"] error:nil];
         if (![attr.fileType isEqual:NSFileTypeRegular] || attr.fileSize > 1048576)
@@ -92,7 +197,23 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
         if ([saved[@"comparison"] isEqual:@YES]) return done(Problem(@"invalid_arguments",@"Run dormer compare with both builds to repeat a comparison"));
         if ([saved[@"networkMocked"] isEqual:@YES] && !args[@"network"])
             return done(Problem(@"invalid_arguments", @"Replay needs the original network fixtures"));
-        options[@"replay"] = saved[@"issues"];
+        for (Object issue in saved[@"issues"])
+            if (![issue isKindOfClass:NSDictionary.class] || (issue[@"id"] && !IsHex(issue[@"id"],12)))
+                return done(Problem(@"invalid_arguments", @"Expected findings from a Dormer check report"));
+        // Older reports name neither their Dormer nor their fixtures.
+        id before = saved[@"networkFingerprint"], now = options[@"networkFingerprint"];
+        if (before ? ![before isEqual:now] : (saved[@"dormerVersion"] && now)) {
+            NSString *(^brief)(id) = ^(id value) {
+                return !value ? @"none" : IsHex(value,64) ? [value substringToIndex:12] : @"not a fingerprint";
+            };
+            changed = [NSString stringWithFormat:@"The network fixtures differ from the recorded ones (recorded %@, now %@)",
+                brief(before), brief(now)];
+        }
+        BOOL shared = NO;
+        NSArray *issues = Named(saved[@"issues"],nil,&shared);
+        if (shared) return done(Problem(@"invalid_arguments", @"Two findings in the report share an id"));
+        for (Object issue in issues) if (!recorded[Identity(issue)]) recorded[Identity(issue)] = issue[@"id"];
+        options[@"replay"] = issues;
     }
     id<WKURLSchemeHandler> assets = Assets(root, YES);
     if (!assets) return done(Failure(@"Cannot open build folder"));
@@ -138,6 +259,7 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
             return done(Failure(error.localizedDescription ?: @"Choose a new report folder"));
         evidence = [DMRCheckEvidence new];
         evidence.folder = folder;
+        evidence.written = [NSMutableSet set];
         options[@"save"] = @YES;
         [config.userContentController addScriptMessageHandlerWithReply:evidence
             contentWorld:WKContentWorld.defaultClientWorld name:@"evidence"];
@@ -153,6 +275,7 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
     Reply finish = Deadline(timeout, ^(Object result) {
         tab.navigation = nil;
         [tab dispose];
+        if (result[@"error"]) [evidence discard];
         done(result);
     });
     __weak DMRTab *target = tab;
@@ -163,17 +286,16 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
             if (reply[@"error"]) return finish(reply);
             Object report = reply[@"value"];
             if (![report isKindOfClass:NSDictionary.class]) return finish(Failure(@"No check result"));
+            if (report[@"issues"]) report = Finished(report,recorded,changed,[args[@"allowChangedNetwork"] boolValue]);
             if (evidence) {
-                NSString *output = [evidence.folder stringByAppendingPathComponent:@"report.json"];
                 NSError *error = nil;
                 if ([report[@"minimized"] count]) {
-                    NSString *cases = [evidence.folder stringByAppendingPathComponent:@"repro.json"];
-                    Object minimal = @{@"version":@1, @"issues":report[@"minimized"], @"networkMocked":options[@"networkMocked"]};
-                    if (![Encoded(minimal) writeToFile:cases options:NSDataWritingWithoutOverwriting error:&error])
-                        return finish(Failure(error.localizedDescription));
+                    NSMutableDictionary *minimal = [@{@"issues":report[@"minimized"]} mutableCopy];
+                    for (NSString *key in @[@"version",@"dormerVersion",@"networkMocked",@"networkFingerprint"]) minimal[key] = report[key];
+                    error = [evidence save:Encoded(minimal) as:@"repro.json"];
                 }
-                if (![Encoded(report) writeToFile:output options:NSDataWritingWithoutOverwriting error:&error])
-                    return finish(Failure(error.localizedDescription));
+                error = error ?: [evidence save:Encoded(report) as:@"report.json"];
+                if (error) return finish(Failure(error.localizedDescription));
             }
             finish(report);
         });

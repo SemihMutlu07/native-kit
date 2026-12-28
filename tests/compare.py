@@ -24,6 +24,10 @@ with tempfile.TemporaryDirectory() as tmp:
     (old/'index.html').write_text(source)
     (new/'index.html').write_text(source)
     assert compare(old,new,code=0)['issues']==[]
+    assert compare(old,new,code=0)['baselineIssues']==[]
+    assert compare(old,old,code=0)['status']=='pass'
+    (root/'link').symlink_to(old)
+    assert compare(root/'link',new,code=2)['error']
     (new/'index.html').write_text(source.replace('12px','34px').replace('#123456','#993311'))
     output = root/'proof'
     report = compare(old,new,'--save',output)
@@ -40,7 +44,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert compare(old,root/'missing',code=2)['error']
     inactive = root/'before.html'
     inactive.write_text('<p>OK</p><script>throw Error("baseline failure")</script>')
-    assert compare(inactive,new/'index.html',code=2)['error']
+    # A baseline that broke still has a layout to compare. Its own problems stay apart from the differences.
+    (new/'index.html').write_text('<p>OK</p>')
+    report = compare(inactive,new/'index.html')
+    assert report['status']=='fail' and report['issues']==[], report
+    broke, = report['baselineIssues']
+    assert (broke['page'],broke['check'],broke['selector'],broke['widths'])==('before.html','script_error','window',[[390,390],[768,768],[1280,1280]]), broke
+    odd = root/'before\x1b[31m.html'
+    odd.write_text(inactive.read_text())
+    assert '\x1b' not in compare(odd,new/'index.html')['warnings'][0]
+    plain = subprocess.run([cli,'compare',inactive,new/'index.html'],text=True,capture_output=True,timeout=60)
+    assert plain.returncode==1 and 'baseline' in plain.stdout.lower() and 'exception' in plain.stdout, plain
+    (new/'index.html').write_text('<p>OK</p><p>Loaded</p><script>Promise.reject(1)</script>')
+    inactive.write_text('<p>OK</p><img src="gone.png"><script>throw Error("baseline failure")</script>')
+    report = compare(inactive,new/'index.html')
+    assert {i['check'] for i in report['baselineIssues']}=={'script_error','resource'}, report
+    assert {'rejection','element_added'} <= {i['check'] for i in report['issues']} and 'script_error' not in {i['check'] for i in report['issues']}, report
+    # What was not measured cannot be compared.
+    for partial in ['', '<p aria-busy=true>Loading</p>', '<p>OK</p><img src="https://example.com/a.png">']:
+        inactive.write_text(partial)
+        assert 'incomplete' in compare(inactive,new/'index.html',code=2)['error'], partial
     inactive.write_text(source)
     (new/'index.html').write_text(source)
     assert compare(inactive,new/'index.html','--deep',code=0)['layouts']==8

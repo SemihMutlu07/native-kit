@@ -39,6 +39,7 @@ impl Point {
                 "mousemove" => "hover",
                 "dblclick" => "double_click",
                 "contextmenu" => "right_click",
+                "keydown" => "press_key",
                 _ => event,
             },
         };

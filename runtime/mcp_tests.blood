@@ -10,6 +10,26 @@ test "JSON-RPC preserves ids and ignores notifications" {
     }
 }
 
+test "an agent is told the repair loop when it connects, in names that exist" {
+    provide { kit.Native } {
+        let reply = kit.rpc(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#)
+        let result = std.json.Cursor.new(reply).field("result")?
+        assert result.field("serverInfo")?.field("name")?.as_str()? == "dormer"
+        assert result.get_field("instructions")?.is_some() == std.os.macos()
+        if !std.os.macos() { return }
+        let text = result.field("instructions")?.as_str()?
+        assert text.len() < 1200
+        let at: u64 = 0
+        for word in ["status", "outcome", "preview_check", "directory", "minimize", "dormer debug", "--replay", "--issue", "Edit", "replayed", "not_reproduced", "without replay", "preview_compare"] {
+            at = text.find_from(word, at)?
+        }
+        for item in registry.entries() {
+            if item.tool.name != "preview_check" { continue }
+            for key in ["directory", "replay", "minimize"] { assert item.tool.optional.contains(key) }
+        }
+    }
+}
+
 test "MCP removes only the inline payload and preserves equal strings and session bytes" {
     let response = r#"{"title":"café","text":"YWJj","screenshot":{"width":3,"data": "YWJj","mimeType":"image/png","height":2},"other":{"data":"YWJj"}}"#
     let reply = kit.finish("1", response, true)

@@ -5,9 +5,10 @@ namespace web
 fn check_script() -> str {
     r#"
     const report = {
-        version: 1, backend: 'wk', networkMocked:!!options.networkMocked, input: 'synthetic', height: 844, limited: false,
+        version: 1, dormerVersion: '2.0.0', backend: 'wk', networkMocked:!!options.networkMocked, input: 'synthetic', height: 844, limited: false,
         pages: 0, layouts: 0, states: 0, actions: 0, issues: [], incomplete: [], warnings: [],
     };
+    if (options.networkFingerprint) report.networkFingerprint = options.networkFingerprint;
     let probe = null;
     const groups = new Map();
     const allWidths = Array.from({length: 1121}, (_, i) => 320 + i);
@@ -21,7 +22,7 @@ fn check_script() -> str {
         const get = Object.getOwnPropertyDescriptor(key === 'parentElement' ? Node.prototype : Element.prototype, key).get;
         return node => get.call(node);
     };
-    const parentOf = read('parentElement'), before = read('previousElementSibling');
+    const parentOf = read('parentElement'), before = read('previousElementSibling'), childrenOf = read('children');
     const tagOf = read('localName'), idOf = read('id');
 
     function selector(el) {
@@ -41,11 +42,52 @@ fn check_script() -> str {
         return path.join(' > ');
     }
 
+    // How many siblings share a tag at each counted place in a selector. Deleting a
+    // control hands its place to a neighbour, and only this count tells them apart.
+    // Given a depth, look that far up even where a fix has added an id.
+    function places(el, depth) {
+        const counts = [];
+        for (let node = el; node && parentOf(node) && counts.length !== depth; node = parentOf(node)) {
+            const id = idOf(node), tag = tagOf(node);
+            if (depth === undefined && id && node.ownerDocument.getElementById(id) === node) break;
+            counts.unshift(Array.from(childrenOf(parentOf(node))).filter(n => tagOf(n) === tag).length);
+        }
+        return counts;
+    }
+
+    // The replay under way. Each case holds the widths one recorded finding needs from it.
+    let replaying = null;
+    const known = new Set(); // Findings that a report already had.
+
+    function locate(doc) {
+        for (const item of replaying?.cases || []) {
+            let found = [];
+            try { found = doc.querySelectorAll(item.selector); } catch {}
+            item.el = found.length === 1 &&
+                (!item.siblings || JSON.stringify(item.siblings) === JSON.stringify(places(found[0], item.siblings.length))) ? found[0] : null;
+            // A fix can give the same control a better selector.
+            item.name = item.el && selector(item.el);
+        }
+    }
+
+    function recorded({width, steps}, check, target) {
+        return (replaying?.cases || []).filter(item => item.check === check && item.widths.has(width) &&
+            (item.selector === target || item.name === target) && steps.length === replaying.steps.length);
+    }
+
+    // The checks ran here and passed, unless a failure in the same state says otherwise.
+    function sound(width, checks, el) {
+        for (const item of replaying?.cases || [])
+            if (checks.includes(item.check) && item.widths.has(width) && (!el || item.el === el)) item.sound.add(width);
+    }
+
     function record(state, check, target, detail) {
         if (probe) {
             if (probe.check === check && probe.selector === target) probe.found = true;
             return;
         }
+        const matches = recorded(state, check, target);
+        for (const item of matches) item.failed = true;
         const {page, width, steps, height = report.height} = state;
         // The stress pass adds only failures that the real label did not have.
         if (state.variant === 'long-text') {
@@ -66,9 +108,14 @@ fn check_script() -> str {
         if (!issue) {
             if (groups.size >= 64) return incomplete('Finding limit reached');
             issue = {...state, height, check, selector: target, detail, widths: new Set()};
+            if (!options.reference) {
+                const siblings = places(document.querySelector('iframe').contentDocument.querySelector(target));
+                if (siblings.length) issue.siblings = siblings;
+            }
             groups.set(key, issue);
             report.issues.push(issue);
         }
+        if (matches.length) known.add(issue);
         // A group describes one reproducible path, never a union of unrelated actions.
         if (!steps.length && !state.startWidth && !options.reference)
             (issue.freshWidths ??= new Set()).add(width);
@@ -111,6 +158,7 @@ fn check_script() -> str {
     }
 
     function incomplete(reason) {
+        if (replaying) replaying.broken = true;
         if (!probe && !report.incomplete.includes(reason)) report.incomplete.push(reason);
     }
 
@@ -129,7 +177,11 @@ fn check_script() -> str {
     }
 
     function diagnostics(doc, state) {
-        for (const {kind,target,line,trigger} of doc.defaultView.dormerFailures || []) {
+        locate(doc);
+        const failures = doc.defaultView.dormerFailures;
+        if (failures?.length < 64) sound(state.width, ['script_error','rejection','resource']);
+        else if (replaying) incomplete(state.page + ' had more failures than Dormer keeps, so a recorded one could be lost');
+        for (const {kind,target,line,trigger} of failures || []) {
             if (kind === 'unmatched') incomplete(state.page + ' requested an unmatched network fixture');
             else if (kind === 'resize') {
                 const warning = state.page + ' deferred a ResizeObserver notification';
@@ -168,6 +220,12 @@ fn check_script() -> str {
         if (!root || win.innerWidth !== width || win.innerHeight !== (state.height || report.height))
             throw Error('Could not set check viewport');
         report.layouts++;
+        locate(doc);
+        for (const item of replaying?.cases || []) if (item.widths.has(width)) {
+            item.reached.add(width);
+            if (!item.el) item.lost = true;
+        }
+        sound(width, ['overflow'], root);
         const scroll = doc.scrollingElement || root;
         if (scroll.scrollWidth > width)
             record(state, 'overflow', 'html', 'Page scrolls horizontally by ' + (scroll.scrollWidth - width) + 'px');
@@ -201,6 +259,7 @@ fn check_script() -> str {
                 }
             }
             if (hidden) continue;
+            sound(width, ['unnamed','keyboard','clipped','offscreen'], el);
             if (el.matches('a[href], button, select, textarea, input, [role=button], [role=link], [role=checkbox], [role=switch]') && !named(el))
                 record(state, 'unnamed', selector(el), 'No name found for this control');
             if (el.tabIndex < 0 && !el.hasAttribute('tabindex') &&
@@ -222,8 +281,10 @@ fn check_script() -> str {
                     record(state, 'occluded', selector(el), 'All five hit points covered. Center hits ' + selector(blocker));
                     continue;
                 }
+                sound(width, ['occluded'], el);
             }
             if (clip || box.left < 0 || box.right > width) continue;
+            sound(width, ['text_clipped'], el);
             const style = win.getComputedStyle(el);
             if (el.matches('button, [role=button], [role=tab], a[href]') && el.clientWidth &&
                 style.textOverflow !== 'ellipsis' && (!style.webkitLineClamp || style.webkitLineClamp === 'none') &&
@@ -363,18 +424,21 @@ fn check_script() -> str {
         await settle(doc, true);
         for (const [index, step] of steps.entries()) {
             const result = frame.contentDocument === doc && await perform(doc, step);
-            if (result === true) continue;
+            const covering = 'Covered after scrolling by ';
+            const state = {page, width, height, steps:steps.slice(0, index+1), variant:'original'};
+            if (result === true) {
+                // Acting on it took the test that such a finding failed.
+                for (const item of recorded(state, 'occluded', step.selector))
+                    if (item.detail?.startsWith(covering)) item.sound.add(width);
+                continue;
+            }
             if (result.blocker) {
                 const start = report.issues.length;
-                record({page, width, height, steps:steps.slice(0, index+1), variant:'original'},
-                    'occluded', step.selector, 'Covered after scrolling by ' + selector(result.blocker));
+                record(state, 'occluded', step.selector, covering + selector(result.blocker));
                 await capture(start, width, height);
                 // The cover is the recorded finding itself, or it hides whatever came after it.
-                const recorded = index === steps.length-1 && options.replay?.some(issue =>
-                    issue.check === 'occluded' && issue.page === page && issue.selector === step.selector &&
-                    JSON.stringify(issue.steps) === JSON.stringify(steps) &&
-                    issue.widths.some(([from,to]) => from <= width && width <= to));
-                if (options.replay && !recorded) incomplete(page + ' could not reach a recorded control');
+                if (options.replay && !recorded(state, 'occluded', step.selector).length)
+                    incomplete(page + ' could not reach a recorded control');
             } else incomplete(page + ' could not replay ' + step.action + ' ' + step.selector);
             frame.remove();
             return;
@@ -493,16 +557,20 @@ fn check_script() -> str {
     if (options.replay) {
         // Replay is data, never code. Re-discover allowable actions before
         // applying each one and use only pages in this build.
-        const runs = new Map(), pages = new Set();
-        for (const {page, variant, steps, widths, startWidth, freshWidths, height} of options.replay) {
+        const runs = new Map(), pages = new Set(), rows = [];
+        const checks = ['overflow','unnamed','keyboard','clipped','offscreen','occluded','text_clipped','script_error','rejection','resource'];
+        const printable = text => typeof text === 'string' && !/[\x00-\x1f\x7f]/.test(text);
+        for (const {id, page, variant, steps, widths, startWidth, freshWidths, height, check = '', selector = '', detail, siblings} of options.replay) {
             if ((startWidth != null && (!Number.isInteger(startWidth) || startWidth < 320 || startWidth > 1440)) ||
                 !Number.isInteger(height) || height < 320 || height > 1024 ||
-                typeof page !== 'string' || !['original','long-text'].includes(variant) ||
+                typeof page !== 'string' || !printable(selector) || (check !== '' && !checks.includes(check)) || !['original','long-text'].includes(variant) ||
                 !Array.isArray(steps) || steps.length > 3 || !Array.isArray(widths) || !widths.length || widths.length > allWidths.length ||
                 !steps.every(s => s && ['click','press','type','select'].includes(s.action) && typeof s.selector === 'string'))
                 throw Error('Invalid check replay case for this build');
+            const row = {id, check, selector, page, cases:[]};
+            rows.push(row);
             if (!options.pages.includes(page)) {
-                if (!/\.html?$/i.test(page) || page.split('/').some(s=>!s || s==='.' || s==='..'))
+                if (!printable(page) || !/\.html?$/i.test(page) || page.split('/').some(s=>!s || s==='.' || s==='..'))
                     throw Error('Invalid replay page');
                 incomplete('A recorded page is missing from this build');
                 continue;
@@ -519,9 +587,13 @@ fn check_script() -> str {
             }
             function schedule(origin, targets) {
                 const key = JSON.stringify([page, variant, steps, origin, height]);
-                if (!runs.has(key)) runs.set(key, {page, variant, steps, startWidth:origin, height, sizes:new Set()});
+                if (!runs.has(key)) runs.set(key, {page, variant, steps, startWidth:origin, height, sizes:new Set(), cases:[]});
                 const run = runs.get(key);
                 for (const width of targets) run.sizes.add(width);
+                const item = {run, check, selector, detail:typeof detail === 'string' ? detail : '', siblings,
+                    widths:new Set(targets), reached:new Set(), sound:new Set()};
+                run.cases.push(item);
+                row.cases.push(item);
             }
             if (freshWidths !== undefined && (steps.length || !Array.isArray(freshWidths) ||
                 !freshWidths.length || freshWidths.length > 8 || !freshWidths.every(w=>sizes.has(w)) ||
@@ -538,6 +610,7 @@ fn check_script() -> str {
         // Match discovery order so a fresh load can join an existing resize finding.
         for (const run of Array.from(runs.values()).sort((a,b)=>Number(!a.startWidth)-Number(!b.startWidth))) {
             const widths = Array.from(run.sizes).sort((a,b) => a-b);
+            replaying = run;
             if (!run.startWidth) {
                 if (widths.length > 8) {
                     incomplete(run.page + ' exceeded eight fresh replay widths. Run a fresh check');
@@ -546,6 +619,19 @@ fn check_script() -> str {
                 for (const width of widths) await sweep({...run, widths:[width]});
             } else await sweep({...run, widths});
         }
+        replaying = null;
+        report.replayed = rows.map(({cases, ...row}) => {
+            const untested = cases.filter(item => item.sound.size < item.widths.size);
+            if (cases.some(item => item.failed)) return {...row, verdict:'reproduced'};
+            if (!cases.length || cases.some(item => item.run.broken || item.reached.size < item.widths.size))
+                return {...row, verdict:'unreached'};
+            if (!untested.length) return {...row, verdict:'not_reproduced'};
+            // An element that is there and was not tested is another matter than one that is gone.
+            const lost = untested.some(item => item.lost);
+            incomplete(lost ? 'A recorded element is gone or its selector no longer names it alone' :
+                'A recorded element could not be tested. It may be hidden, disabled, behind a dialog or out of view');
+            return {...row, verdict: lost ? 'target_missing' : 'not_tested'};
+        });
         report.pages = pages.size;
     } else {
         for (const page of options.pages) {
@@ -568,8 +654,13 @@ fn check_script() -> str {
         for (const issue of report.issues) {
             issue.widths = ranges(issue.widths);
             if (issue.freshWidths) issue.freshWidths = Array.from(issue.freshWidths).sort((a,b)=>a-b);
+            if (options.replay && !known.has(issue)) issue.new = true;
         }
-        report.status = report.incomplete.length ? 'incomplete' : report.issues.length ? 'fail' : 'pass';
+        const verdicts = (report.replayed || []).map(row => row.verdict);
+        // A failure seen in a replay stands, whatever else could not be reached.
+        if (verdicts.includes('reproduced') || (options.replay && report.issues.length)) report.status = 'fail';
+        else if (report.incomplete.length || verdicts.some(verdict => verdict !== 'not_reproduced')) report.status = 'incomplete';
+        else report.status = report.issues.length ? 'fail' : 'pass';
         return report;
     }
     "#

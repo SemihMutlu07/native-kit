@@ -80,12 +80,22 @@ fn compare_script() -> str {
             }
             report.pages++;
         }
+        finish();
         if (!base) {
-            if (report.incomplete.length || report.issues.length) throw Error('Baseline failed to load cleanly. Run dormer check on it first.');
-            return {pages:options.pages,single:options.single,styles,snapshots};
+            if (report.incomplete.length) throw Error('The baseline is incomplete. Run dormer check on it first.');
+            return {pages:options.pages,single:options.single,styles,snapshots,issues:report.issues};
         }
-        report.comparison=true;
-        return finish();
+        report.comparison = true;
+        report.baselineIssues = base.issues;
+        if (base.issues.length) {
+            // The CLI prints warnings as they are, and a file name can hold anything.
+            const plain = text => text.replace(/[\x00-\x1f\x7f-\x9f]/g, '?');
+            const problems = new Set(base.issues.map(({page,detail}) => plain(page) + ' ' + detail));
+            report.warnings.push('Problems of the baseline itself: ' + Array.from(problems).join('. '));
+            // A pass means that two builds which both loaded cleanly look the same.
+            if (report.status === 'pass') report.status = 'fail';
+        }
+        return report;
     }
     "#
 }

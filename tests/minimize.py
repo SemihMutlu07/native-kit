@@ -169,6 +169,10 @@ def positions(root, page):
         saved = audit(folder/issue['html'])
         again = {i['selector']:i['detail'] for i in check(folder/issue['html'])['issues'] if i['check']=='offscreen'}
         assert again.get(issue['selector'])==found[issue['selector']], (issue,again,saved)
+    # Reduction sorts its cases another way than the report. The id says which finding each came from.
+    names = {(i['check'],i['selector']):i['id'] for i in report['issues']}
+    assert all(names[i['check'],i['selector']]==i['id'] and 'of' not in i for i in report['minimized']), report
+    assert [i['id'] for i in report['minimized']] != [i['id'] for i in report['issues']], report
 
 
 def form_names(root, page):
@@ -255,7 +259,17 @@ with tempfile.TemporaryDirectory() as directory:
     for unwanted in ['must-not-leak','never-export-this','<script','onclick','unrelated','.unused','Not needed']:
         assert unwanted not in source, (unwanted,source)
     assert any(i['check']=='offscreen' and i['selector']=='#lost' for i in check(artifact)['issues'])
-    assert any(i['selector']=='#lost' for i in check(page,'--replay',target/'repro.json')['issues'])
+    # A reduced case answers for the finding it came from, under that finding's id.
+    again = check(page,'--replay',target/'repro.json')
+    names = {(i['check'],i['selector']):i['id'] for i in report['issues']}
+    assert names['offscreen','#lost']==case['id']
+    assert [(r['id'],r['verdict']) for r in again['replayed']]==[(i['id'],'reproduced') for i in reduced['issues']], again
+    assert {i['id'] for i in again['issues']}=={i['id'] for i in reduced['issues']}, again
+    whole = page.read_text()
+    page.write_text(whole.replace('id="lost"','id="found"'))
+    stale = check(page,'--replay',target/'repro.json')
+    assert {r['selector']:r['verdict'] for r in stale['replayed']}['#lost']=='target_missing', stale
+    page.write_text(whole)
     page.write_text(page.read_text().replace('left:2000px','left:22px;top:155px'))
     assert check(page,'--replay',target/'repro.json',code=0)['status']=='pass'
     page.write_text("""<!doctype html><button id="bad" onclick="throw Error('private')">Try</button>""")
