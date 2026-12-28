@@ -44,6 +44,15 @@ void OnCancel(id command, Reply finish) {
     if (job.cancelled) finish(Problem(@"cancelled",@"Cancelled"));
 }
 
+id NewJob(void) { return [DMRJob new]; }
+
+void CallOff(id command) {
+    DMRJob *job = command;
+    job.cancelled = YES;
+    Reply interrupt = job.interrupt;
+    if (interrupt) interrupt(Problem(@"cancelled",@"Cancelled"));
+}
+
 void HandOver(Object (^operation)(void), Reply done, void (^submit)(dispatch_block_t work)) {
     if (!Streaming()) return done(operation());
     DMRJob *job = current;
@@ -106,10 +115,7 @@ static void Cancel(id ident) {
             [lane removeObjectAtIndex:at];
             return AnswerUnstarted(job.token,job.name);
         }
-        job.cancelled = YES;
-        Reply interrupt = job.interrupt;
-        if (interrupt) interrupt(Problem(@"cancelled",@"Cancelled"));
-        return;
+        return CallOff(job);
     }
     // Read, but held back by an untagged request or by 32 others.
     for (NSUInteger i = 0; i < incoming.count; i++) {

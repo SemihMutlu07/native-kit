@@ -29,6 +29,10 @@ void SceneCall(NSString *name, Object args, NSString *script, Reply done);
 id Current(void);
 // Whether that command has been called off, even if what it did last could not be.
 BOOL Cancelled(void);
+// Calls a command off as a cancel line does.
+void CallOff(id job);
+// A direct call has no session command. This one lets it be called off as well.
+id NewJob(void);
 void Resume(id job, dispatch_block_t work);
 // How to end the thing a command now waits for. It is called at once if the command has been cancelled.
 void OnCancel(id job, Reply finish);

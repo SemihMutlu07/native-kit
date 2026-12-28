@@ -4,7 +4,7 @@ expecting   An action that waits for its result on one live Scene tab does not h
 steps       Every step ends as it must. The answer has one entry for each, and an observation is whole.
 stops       The run ends at the first step that does not, and nothing after it is sent.
 refuses     A bad step anywhere, or a bad list, sends nothing.
-times       The run has one deadline, whatever its steps ask for.
+times       The run answers by its deadline, whatever its steps ask for, and says how far the last one got.
 called_off  A cancel at any moment ends it. The answer lists what was sent.
 holds       Nothing else runs on the tab in between. Other tabs go on.
 large       An answer stays within 1 MiB.
@@ -142,23 +142,57 @@ def refuses(s, backend):
     assert s.answer(None)['error']=='Malformed request' and hits(s)==['a']
 
 
+MARGIN = .25
+
+
 def times(s, backend):
+    def ends(limit, tab, *listed):
+        """The answer of a run that its deadline ended, and no later than that and the margin."""
+        start = time.monotonic()
+        told = s.call('preview_run',timeoutMs=limit,tabId=tab,steps=list(listed))
+        took = time.monotonic()-start-limit/1000
+        assert (told['code'],told['outcome'],told['stoppedAt'])==('timeout','stopped',len(told['steps'])), told
+        assert -.05<took<MARGIN, f'{listed[0]} ended {took:.2f} s after its {limit} ms: {told}'
+        return told['steps'][-1]
+    never = dict(condition='selector',value='#never',timeoutMs=60000)
     opened(s,backend)
     page(s,FORM)
-    never = dict(condition='selector',value='#never',timeoutMs=60000)
-    for first in (dict(wait=never),click(expect=never)):
-        start = time.monotonic()
-        told = s.call('preview_run',timeoutMs=1500,steps=[first]+[dict(wait=never)]*15)
-        took = time.monotonic()-start
-        assert (told['code'],told['stoppedAt'],len(told['steps']))==('timeout',1,1) and 1.3<took<2.2, (took,told)
-    # A step that ends as it must with the last of the time leaves none for the next one.
-    if backend=='scene':
-        opened(s,backend,tabId='slow',clock='manual')
-        s.value("(()=>{window.hits=0;const f=()=>{const e=performance.now();for(let i=0;i<2000;i++);requestAnimationFrame(f)};f()})()",tabId='slow')
-        told = s.call('preview_run',tabId='slow',timeoutMs=100,steps=[dict(clock=dict(mode='manual',frames=3600)),dict(observe={})])
-        assert (told['code'],told['stoppedAt'],len(told['steps']))==('timeout',2,1) and 'error' not in told['steps'][0], told
-        assert told['steps'][0]['ms']>=100, told
-        s.ok('preview_close',tabId='slow')
+    assert code(ends(1500,'default',*[dict(wait=never)]*16))==('timeout',None)
+    assert code(ends(1500,'default',*[click(expect=never,timeoutMs=60000)]*16))==('timeout','dispatched') and hits(s)==['b']
+    # An expectation that misses in its own time says so.
+    assert code(s.call('preview_run',steps=[click(expect=shows('Never',200))])['steps'][0])==('timeout','timeout')
+    if backend=='wk':
+        for native in (False,True):
+            # The target turns up late, and what it should lead to never does.
+            s.value("(()=>{window.hits=[];document.body.innerHTML='';setTimeout(()=>{document.body.innerHTML='<button id=b onclick=hits.push(this.id)>Go</button>'},700)})()")
+            assert code(ends(1000,'default',click(expect=never,native=native,timeoutMs=60000),click()))==('timeout','dispatched') and hits(s)==['b']
+            # The page is busy, so the script that would send it cannot say anything.
+            s.value('(()=>{hits.length=0;setTimeout(()=>{const e=Date.now()+900;while(Date.now()<e);},50)})()')
+            time.sleep(.1)
+            assert code(ends(400,'default',click(native=native)))==('timeout','failed' if native else 'ambiguous')
+            time.sleep(.8)
+            assert hits(s)==[], 'an action went on after its run'
+        return
+    # A step behind other work on the one Scene thread is not sent. One under way there cannot be stopped,
+    # so the run leaves it and what comes next waits for it.
+    opened(s,backend,tabId='slow',clock='manual')
+    s.value("(()=>{const f=()=>{for(let i=0;i<20000;i++);requestAnimationFrame(f)};f()})()",tabId='slow')
+    long = dict(mode='manual',frames=3600)
+    start = time.monotonic()
+    s.call('clock_step',tabId='slow',**long)
+    alone = time.monotonic()-start
+    assert alone>.6, f'the slow step took only {alone:.2f} s'
+    s.value('hits.length=0')
+    busy = s.start('clock_step',tabId='slow',**long)
+    time.sleep(.1)
+    assert code(ends(200,'default',click()))==('timeout','cancelled')
+    s.answer(busy)
+    assert hits(s)==[]
+    s.ok('preview_close',tabId='slow')
+    opened(s,backend,tabId='slow',clock='manual')
+    s.value("(()=>{const f=()=>{for(let i=0;i<20000;i++);requestAnimationFrame(f)};f()})()",tabId='slow')
+    assert ends(200,'slow',dict(clock=long),dict(observe={}))['kind']=='clock'
+    assert 'error' not in s.call('preview_status',tabId='slow')
 
 
 def called_off(s, backend):
@@ -303,7 +337,7 @@ def human():
 
 
 DIRECT = """
-import json, sys
+import json, sys, time
 sys.path[:0] = ['tests','bench']
 from scene import binding
 call = binding(sys.argv[1])
@@ -317,6 +351,11 @@ for backend in ('scene','wk'):
     told = call('preview_run',fail=True,timeoutMs=400,steps=[click,dict(wait=dict(condition='text',value='Never')),click])
     assert (told['code'],told['stoppedAt'])==('timeout',2), told
     assert call('preview_evaluate',expression='hits')['value']==2
+    if backend=='wk':
+        call('preview_evaluate',expression='''(()=>{document.body.innerHTML='';setTimeout(()=>{document.body.innerHTML='<button id=b>Go</button>'},700)})()''')
+        start = time.monotonic()
+        told = call('preview_run',fail=True,timeoutMs=1000,steps=[dict(act=dict(click['act'],expect=dict(condition='text',value='Never')))])
+        assert time.monotonic()-start<1.25 and told['steps'][0]['outcome']=='dispatched', (time.monotonic()-start,told)
     call('preview_close')
 """
 
