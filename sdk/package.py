@@ -155,7 +155,7 @@ def declarations(catalog):
             '  | {action: "click"} | {action: "press"; key: "Enter" | "Space" | "Escape"}',
             '  | {action: "type"; text: string} | {action: "select"; index: number});',
             'export interface CheckIssue {',
-            '  page: string; selector: string; check: string; detail: string; variant: "original" | "long-text";',
+            '  id: string; page: string; selector: string; check: string; detail: string; variant: "original" | "long-text";',
             '  width: number; height: number; widths: Array<[number, number]>; startWidth?: number; freshWidths?: number[];',
             '  steps: CheckStep[]; screenshot?: string; screenshotY?: number;',
             '}',

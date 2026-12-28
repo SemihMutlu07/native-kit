@@ -169,6 +169,10 @@ def positions(root, page):
         saved = audit(folder/issue['html'])
         again = {i['selector']:i['detail'] for i in check(folder/issue['html'])['issues'] if i['check']=='offscreen'}
         assert again.get(issue['selector'])==found[issue['selector']], (issue,again,saved)
+    # Reduction sorts its cases another way than the report. The id says which finding each came from.
+    names = {(i['check'],i['selector']):i['id'] for i in report['issues']}
+    assert all(names[i['check'],i['selector']]==i['id'] and 'of' not in i for i in report['minimized']), report
+    assert [i['id'] for i in report['minimized']] != [i['id'] for i in report['issues']], report
 
 
 def form_names(root, page):

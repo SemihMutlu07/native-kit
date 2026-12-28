@@ -308,6 +308,49 @@ def form_names(page):
         assert any(x['selector']==path for x in again['issues']), (name,again)
 
 
+def identity(page):
+    broken = """<!doctype html><p>Shop</p><button id="go" style="position:absolute;left:1700px">Go</button>
+        <button id="menu" onclick="document.querySelector('#late').hidden=false">Menu</button>
+        <button id="late" hidden style="position:absolute;left:1700px;top:90px">Late</button>"""
+    page.write_text(broken)
+    first = scan(page,'--save',page.parent/'named')
+    ids = {(i['check'],i['selector'],len(i['steps'])):i['id'] for i in first['issues']}
+    assert len(set(ids.values())) == len(first['issues']) == 3, first
+    assert all(len(i) == 12 and set(i) <= set('0123456789abcdef') for i in ids.values()), ids
+    assert json.loads((page.parent/'named/report.json').read_text()) == first
+    # The rest of the page, the text and the amount of the overflow do not name a finding.
+    page.write_text(broken.replace('1700px','1900px').replace('>Go<','>Send<')+'<button id="new"><svg width="9" height="9"></svg></button>')
+    again = {(i['check'],i['selector'],len(i['steps'])):i['id'] for i in scan(page)['issues']}
+    assert ids.items() < again.items() and len(set(again.values())) == 4, (ids,again)
+    call = subprocess.check_output([CLI,'preview_check',json.dumps(dict(path=str(page)))],text=True,timeout=60)
+    assert {i['id'] for i in json.loads(call)['issues']} == set(again.values()), call
+
+    # A page can search for two names whose ids agree, as these two do. It gets no quiet report for it.
+    page.write_text("""<!doctype html><style>button {position:absolute;left:1700px}</style><p>Shop</p>
+        <button id="a21531566">One</button><button id="a39691757">Two</button>""")
+    report = scan(page,code=2)
+    pair = [i['id'] for i in report['issues'] if i['check'] == 'offscreen']
+    assert pair == ['53f644a612b1']*2 and 'Two findings share an id' in report['incomplete'], report
+
+    # A selector holds whatever the page puts in an id. It stays one field of the finding.
+    for name in ["'a\\u0001\\n\\u0085b'", """'"\\\\/../\\','""", "'x'.repeat(100000)", "'\\u2028\\u202e'"]:
+        page.write_text(f"""<!doctype html><p>Shop</p><button style="position:absolute;left:1700px">Go</button>
+            <script>document.querySelector('button').id={name}</script>""")
+        report = scan(page)
+        saved = page.parent/'hostile.json'
+        saved.write_text(json.dumps(report))
+        assert [i['id'] for i in scan(page,'--replay',saved)['issues']] == [i['id'] for i in report['issues']], name
+    # Half a surrogate pair is not text, and a report cannot hold it.
+    page.write_text("""<!doctype html><p>Shop</p><button style="position:absolute;left:1700px">Go</button>
+        <script>document.querySelector('button').id='\\ud800'</script>""")
+    result = subprocess.run([CLI,'check',page,'--json'],text=True,capture_output=True,timeout=60)
+    assert result.returncode in (1,2) and json.loads(result.stdout), result
+    # Thousands of findings stop at the limit, each with an id of its own.
+    page.write_text('<!doctype html><p>Shop</p>'+'<button><svg width="9" height="9"></svg></button>'*3000)
+    report = scan(page,code=2)
+    assert len({i['id'] for i in report['issues']}) == len(report['issues']) == 64, report['incomplete']
+
+
 def interactions(page):
     page.write_text('''<!doctype html>
         <input id="query" aria-label="Query" oninput="document.querySelector('button').hidden=false">
@@ -528,7 +571,7 @@ def evidence(page):
 
 
 if __name__ == '__main__':
-    for check in (form_names, command, responsive, load_replay, replay, interactions, accessibility, diagnostics, protocol, evidence):
+    for check in (form_names, command, responsive, load_replay, replay, identity, interactions, accessibility, diagnostics, protocol, evidence):
         with tempfile.TemporaryDirectory(prefix='dormer check ') as directory:
             check(Path(directory)/'index.html')
         print(f'check {check.__name__} passed', flush=True)

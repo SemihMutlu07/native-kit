@@ -22,7 +22,8 @@ fn minimize_script() -> str {
                     void frame.offsetWidth;
                     const doc = frame.contentDocument;
                     if (variant === 'long-text') expandLabels(doc);
-                    const example = {page, width, height, variant, selector, check, steps, widths:[[width,width]]};
+                    // The host turns this position into the id of the finding.
+                    const example = {of:issues.indexOf(original), page, width, height, variant, selector, check, steps, widths:[[width,width]]};
                     if (startWidth) example.startWidth = startWidth;
                     else if (!steps.length) example.freshWidths = [width];
                     probe.found = false;

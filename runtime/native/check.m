@@ -1,4 +1,5 @@
 #import "tab.h"
+#import <CommonCrypto/CommonDigest.h>
 
 // Only the isolated driver can request a screenshot. Page scripts cannot
 // supply a filename or ask the host to write outside the new report folder.
@@ -38,6 +39,76 @@
 static BOOL IsPage(NSString *path) {
     NSString *ext = path.pathExtension.lowercaseString;
     return [ext isEqual:@"html"] || [ext isEqual:@"htm"];
+}
+
+static NSString *Digest(NSData *data) {
+    unsigned char bytes[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, bytes);
+    NSMutableString *hex = [NSMutableString string];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", bytes[i]];
+    return hex;
+}
+
+// What makes a finding the same one in another run or build. The page chose some of these
+// strings, so JSON keeps the fields apart. A report on disk can hold any type here.
+static NSData *Identity(Object issue) {
+    id (^plain)(id) = ^id(id value) {
+        if ([value isKindOfClass:NSNumber.class]) return @([value longLongValue]);
+        return [value isKindOfClass:NSString.class] ? value : NSNull.null;
+    };
+    NSMutableArray *parts = [NSMutableArray array];
+    for (NSString *key in @[@"page",@"check",@"selector",@"variant",@"height",@"startWidth"]) [parts addObject:plain(issue[key])];
+    NSArray *steps = [issue[@"steps"] isKindOfClass:NSArray.class] ? issue[@"steps"] : @[];
+    for (Object step in steps) {
+        if (![step isKindOfClass:NSDictionary.class]) continue;
+        NSMutableArray *action = [NSMutableArray array];
+        for (NSString *key in @[@"action",@"selector",@"key",@"text",@"index"]) [action addObject:plain(step[key])];
+        [parts addObject:action];
+    }
+    return [NSJSONSerialization dataWithJSONObject:parts options:0 error:nil];
+}
+
+// Name each finding. A replayed one keeps the name its report gave it. Forty-eight bits are few
+// enough for a page to look for two findings with one id, so the caller is told when that happens.
+static NSArray *Named(NSArray *issues, NSDictionary *recorded, BOOL *shared) {
+    NSMutableArray *all = [NSMutableArray array];
+    NSMutableDictionary *owners = [NSMutableDictionary dictionary];
+    for (Object issue in issues) {
+        NSData *identity = Identity(issue);
+        NSString *name = issue[@"id"] ?: recorded[identity] ?: [Digest(identity) substringToIndex:12];
+        if (owners[name] && ![owners[name] isEqual:identity]) *shared = YES;
+        owners[name] = identity;
+        NSMutableDictionary *named = [issue mutableCopy];
+        named[@"id"] = name;
+        [all addObject:named];
+    }
+    return all;
+}
+
+static Object Finished(Object result, NSDictionary *recorded) {
+    NSMutableDictionary *report = [result mutableCopy];
+    BOOL shared = NO;
+    NSArray *issues = report[@"issues"] = Named(report[@"issues"],recorded,&shared);
+    if (shared) {
+        report[@"incomplete"] = [report[@"incomplete"] arrayByAddingObject:@"Two findings share an id"];
+        report[@"status"] = @"incomplete";
+    }
+    if (report[@"minimized"]) {
+        NSMutableArray *cases = [NSMutableArray array];
+        for (Object example in report[@"minimized"]) {
+            NSMutableDictionary *named = [example mutableCopy];
+            named[@"id"] = issues[[example[@"of"] unsignedIntegerValue]][@"id"];
+            [named removeObjectForKey:@"of"];
+            [cases addObject:named];
+        }
+        report[@"minimized"] = cases;
+    }
+    return report;
+}
+
+static BOOL IsID(id value) {
+    return [value isKindOfClass:NSString.class] && [value length] == 12 &&
+        [value rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet].location == NSNotFound;
 }
 
 static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
@@ -80,6 +151,7 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
     options[@"single"] = @((BOOL)!directory);
     options[@"networkMocked"] = @((BOOL)(args[@"network"] != nil));
     options[@"minimize"] = args[@"minimize"] ?: @NO;
+    NSMutableDictionary *recorded = [NSMutableDictionary dictionary];
     if (args[@"replay"]) {
         NSDictionary *attr = [fs attributesOfItemAtPath:args[@"replay"] error:nil];
         if (![attr.fileType isEqual:NSFileTypeRegular] || attr.fileSize > 1048576)
@@ -92,7 +164,14 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
         if ([saved[@"comparison"] isEqual:@YES]) return done(Problem(@"invalid_arguments",@"Run dormer compare with both builds to repeat a comparison"));
         if ([saved[@"networkMocked"] isEqual:@YES] && !args[@"network"])
             return done(Problem(@"invalid_arguments", @"Replay needs the original network fixtures"));
-        options[@"replay"] = saved[@"issues"];
+        for (Object issue in saved[@"issues"])
+            if (![issue isKindOfClass:NSDictionary.class] || (issue[@"id"] && !IsID(issue[@"id"])))
+                return done(Problem(@"invalid_arguments", @"Expected findings from a Dormer check report"));
+        BOOL shared = NO;
+        NSArray *issues = Named(saved[@"issues"],nil,&shared);
+        if (shared) return done(Problem(@"invalid_arguments", @"Two findings in the report share an id"));
+        for (Object issue in issues) if (!recorded[Identity(issue)]) recorded[Identity(issue)] = issue[@"id"];
+        options[@"replay"] = issues;
     }
     id<WKURLSchemeHandler> assets = Assets(root, YES);
     if (!assets) return done(Failure(@"Cannot open build folder"));
@@ -163,6 +242,7 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
             if (reply[@"error"]) return finish(reply);
             Object report = reply[@"value"];
             if (![report isKindOfClass:NSDictionary.class]) return finish(Failure(@"No check result"));
+            if (report[@"issues"]) report = Finished(report,recorded);
             if (evidence) {
                 NSString *output = [evidence.folder stringByAppendingPathComponent:@"report.json"];
                 NSError *error = nil;
