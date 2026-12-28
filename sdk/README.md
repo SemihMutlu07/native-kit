@@ -283,6 +283,10 @@ Send `{"v":2,"id":7,"name":"preview_status","arguments":{"tabId":"demo"}}`. Read
 
 On macOS, send `{"v":2,"cancel":7}` to call off request 7. The line has no answer of its own. Request 7 answers `cancelled` at once and its tab is free for the next command. An id that is unknown or finished is ignored, and `7` and `"7"` are two ids. Over MCP send `notifications/cancelled` with `requestId`. A page script that is already running cannot be stopped. A Scene or media call that has begun finishes and gives its own answer. The wait for an action's `expect` can be cancelled on both engines. A cancelled capture or snapshot with `output` can still write its file. Linux ignores a cancel line.
 
+The Node and Python clients speak this protocol for you. Pass `{signal}` as the third argument of `kit.call` in Node and abort it to cancel. In Python, `call = kit.start(tool, ...)` returns at once, `call.result()` waits and `call.cancel()` calls it off from any thread. A cancelled call fails with the host's own `cancelled` answer, so the `outcome` of an action is still there. A 33rd open call is refused by the client with code `client`.
+
+Closing a session fails its open calls at once with code `client`. The host then finishes the work it has begun, so a long call can hold the close. The client waits five seconds after the end of input, sends SIGTERM, and kills the host five seconds later. Cancel what should not finish before you close.
+
 Closing stdin, SIGTERM and SIGINT close every tab and delete staged uploads and partial downloads before the process ends. A main thread stuck on a client that does not read gets three seconds and then ends without that cleanup.
 
 ### Browser actions
@@ -381,7 +385,7 @@ See [the desktop example](examples/Desktop/Sources/Desktop) for the AppKit host.
 
 Retain the tab on the window controller. In SwiftUI, create a `BrowserTab` once in your model and use `BrowserView(tab: tab)` in the view body. A tab has one live view. Mount it in one container at a time and call `close()` when retiring the tab.
 
-`try tab.navigate(to:)` changes pages. `try tab.call("preview_snapshot")` binds the tab ID. `try DormerRuntime.call("media_probe", ["path": file.path])` reaches media tools. `try DormerRuntime.tools()` lists the catalog. Catch `DormerError` for runtime errors. Its `result` holds the whole answer of a tool that failed. Direct calls are synchronous and can pump AppKit events. Send long background jobs to the CLI.
+`try tab.navigate(to:)` changes pages. `try tab.call("preview_snapshot")` binds the tab ID. `try DormerRuntime.call("media_probe", ["path": file.path])` reaches media tools. `try DormerRuntime.tools()` lists the catalog. Pass any other `preview_open` argument in `options`, for example `BrowserTab(url: url, options: ["popups": true])`. Catch `DormerError` for runtime errors. Its `result` holds the whole answer of a tool that failed, and its code is `client` when the library itself refused the call. Direct calls are synchronous and can pump AppKit events. Send long background jobs to the CLI.
 
 Run `swift run --package-path examples/Desktop Desktop https://example.org/` for a window or pass `--check` in place of the URL for an offline embedding check. The example's local dependency points two directories up to this SDK.
 
@@ -393,7 +397,7 @@ Add `python` to your import path. Use a worker thread in an interactive terminal
 PYTHONPATH=python python3 examples/capture.py https://example.org/ ./new.png
 ```
 
-When you already know the URL, use `kit.open(url)` directly. `prepare()` opens and captures `about:blank` before your first navigation. Local roots and origin locks require a concrete initial URL. Use `tab.call('scene_timeline')` for an open Scene tab or `kit.call('film_frames', path=movie, seconds=[1.5])` for a single frame. `DormerError` carries `tool`, `code` and `message`. Context managers release tabs and stop the process.
+When you already know the URL, use `kit.open(url)` directly. `prepare()` opens and captures `about:blank` before your first navigation. Local roots and origin locks require a concrete initial URL. Use `tab.call('scene_timeline')` for an open Scene tab or `kit.call('film_frames', path=movie, seconds=[1.5])` for a single frame. `DormerError` carries `tool`, `code`, `message` and `result`. Threads can share a session, with up to 32 calls open at once and one at a time on each tab. Ctrl-C during a wait cancels that call and leaves the session usable. Run `examples/cancel.py` for a cancel and events. Context managers release tabs and stop the process.
 
 ## Agent configuration
 
@@ -407,9 +411,9 @@ For TOML clients use `[mcp_servers.dormer]` with the same `command` and `args`. 
 
 ## Node and TypeScript
 
-Run `node examples/preview.mts` on Node 24 for an offline check that prints `42`. Keep the files in `lib` together. `index.d.mts` describes each tool's arguments. The native binding throws on invalid requests. Use the same `tabId` for all calls on a tab.
+Run `node examples/preview.mts` on Node 24 for an offline check that prints `42`. Keep the files in `lib` together. `index.d.mts` describes each tool's arguments and the results of the common ones: open, navigate, reload, status, resize, back, forward, act, evaluate, wait, snapshot, capture and `scene_query`, beside the reports and timelines typed before. The other results are `Record<string, unknown>`. The native binding throws on invalid requests. Use the same `tabId` for all calls on a tab.
 
-For concurrency use `import { Session } from './lib/index.mjs'`, then `const kit = new Session()` and `await kit.call(name, args)`. Always `await kit.close()` in `finally`. Run `node examples/session.mts` for two independent tabs. The optional `examples/effect.mts` uses `acquireUseRelease` with Effect 4 installed by the consuming project. Both clients expose runtime error codes on thrown errors. An error thrown for a tool's answer also carries that answer as `result`, so the `outcome` of an action and the `steps` and `stoppedAt` of a run are still there.
+For concurrency use `import { Session } from './lib/index.mjs'`, then `const kit = new Session()` and `await kit.call(name, args)`. Always `await kit.close()` in `finally`. Run `node examples/session.mts` for two independent tabs. The optional `examples/effect.mts` uses `acquireUseRelease` with Effect 4 installed by the consuming project. Every failure is a `DormerError`, a class you can test with `instanceof`, with `tool`, `code`, `message` and `result`. `result` is the tool's whole answer, so the `outcome` of an action and the `steps` and `stoppedAt` of a run are still there. The type `ActError` describes it for a failed action. `result` is undefined when the client itself failed, with code `client`, or when the signal was already aborted, with code `cancelled`. `await kit.tools()` lists the catalog. Run `node examples/cancel.mts` for a cancel and events.
 
 ## C and Rust
 
