@@ -83,8 +83,13 @@ void DMRQuiet(DMRTab *tab, WKWebViewConfiguration *config) {
     if (Streaming()) dispatch_once(&once, ^{ KeepClipboard(); KeepMenus(); });
 }
 
-// Date and colour pickers, suggestions and validation messages arrive as child windows.
 @implementation DMRTabWindow
+// AppKit says that a window under the owner's windows cannot be seen, and WebKit then stops drawing. A hidden
+// window is never seen and still has a tab at work. A shown one is like any other window.
+- (NSWindowOcclusionState)occlusionState {
+    return self.alphaValue > 0 ? super.occlusionState : NSWindowOcclusionStateVisible;
+}
+// Date and colour pickers, suggestions and validation messages arrive as child windows.
 - (void)addChildWindow:(NSWindow *)child ordered:(NSWindowOrderingMode)place {
     if (self.alphaValue > 0) [super addChildWindow:child ordered:place];
 }

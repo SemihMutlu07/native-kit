@@ -9,6 +9,8 @@ embedded   In an app that embeds Dormer a page is refused the clipboard, in ever
 sound      Nothing plays until a handoff window shows the tab, and nothing plays after it.
 handoff    A window that a person is shown keeps its pickers and validation messages.
 refused    A hidden tab gets no picker, and its fields still work.
+covered    A hidden tab keeps drawing, scrolling and taking clicks under the owner's windows. A shown one is
+           treated like any window.
 apart      Tabs share nothing, nor do profiles. A popup shares with the tab that opened it.
 """
 import http.server
@@ -342,6 +344,24 @@ def refused(call, url, pages):
         send=['dispatched',[False,'need',['invalid:need','focus:need']]]), told
 
 
+def covered(call, url, pages):
+    # build/quiet.dylib tells every hidden window that it is covered.
+    pages['/tall'] = HTML(f'''<button id=b {WIDE} onclick="hit=event.isTrusted">Go</button><div style="height:3000px"></div>
+        <button id=low {WIDE} onclick="low=event.isTrusted">Low</button><script>let hit, low</script>''')
+    for options in [{},dict(offscreen=True)]:
+        call.ok('preview_open',url=url+'/tall',**options)
+        assert call.value('document.visibilityState')=='visible', options
+        # Three in three seconds is what a machine held to its slow cores still draws. A covered tab drew none.
+        assert call.value('''new Promise(done=>{ let count=0; const next=()=>++count===3 ? done(3) : requestAnimationFrame(next);
+            requestAnimationFrame(next); setTimeout(()=>done(count),3000) })''')==3, options
+        call.act('click',native=True)
+        call.act('click',locator='#low',native=True)
+        call.ok('preview_act',action='scroll',deltaY=-100,native=True)
+        assert call.value('[hit,low]')==[True,True], options
+        assert call.value('document.visibilityState')=='visible', options
+        call.ok('preview_close')
+
+
 def apart(call, url, pages):
     pages['/'] = HTML('<a id=b href=/child target=_blank>Child</a>')
     pages['/child'] = HTML('Child')
@@ -380,7 +400,7 @@ def apart(call, url, pages):
 
 def main():
     wanted, failed, profiles = sys.argv[1:], False, []
-    for case in (dialogs,denied,password,clipboard,embedded,sound,handoff,refused,apart):
+    for case in (dialogs,denied,password,clipboard,embedded,sound,handoff,refused,covered,apart):
         if wanted and case.__name__ not in wanted: continue
         pages = {}
         with tempfile.TemporaryDirectory() as directory, site(pages) as (url,seen):

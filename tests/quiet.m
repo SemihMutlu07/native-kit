@@ -23,9 +23,10 @@ __attribute__((constructor)) static void Begin(void) {
         }));
         method_setImplementation(class_getClassMethod(NSPasteboard.class,@selector(generalPasteboard)),
             imp_implementationWithBlock(^(id type) { (void)type; return board; }));
-        // WebKit stops drawing a tab whose window the owner's windows happen to cover. A test must not depend on that.
-        class_addMethod(NSClassFromString(@"DMRTabWindow"),@selector(occlusionState),
-            imp_implementationWithBlock(^(id window) { (void)window; return NSWindowOcclusionStateVisible; }),"Q@:");
+        // What AppKit says of a hidden window that the owner's windows cover. A tab has to work regardless.
+        class_replaceMethod(NSWindow.class,@selector(occlusionState),imp_implementationWithBlock(^NSUInteger(NSWindow *window) {
+            return window.alphaValue > 0 ? NSWindowOcclusionStateVisible : 0;
+        }),"Q@:");
         [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:nil
             usingBlock:^(NSNotification *note) { (void)note; Note("key window"); }];
         Method attach = class_getInstanceMethod(NSWindow.class,@selector(addChildWindow:ordered:));
