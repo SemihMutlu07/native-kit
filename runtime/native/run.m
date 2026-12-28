@@ -96,7 +96,10 @@ void Run(Object args, NSString *script, Reply done) {
     double seconds = [args[@"timeoutMs"] ?: @30000 doubleValue]/1000;
     id job = Current() ?: NewJob();
     __block NSMutableDictionary *live = run;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,seconds*NSEC_PER_SEC),dispatch_get_main_queue(), ^{ Resume(job, ^{
+    // dispatch_after may be late by a tenth of the time it was given.
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,DISPATCH_TIMER_STRICT,dispatch_get_main_queue());
+    dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,seconds*NSEC_PER_SEC),DISPATCH_TIME_FOREVER,NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(timer, ^{ Resume(job, ^{
         if (!live) return;
         if (!Cancelled()) live[@"late"] = @YES;
         CallOff(job);
@@ -106,9 +109,11 @@ void Run(Object args, NSString *script, Reply done) {
             if (step) step(live[@"acting"] ? Outcome(Ending(live),@"ambiguous") : Ending(live));
         }); });
     }); });
+    dispatch_resume(timer);
     Resume(job, ^{
         RunNext(run,NSProcessInfo.processInfo.systemUptime+seconds,[NSMutableArray array],0,^(Object result) {
             live = nil;
+            dispatch_source_cancel(timer);
             done(result);
         });
     });
