@@ -91,8 +91,11 @@ def denied(call, url, pages):
     kinds = [e['kind'] for e in call.events('permission.denied')]
     assert call.value('Notification.requestPermission()')=='denied'
     assert kinds==['camera','microphone','geolocation'], kinds
+    # The system draws its screen picker from another process, where the probe does not look. A request
+    # left waiting is one the system is asking a person about, so this one has to be refused at once.
     with watched(call):
-        assert call.value('Promise.race([navigator.mediaDevices.getDisplayMedia(),new Promise(r=>setTimeout(()=>r("silent"),500))])')=='silent'
+        assert call.value('Promise.race([navigator.mediaDevices.getDisplayMedia().then(()=>"granted",e=>e.name),new Promise(r=>setTimeout(()=>r("waiting"),3000))])')=='NotAllowedError'
+    assert [e['kind'] for e in call.events('permission.denied')]==['screen']
 
 
 def password(call, url, pages, seen, root):
