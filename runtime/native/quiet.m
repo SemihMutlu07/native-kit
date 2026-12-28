@@ -4,6 +4,30 @@
 // A page can reach past its tab: to the clipboard, the speakers and windows of its own. The person
 // at this Mac did not ask for any of it, so a tab that is not shown to them gets none of it.
 
+// These run in every frame before its page can, and a page cannot redefine them. The page may replace
+// any built-in later, so only what is kept here is called. A frame still waiting for its first document
+// has no script yet: a hostile page can speak or start an AudioContext there. Media elements are held anyway.
+static NSString *const Sound = @"(() => {"
+    "const {defineProperty, apply, construct} = Reflect, {then} = Promise.prototype;"
+    "const Later = Promise, audio = globalThis.webkit?.messageHandlers?.audio, post = audio?.postMessage;"
+    "const pin = (owner,name,value) => defineProperty(owner,name,{value,enumerable:true,writable:false,configurable:false});"
+    "if (globalThis.SpeechSynthesis) pin(SpeechSynthesis.prototype,'speak',{speak() {}}.speak);"
+    // The host answers once a person is shown the tab. A context waits for that, suspended.
+    "const shown = run => apply(then,post ? apply(post,audio,[0]) : new Later(() => {}),[run]);"
+    "const Native = globalThis.AudioContext;"
+    "if (!Native) return;"
+    "const {resume, suspend} = Native.prototype;"
+    "const Held = new Proxy(Native,{__proto__:null,construct(target,values,derived) {"
+    "const context = construct(target,values,derived);"
+    "apply(suspend,context,[]);"
+    "apply(then,shown(() => apply(resume,context,[])),[null,() => {}]);"
+    "return context;"
+    "}});"
+    "pin(Native.prototype,'resume',{resume() { return shown(() => apply(resume,this,[])); }}.resume);"
+    "pin(Native.prototype,'constructor',Held);"
+    "for (const name of ['AudioContext','webkitAudioContext']) if (name in globalThis) pin(globalThis,name,Held);"
+    "})()";
+
 // An embedding app has a clipboard of its own to look after, so there only these scripts
 // stand between a page and the clipboard.
 static NSString *const Clipboards = @"(() => {"
@@ -36,10 +60,50 @@ static void KeepClipboard(void) {
     atexit_b(^{ [lookup(NSPasteboard.class,@selector(pasteboardWithName:),[prefix stringByAppendingString:NSPasteboardNameGeneral]) releaseGlobally]; });
 }
 
-void DMRQuiet(WKWebViewConfiguration *config) {
+void DMRQuiet(DMRTab *tab, WKWebViewConfiguration *config) {
     WKUserContentController *controller = config.userContentController;
-    if (!Streaming()) [controller addUserScript:[[WKUserScript alloc] initWithSource:Clipboards
-        injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
+    [controller addScriptMessageHandlerWithReply:tab contentWorld:WKContentWorld.pageWorld name:@"audio"];
+    for (NSString *source in Streaming() ? @[Sound] : @[Sound,Clipboards]) {
+        [controller addUserScript:[[WKUserScript alloc] initWithSource:source
+            injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
+    }
     static dispatch_once_t once;
     if (Streaming()) dispatch_once(&once, ^{ KeepClipboard(); });
 }
+
+@implementation DMRWebView {
+    BOOL _held;
+}
+- (BOOL)shown {
+    DMRTab *tab = (id)self.UIDelegate;
+    // An embedding app that has the view in its own window shows it to a person.
+    return self.window && !(self.window == tab.window && (tab.offscreen || tab.mediaHost));
+}
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    BOOL shown = self.shown;
+    // WebKit wants each hold ended once, and a view moves through several hidden windows.
+    if (_held == shown) [self setAllMediaPlaybackSuspended:_held = !shown completionHandler:nil];
+    if (shown) [(DMRTab *)self.UIDelegate answerAudio:nil];
+}
+@end
+
+@implementation DMRTab (Quiet)
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message
+        replyHandler:(void (^)(id, NSString *))reply {
+    if (((DMRWebView *)self.web).shown) return reply(@YES,nil);
+    if (!self.audio) self.audio = [NSMutableArray array];
+    [self.audio addObject:reply];
+    // Every reply has to be used. A page that keeps asking loses its oldest question.
+    if (self.audio.count > 64) {
+        reply = self.audio.firstObject;
+        [self.audio removeObjectAtIndex:0];
+        reply(nil,@"Not shown");
+    }
+}
+- (void)answerAudio:(NSString *)error {
+    NSArray *waiting = self.audio.copy;
+    [self.audio removeAllObjects];
+    for (void (^reply)(id, NSString *) in waiting) reply(error ? nil : @YES,error);
+}
+@end

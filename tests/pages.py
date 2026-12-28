@@ -6,6 +6,7 @@ denied     Camera, microphone and location are refused with permission.denied. W
 password   An HTTP password request gets no credentials and an auth.required event. A bad certificate fails the load.
 clipboard  No page reads or changes the clipboard of the person at this Mac.
 embedded   In an app that embeds Dormer a page is refused the clipboard, in every frame that has loaded.
+sound      Nothing plays until a handoff window shows the tab, and nothing plays after it.
 apart      Tabs share nothing, nor do profiles. A popup shares with the tab that opened it.
 """
 import http.server
@@ -200,6 +201,82 @@ def embedded(call, url, pages):
     finally: log.unlink(missing_ok=True)
 
 
+PLAYER = f'''<button id=b {WIDE}>Go</button><audio id=a src=/silent.wav loop></audio><script>
+    let c, spoke=false; window.tries=0;
+    function play() {{ tries++; a.play().catch(()=>0); c?.resume().catch(()=>0) }}
+    b.onclick=()=>{{ play(); c=new AudioContext(); const g=c.createGain(), o=c.createOscillator();
+      g.gain.value=0; o.connect(g).connect(c.destination); o.start(); c.resume().catch(()=>0); setInterval(play,20);
+      const u=new SpeechSynthesisUtterance(' '); u.volume=0; u.onstart=()=>spoke=true; speechSynthesis.speak(u) }};
+    window.state=()=>[a.paused,a.currentTime,c?.state,c?.currentTime,spoke,tries>5]</script>'''
+
+
+def sound(call, url, pages):
+    pages['/silent.wav'] = (200,{'Content-Type':'audio/wav'},silence())
+    pages['/play'] = HTML(PLAYER)
+    pages['/around'] = HTML('<iframe src=/play></iframe><script>window.state=()=>frames[0].state()</script>')
+    pages['/worklet.js'] = (200,{'Content-Type':'text/javascript'},
+        "registerProcessor('quiet',class extends AudioWorkletProcessor { process() { this.port.postMessage(1); return true } })")
+    still = [True,0,'suspended',0,False,True]
+    for options, action in [({},dict(native=False)),({},dict(native=True)),(dict(offscreen=True),{})]:
+        call.ok('preview_open',url=url+'/play',**options)
+        call.act('click',**action)
+        time.sleep(.6)
+        assert call.value('state()')==still, (options,action,call.value('state()'))
+        # A new document, and one from another origin, start as quiet.
+        for address in [url+'/play',url.replace('127.0.0.1','localhost')+'/play']:
+            call.ok('preview_navigate',url=address)
+            call.act('click',**action)
+            time.sleep(.3)
+            assert call.value('state()')==still, (address,call.value('state()'))
+        call.ok('preview_navigate',url=url+'/around')
+        call.value('(frames[0].b.click(),1)')
+        time.sleep(.3)
+        assert call.value('state()')==still, call.value('state()')
+        call.ok('preview_close')
+    call.ok('preview_open',url=url+'/play')
+    # What the page keeps, replaces or takes from the wrong place does not start a context.
+    left = call.value('''(async()=>{
+        const made=[], kept=[];
+        Object.prototype.get=function(target){ kept.push(target); return Reflect.get(...arguments) };
+        Promise.prototype.then=new Proxy(Promise.prototype.then,{__proto__:null,apply(f,self,args){ kept.push(...args); return Reflect.apply(f,self,args) }});
+        try { delete AudioContext.prototype.resume; AudioContext.prototype.resume=null } catch {}
+        const fresh=document.createElement('iframe'); document.body.append(fresh);
+        for (const w of [window,fresh.contentWindow]) for (const Kind of
+            [w.AudioContext,w.webkitAudioContext,w.AudioContext.prototype.constructor,class extends w.AudioContext {}]) {
+          if (!Kind) continue;
+          const c=new Kind(), g=c.createGain(), o=c.createOscillator(); g.gain.value=0;
+          o.connect(g).connect(c.destination); o.start(); c.resume(); made.push(c);
+        }
+        for (const f of kept) if (typeof f==='function') try { f() } catch {}
+        const c=new AudioContext(), worklet=await c.audioWorklet.addModule('/worklet.js').then(()=>new AudioWorkletNode(c,'quiet'),()=>null);
+        let ran=0; if (worklet) { worklet.port.onmessage=()=>ran++; worklet.connect(c.destination) }
+        await new Promise(r=>setTimeout(r,500));
+        delete Object.prototype.get;
+        return [made.map(c=>c.state+(c.currentTime>0)),ran];
+    })()''')
+    call.ok('preview_close')
+    # A person is shown the tab for a moment. It plays, silently, then stops again.
+    profile = str(uuid.uuid4())
+    call.ok('preview_open',url=url+'/play',profile=profile)
+    call.act('click',native=True)
+    time.sleep(.3)
+    assert call.value('state()')==still
+    with watched(call,shown=True):
+        call.ok('preview_handoff',show=True)
+        time.sleep(.6)
+        shown = call.value('state()')
+        call.ok('preview_handoff',show=False)
+    assert shown[0] is False and shown[1]>0 and shown[2]=='running' and shown[3]>0, shown
+    time.sleep(.2)
+    before = call.value('state()')
+    time.sleep(.5)
+    after = call.value('state()')
+    assert before[1]==after[1] and before[3]==after[3], (before,after)
+    call.ok('preview_close')
+    call.profiles.append(profile)
+    assert set(left[0])=={'suspendedfalse'} and left[1]==0, left
+
+
 def apart(call, url, pages):
     pages['/'] = HTML('<a id=b href=/child target=_blank>Child</a>')
     pages['/child'] = HTML('Child')
@@ -238,7 +315,7 @@ def apart(call, url, pages):
 
 def main():
     wanted, failed, profiles = sys.argv[1:], False, []
-    for case in (dialogs,denied,password,clipboard,embedded,apart):
+    for case in (dialogs,denied,password,clipboard,embedded,sound,apart):
         if wanted and case.__name__ not in wanted: continue
         pages = {}
         with tempfile.TemporaryDirectory() as directory, site(pages) as (url,seen):

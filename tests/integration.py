@@ -673,22 +673,27 @@ def linux_scene(server, tmp, url):
         server.call('preview_close')
     print('Linux catalog, same-document navigation and wheel distances passed')
 def detached_media(call, root, url):
-    # A default tab is detached, but its view still sits in a hidden window so media can load.
-    tone = Path(root)/'tone.wav'
-    run('ffmpeg','-v','error','-y','-f','lavfi','-i','sine=frequency=440','-t','3',str(tone))
-    (Path(root)/'audio.html').write_text('<audio id="a"></audio>')
+    # A default tab is detached, but its view still sits in a hidden window so media can load. It does not play
+    # there: nobody is shown it. The track is silent in case it ever does.
+    track = Path(root)/'silent.wav'
+    run('ffmpeg','-v','error','-y','-f','lavfi','-i','anullsrc=r=8000:cl=mono','-t','3',str(track))
+    (Path(root)/'audio.html').write_text('<audio id="a" preload="auto" src="silent.wav"></audio>')
     opened = call('preview_open', url=url+'audio.html')
     assert not opened['visible'] and not opened['offscreen'], opened
-    call('preview_evaluate', expression='(()=>{const a=document.getElementById("a");a.src="tone.wav";a.play();return 1})()')
-    call('preview_wait_for', condition='text', value='never-there', timeoutMs=1500, fail=True)
-    state = json.loads(call('preview_evaluate', expression='(()=>{const a=document.getElementById("a");return JSON.stringify([a.paused,a.currentTime,a.readyState])})()')['value'])
-    assert state[0] is False and state[1] > 0.5 and state[2] >= 3, state
+    state = call('preview_evaluate', expression="""new Promise(done => {
+        const end = performance.now()+5000, check = () => {
+            if (a.readyState < 3 && performance.now() < end) return setTimeout(check,20);
+            a.play().then(() => 'played',e => e.name).then(said => setTimeout(() => done([said,a.paused,a.currentTime,a.readyState >= 3]),300));
+        };
+        check();
+    })""")['value']
+    assert state == ['NotAllowedError',True,0,True], state
     status = call('preview_status')
     assert not status['visible'] and not status['offscreen'], status
     call('preview_close')
-    tone.unlink()
+    track.unlink()
     (Path(root)/'audio.html').unlink()
-    print('Detached tab loads and plays media passed')
+    print('Detached tab loads media and does not play it passed')
 
 
 def main():

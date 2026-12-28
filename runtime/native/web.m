@@ -173,6 +173,7 @@ static NSUInteger stopping;
     }
     [_downloads removeAllObjects];
     DMRCancelTransfers(self);
+    [self answerAudio:@"Closed"];
     [_web stopLoading];
     [_web.configuration.userContentController removeAllScriptMessageHandlers];
     _web.navigationDelegate = nil;
@@ -226,8 +227,8 @@ static void Configure(DMRTab *tab, WKWebViewConfiguration *config, NSRect rect, 
     if (tab.local) [controller addScriptMessageHandler:tab name:@"native"];
     [controller addScriptMessageHandler:tab name:@"diagnostics"];
     [controller addUserScript:[[WKUserScript alloc] initWithSource:hook injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
-    DMRQuiet(config);
-    tab.web = [[WKWebView alloc] initWithFrame:rect configuration:config];
+    DMRQuiet(tab,config);
+    tab.web = [[DMRWebView alloc] initWithFrame:rect configuration:config];
     tab.web.navigationDelegate = tab;
     tab.web.UIDelegate = tab;
     tabs[tab.key] = tab;

@@ -5,6 +5,11 @@
 extern id<WKURLSchemeHandler> Assets(NSString *path, BOOL offline);
 void CheckPages(Object args, NSString *script, Reply done);
 
+// Holds playback while nobody is shown the view.
+@interface DMRWebView : WKWebView
+@property(readonly) BOOL shown;
+@end
+
 @interface DMRTab : NSObject <WKScriptMessageHandler>
 @property(strong) WKWebView *web;
 @property(strong) NSWindow *window;
@@ -24,6 +29,8 @@ void CheckPages(Object args, NSString *script, Reply done);
 @property(copy) NSString *uploadRoot, *downloadDirectory;
 @property(strong) NSMutableDictionary *downloads;
 @property(strong) NSMutableArray *uploads;
+// Pages that wait to be shown before they make a sound.
+@property(strong) NSMutableArray *audio;
 - (Object)status;
 - (void)dispose;
 - (void)event:(NSString *)type data:(Object)data;
@@ -40,7 +47,10 @@ void CheckPages(Object args, NSString *script, Reply done);
 @end
 @interface DMRTab (Windows) <NSWindowDelegate>
 @end
-void DMRQuiet(WKWebViewConfiguration *config);
+@interface DMRTab (Quiet) <WKScriptMessageHandlerWithReply>
+- (void)answerAudio:(NSString *)error;
+@end
+void DMRQuiet(DMRTab *tab, WKWebViewConfiguration *config);
 extern NSString *const WKSceneState;
 void ForgetWKScenes(NSString *key);
 Object WKObservedTarget(DMRTab *tab, Object args);
