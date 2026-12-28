@@ -10,6 +10,10 @@ void CheckPages(Object args, NSString *script, Reply done);
 @property(readonly) BOOL shown;
 @end
 
+// Shows nothing a page asks AppKit for while the tab is hidden.
+@interface DMRTabWindow : NSWindow
+@end
+
 @interface DMRTab : NSObject <WKScriptMessageHandler>
 @property(strong) WKWebView *web;
 @property(strong) NSWindow *window;

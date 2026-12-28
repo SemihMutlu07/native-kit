@@ -60,6 +60,18 @@ static void KeepClipboard(void) {
     atexit_b(^{ [lookup(NSPasteboard.class,@selector(pasteboardWithName:),[prefix stringByAppendingString:NSPasteboardNameGeneral]) releaseGlobally]; });
 }
 
+// A select or a paste request opens a menu over whatever app is in front, and waits for a person.
+// Without items it shows nothing. It can only be cancelled once it tracks.
+static void KeepMenus(void) {
+    [NSNotificationCenter.defaultCenter addObserverForName:NSMenuDidBeginTrackingNotification object:nil queue:nil
+        usingBlock:^(NSNotification *note) {
+            NSMenu *menu = note.object;
+            if (NSApp.active) return;
+            [menu removeAllItems];
+            [NSRunLoop.mainRunLoop performInModes:@[NSEventTrackingRunLoopMode,NSDefaultRunLoopMode] block:^{ [menu cancelTrackingWithoutAnimation]; }];
+        }];
+}
+
 void DMRQuiet(DMRTab *tab, WKWebViewConfiguration *config) {
     WKUserContentController *controller = config.userContentController;
     [controller addScriptMessageHandlerWithReply:tab contentWorld:WKContentWorld.pageWorld name:@"audio"];
@@ -68,8 +80,15 @@ void DMRQuiet(DMRTab *tab, WKWebViewConfiguration *config) {
             injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
     }
     static dispatch_once_t once;
-    if (Streaming()) dispatch_once(&once, ^{ KeepClipboard(); });
+    if (Streaming()) dispatch_once(&once, ^{ KeepClipboard(); KeepMenus(); });
 }
+
+// Date and colour pickers, suggestions and validation messages arrive as child windows.
+@implementation DMRTabWindow
+- (void)addChildWindow:(NSWindow *)child ordered:(NSWindowOrderingMode)place {
+    if (self.alphaValue > 0) [super addChildWindow:child ordered:place];
+}
+@end
 
 @implementation DMRWebView {
     BOOL _held;
