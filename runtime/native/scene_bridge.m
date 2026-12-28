@@ -154,7 +154,7 @@ Object WKObservedTarget(DMRTab *tab, Object args) {
         return Problem(@"stale_target", @"Observation has expired or belongs to another document");
     // A walk that left nodes out cannot say what else read like the target.
     if (!frame[@"complete"])
-        return Problem(@"invalid_arguments", @"On WebKit sceneId requires an observation taken without filters and not cut short");
+        return Problem(@"invalid_arguments", @"On WebKit sceneId requires an observation of the whole page, taken without filters and not cut short");
     NSString *key = [args[@"locator"] substringFromIndex:11];
     for (Object node in frame[@"nodes"])
         if ([node[@"nodeKey"] isEqual:key]) {
@@ -333,12 +333,22 @@ NSString *const WKSceneState = @
     "})();";
 
 static NSString *const WKSceneScript = @
-    "const {role, selector, text, rect, interactiveOnly, maxNodes = 500} = options;"
+    "const {role, selector, text, rect, interactiveOnly, within, maxNodes = 500} = options;"
     "const scene = globalThis[Symbol.for('dormer.scene')];"
     "scene.sweep();"
     "const nodes = [], labelled = [];"
     "const ids = new WeakMap();"
-    "const whole = scene.walk(document);"
+    "let top = document;"
+    "if (within) {"
+    "  const key = /^scene-node=(.*)$/s.exec(within)?.[1];"
+    "  let found;"
+    "  try { found = key === undefined ? safe(document).querySelectorAll(within) : [scene.elements.get(key)?.deref()].filter(Boolean); }"
+    "  catch { return {code:'invalid_arguments', error:'Invalid selector in within'}; }"
+    "  if (!found.length) return {code:'operation_failed', error:'No element matches within'};"
+    "  if (found.length > 1) return {code:'ambiguous_target', error:'Several elements match within'};"
+    "  top = found[0];"
+    "}"
+    "const whole = scene.walk(top);"
     "let truncated = whole.cut;"
     "const clip = {x:0,y:0,w:innerWidth,h:innerHeight};"
     "for (const el of whole.list) {"
@@ -466,7 +476,7 @@ static Object ObserveWK(Object frame, Object before, NSUInteger limit) {
         @"documentId":frame[@"documentId"], @"capability":@"wk_approx", @"viewport":frame[@"viewport"]} mutableCopy];
     if (!before) {
         out[@"nodes"] = [rows subarrayWithRange:NSMakeRange(0,MIN(limit,rows.count))];
-        out[@"truncated"] = @((BOOL)(rows.count > limit || !frame[@"complete"]));
+        out[@"truncated"] = @((BOOL)(rows.count > limit || [frame[@"truncated"] boolValue]));
         return out;
     }
     if (!before[@"complete"] || !frame[@"complete"] || ![before[@"tabId"] isEqual:frame[@"tabId"]] || ![before[@"documentId"] isEqual:frame[@"documentId"]])
@@ -508,7 +518,7 @@ static void QueryWK(DMRTab *tab, Object args, NSString *script, BOOL audit, Repl
         if (res[@"error"]) return done(res);
         if (DMRTabForKey(tab.key) != tab) return done(Problem(@"unknown_tab", @"Closed WebKit tab"));
         Object value = res[@"value"];
-        if (value[@"error"]) return done(Failure(value[@"error"]));
+        if (value[@"error"]) return done(value[@"code"] ? value : Failure(value[@"error"]));
         NSString *sceneId = [NSString stringWithFormat:@"wk_%lu", (unsigned long)++wkFrameSeq];
         Object frame = @{
             @"sceneId": sceneId,
@@ -522,12 +532,13 @@ static void QueryWK(DMRTab *tab, Object args, NSString *script, BOOL audit, Repl
             @"documentId": value[@"documentId"],
             @"nodes": value[@"nodes"],
         };
-        // A filtered or partial walk cannot prove that an element was
+        // A filtered, scoped or partial walk cannot prove that an element was
         // removed from a later frame. Only a complete one is the base of a patch.
         NSMutableDictionary *saved = [frame mutableCopy];
+        saved[@"truncated"] = value[@"truncated"];
         saved[@"labelled"] = [NSSet setWithArray:value[@"labelled"]];
         if (![value[@"truncated"] boolValue] && !args[@"role"] && !args[@"selector"] &&
-            !args[@"text"] && !args[@"rect"] && ![args[@"interactiveOnly"] boolValue])
+            !args[@"text"] && !args[@"rect"] && !args[@"within"] && ![args[@"interactiveOnly"] boolValue])
             saved[@"complete"] = @YES;
         Object result = compact ? ObserveWK(saved,before,limit) : frame;
         if (result[@"error"]) return done(result);

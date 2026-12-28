@@ -2387,3 +2387,50 @@ fn a_named_target_that_focus_renames_is_not_clicked() {
         assert_replays(&mut e, "[document.activeElement.id, window.hit ?? null]");
     }
 }
+
+#[test]
+fn an_observation_can_hold_one_part_of_the_page() {
+    let mut e = page_with(
+        "<h1>Top</h1><ul id=u><li>One <button id=b>Go</button></li><li hidden>Two</li></ul><p class=n>A</p><p class=n>B</p>",
+    );
+    let whole = e.call("scene_query", &json!({"compact":true}));
+    let query = |e: &mut EngineState, args: Value| e.call("scene_query", &args);
+    let rows = whole["nodes"].as_array().unwrap();
+    let at = rows.iter().position(|n| n["tag"] == "ul").unwrap();
+    let want = &rows[at..at + 3];
+    for within in ["#u", "scene-node=#u"] {
+        let part = query(&mut e, json!({"compact":true,"within":within}));
+        assert_eq!(part["nodes"], json!(want), "{within}");
+        assert_eq!(part["truncated"], false);
+        assert_eq!(part["sceneId"], whole["sceneId"]);
+        let full = query(&mut e, json!({"within":within}));
+        let nodes = full["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(nodes[0]["parent"], -1);
+        assert_eq!(nodes[1]["parent"], nodes[0]["id"]);
+        assert_eq!(nodes[2]["parent"], nodes[1]["id"]);
+    }
+    let short = query(&mut e, json!({"compact":true,"within":"#u","maxNodes":2}));
+    assert_eq!(short["truncated"], true);
+    // A part that is not shown has no rows.
+    let hidden = query(&mut e, json!({"compact":true,"within":"li[hidden]"}));
+    assert_eq!(
+        (&hidden["nodes"], &hidden["truncated"]),
+        (&json!([]), &json!(false))
+    );
+    let click = json!({"action":"click","locator":"scene-node=#b","sceneId":whole["sceneId"]});
+    assert_eq!(act(&mut e, click)["value"], true);
+    for (args, code) in [
+        (json!({"within":"#none"}), "operation_failed"),
+        (json!({"within":"scene-node=#none"}), "operation_failed"),
+        (json!({"within":".n"}), "ambiguous_target"),
+        (json!({"within":"a:hover"}), "invalid_arguments"),
+        (
+            json!({"within":"#u","sinceSceneId":whole["sceneId"]}),
+            "invalid_arguments",
+        ),
+    ] {
+        let r = query(&mut e, args.clone());
+        assert_eq!(r["code"], code, "{args}: {r}");
+    }
+}

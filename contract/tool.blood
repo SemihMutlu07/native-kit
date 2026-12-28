@@ -16,7 +16,7 @@ priv fn kind_for(tool_name: str, key: str) -> str {
         "seconds" | "frames" | "variants" | "network" | "paths" | "checks" | "iosurfaceIds" | "steps" => "array",
         "rect" | "expect" | "target" => "object",
         "message" | "cookies" => "any",
-        "tabId" | "sceneTabId" | "newTabId" | "timelineId" | "sceneId" | "sinceSceneId" | "fromSceneId" | "toSceneId" | "url" | "root" | "profile" | "remove" | "downloadDirectory" | "uploadRoot" | "expression" | "action" | "locator" | "text" | "key" | "modifiers" | "path" | "audioPath" | "replay" | "baseline" | "css" | "value" | "output" | "condition" | "codec" | "directory" | "backend" | "clock" | "mode" | "cloneJsMode" | "format" | "role" | "selector" => "string",
+        "tabId" | "sceneTabId" | "newTabId" | "timelineId" | "sceneId" | "sinceSceneId" | "fromSceneId" | "toSceneId" | "url" | "root" | "profile" | "remove" | "downloadDirectory" | "uploadRoot" | "expression" | "action" | "locator" | "text" | "key" | "modifiers" | "path" | "audioPath" | "replay" | "baseline" | "css" | "value" | "output" | "condition" | "codec" | "directory" | "backend" | "clock" | "mode" | "cloneJsMode" | "format" | "role" | "selector" | "within" => "string",
         _ => "unknown",
     }
 }
@@ -93,7 +93,7 @@ pub fn Tool.schema_for_version(tool: Tool, domain: str, version: u64) -> str {
     } else if tool.name == "clock_step" {
         r#","not":{"required":["frames","deltaMs"]},"if":{"properties":{"mode":{"const":"live"}}},"then":{"properties":{"frames":false,"deltaMs":false}}"#
     } else if tool.name == "scene_query" {
-        r#","if":{"anyOf":[{"required":["sinceSceneId"]},{"required":["compact"],"properties":{"compact":{"const":true}}}]},"then":{"properties":{"selector":false,"role":false,"text":false,"rect":false,"interactiveOnly":false}}"#
+        r#","not":{"required":["within","sinceSceneId"]},"if":{"anyOf":[{"required":["sinceSceneId"]},{"required":["compact"],"properties":{"compact":{"const":true}}}]},"then":{"properties":{"selector":false,"role":false,"text":false,"rect":false,"interactiveOnly":false}}"#
     } else { "" }
     "{\"_meta\":{\"version\":$version,\"capability\":\"$domain\"},\"name\":\"${tool.name}\",\"description\":$desc,\"inputSchema\":{\"type\":\"object\",\"properties\":{$fields},\"required\":${req}${source},\"additionalProperties\":false}}"
 }

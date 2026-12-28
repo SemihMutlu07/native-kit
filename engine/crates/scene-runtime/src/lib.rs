@@ -20,7 +20,7 @@ use scene_layout::{
     build_scene_with_overrides, build_scene_with_transitions, LayoutInput, TransitionState,
 };
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
@@ -789,6 +789,42 @@ impl SceneTab {
             _ => self.pending_fetches == 0 && self.clock_ms >= self.idle_at,
         };
         found != (wanted["not"] == true)
+    }
+
+    /// The rows of one element and of what is under it, by their place in the frame. The element
+    /// need not have a row itself.
+    fn scope(&self, within: &str) -> Result<HashSet<usize>, Value> {
+        let mut found = match within.strip_prefix("scene-node=") {
+            Some(key) => self.by_key.get(key).copied().into_iter().collect(),
+            None => {
+                let selectors = read_selector(within)?;
+                let ids = self.by_key.values().copied();
+                ids.filter(|&id| {
+                    selectors
+                        .0
+                        .iter()
+                        .any(|s| matches_selector(&self.dom, id, s))
+                })
+                .collect::<Vec<_>>()
+            }
+        };
+        match found.len() {
+            0 => return Err(err("operation_failed", "No element matches within")),
+            1 => {}
+            _ => return Err(err("ambiguous_target", "Several elements match within")),
+        }
+        let mut under = HashSet::new();
+        while let Some(id) = found.pop() {
+            under.insert(id);
+            found.extend(&self.dom.nodes[id].children);
+        }
+        let rows = self.latest_frame.nodes.iter();
+        let held = |n: &&SceneNode| {
+            self.by_key
+                .get(&n.node_key)
+                .is_some_and(|id| under.contains(id))
+        };
+        Ok(rows.filter(held).map(|n| n.id).collect())
     }
 
     fn displayed_text(&self) -> String {
@@ -1733,6 +1769,11 @@ impl EngineState {
             Ok(selectors) => selectors,
             Err(e) => return e,
         };
+        let within = args.get("within").and_then(Value::as_str);
+        let scope = match within.map(|within| tab.scope(within)).transpose() {
+            Ok(scope) => scope,
+            Err(e) => return e,
+        };
         let interactive_only = args
             .get("interactiveOnly")
             .and_then(|v| v.as_bool())
@@ -1742,7 +1783,9 @@ impl EngineState {
             if ["role", "selector", "text", "rect", "interactiveOnly"]
                 .iter()
                 .any(|key| args.get(key).is_some())
-                || args.get("sinceSceneId").is_some_and(|v| !v.is_string())
+                || args
+                    .get("sinceSceneId")
+                    .is_some_and(|v| !v.is_string() || scope.is_some())
                 || !(1..=5000).contains(&max_nodes)
             {
                 return err(
@@ -1750,7 +1793,7 @@ impl EngineState {
                     "Compact observations require an unfiltered query",
                 );
             }
-            let mut out = self.observation(&frame, args, max_nodes);
+            let mut out = self.observation(&frame, args, scope.as_ref(), max_nodes);
             if out.get("error").is_none() {
                 out["documentId"] = json!(tab.timeline.id);
             }
@@ -1767,6 +1810,7 @@ impl EngineState {
         let matched: Vec<_> = frame
             .nodes
             .iter()
+            .filter(|n| scope.as_ref().is_none_or(|scope| scope.contains(&n.id)))
             .filter(|n| !interactive_only || n.interactive)
             .filter(|n| role_f.map(|r| n.role == r).unwrap_or(true))
             .filter(|n| text_f.map(|t| n.name.contains(t)).unwrap_or(true))
@@ -1788,6 +1832,13 @@ impl EngineState {
             .take(max_nodes)
             .collect();
         let mut out = frame.to_wire_json(&matched);
+        if let Some(scope) = scope {
+            for (node, row) in matched.iter().zip(out["nodes"].as_array_mut().unwrap()) {
+                if usize::try_from(node.parent).is_ok_and(|at| !scope.contains(&at)) {
+                    row["parent"] = json!(-1);
+                }
+            }
+        }
         out["documentId"] = json!(tab.timeline.id);
         out
     }

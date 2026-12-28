@@ -192,7 +192,8 @@ def declarations(catalog):
         elif tool['name'] == 'scene_query':
             lines.extend([f'export type {args} = {{', *fields, '} & (',
                           '  | { compact?: false; sinceSceneId?: never }',
-                          '  | { role?: never; selector?: never; text?: never; rect?: never; interactiveOnly?: never });'])
+                          '  | { role?: never; selector?: never; text?: never; rect?: never; interactiveOnly?: never })',
+                          '  & ({ within?: never } | { sinceSceneId?: never });'])
         elif tool['name'] == 'preview_open' and 'network' in schema['properties']:
             lines.extend([f'export type {args} = {{', *fields,
                           '} & ({ network?: never } | { backend: "scene"; clock: "manual" });'])

@@ -17,3 +17,12 @@ test "scene validation checks bounds, clock modes and rects" {
         assert !scene.validate(std.json.Cursor.new(bad))?.is_empty()
     }
 }
+
+test "within narrows a snapshot and not a patch" {
+    for good in [r#"{"within":"ul > li"}"#, r#"{"within":"scene-node=wk:1:2","compact":true}"#, r#"{"within":"ul","role":"button"}"#] {
+        assert scene.validate(std.json.Cursor.new(good))?.is_empty()
+    }
+    for bad in [r#"{"within":""}"#, r#"{"within":"ul","sinceSceneId":"s"}"#] {
+        assert !scene.validate(std.json.Cursor.new(bad))?.is_empty()
+    }
+}

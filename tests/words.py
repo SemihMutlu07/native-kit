@@ -5,6 +5,8 @@ unread    A selector the engine cannot read is refused at once, and nothing is s
 named     target names the one element whose row has that role and name.
 unsure    No such element, or several, is refused and nothing is sent.
 shifting  A target that focus renames or replaces is not clicked. A copy beside it does not matter.
+part      within answers with one element and what is under it, as the whole page shows them.
+partial   What the sceneId and the keys of such an answer are good for.
 crowd     Thousands of elements that read alike, and names no person would write.
 liar      WebKit only. A page that redefines the DOM or names elements after it fools nothing.
 nested    WebKit only. Both words in open shadow roots and frames, and not past closed ones.
@@ -123,6 +125,58 @@ def shifting(call, page):
     if said(acted)!=('stale_target','failed') or call.clicks(): return f'a scroll renamed it and {acted}'
 
 
+LIST = '<h1>Top</h1><ul id=u><li id=one>One <button id=b>Go</button></li><li hidden>Two</li><li>Three</li></ul><p class=n>A</p><p class=n>B</p>'
+
+
+def part(call, page):
+    page(LIST)
+    whole = call('scene_query',compact=True)
+    rows = whole['nodes']
+    first = next(at for at,row in enumerate(rows) if row['tag']=='ul')
+    after = next(at for at,row in enumerate(rows) if row['tag']=='p')
+    want = rows[first:after]
+    for within in ['#u','ul','scene-node='+rows[first]['nodeKey']]:
+        got = call('scene_query',compact=True,within=within)
+        if got.get('nodes')!=want or got['truncated']: return f'{within} answered {str(got)[:400]}'
+        full = call('scene_query',within=within)['nodes']
+        if [row['nodeKey'] for row in full]!=[row['nodeKey'] for row in want]: return f'{within} in full answered {full}'
+        if full[0]['parent']!=-1: return f'the root is in {full[0]["parent"]}'
+        ids = {row['id'] for row in full}
+        if any(row['parent'] not in ids for row in full[1:]): return f'a row lost its parent: {full}'
+        if next(row for row in full if row['name']=='Go')['parent']!=next(row for row in full if row['tag']=='li')['id']: return 'the button left its item'
+    short = call('scene_query',compact=True,within='#u',maxNodes=2)
+    if len(short['nodes'])!=2 or not short['truncated']: return f'a short answer says {short}'
+    exact = call('scene_query',compact=True,within='#u',maxNodes=len(want))
+    if exact['truncated']: return 'an answer that holds everything says it was cut'
+    leaf = call('scene_query',compact=True,within='#b')
+    if [row['name'] for row in leaf['nodes']]!=['Go']: return f'one button answered {leaf}'
+    found = call('scene_query',within='#u',role='button')['nodes']
+    if [row['name'] for row in found]!=['Go']: return f'a filter inside answered {found}'
+    hidden = call('scene_query',compact=True,within='li[hidden]')
+    if hidden.get('nodes')!=[] or hidden['truncated']: return f'a hidden part answered {hidden}'
+    for within, code in [('#none','operation_failed'),('.n','ambiguous_target'),('scene-node=#none','operation_failed'),('scene-node=','operation_failed'),
+            ('b[','invalid_arguments'),('','invalid_arguments')]:
+        bad = call('scene_query',within=within)
+        if bad.get('code')!=code: return f'{within!r} answered {bad}'
+    both = call('scene_query',within='#u',sinceSceneId=whole['sceneId'])
+    if both.get('code')!='invalid_arguments': return f'with sinceSceneId it answered {both}'
+
+
+def partial(call, page):
+    page(LIST)
+    seen = call('scene_query',compact=True,within='#u')
+    key = 'scene-node='+next(row['nodeKey'] for row in seen['nodes'] if row['name']=='Go')
+    since = call('scene_query',sinceSceneId=seen['sceneId'])
+    acted = call('preview_act',action='click',locator=key,sceneId=seen['sceneId'])
+    if call.backend=='scene':
+        if since.get('changed')!=[] or since['added'] or acted.get('outcome')!='dispatched': return f'Scene answered {since} and {acted}'
+    elif since.get('code')!='unknown_scene' or said(acted)!=('invalid_arguments','rejected') or call.clicks():
+        return f'WebKit answered {since} and {acted}'
+    call('preview_evaluate',expression='hits.length=0')
+    acted = call('preview_act',action='click',locator=key)
+    if acted.get('outcome')!='dispatched' or call.clicks()!=['click:b']: return f'the key alone answered {acted}'
+
+
 def crowd(call, page):
     page('<button id=b>Alone</button><ul id=u></ul>',"document.getElementById('u').innerHTML='<button>Same</button>'.repeat(3000)")
     start = time.monotonic()
@@ -163,6 +217,8 @@ def liar(call, page):
     if said(click(call,'button','Lie'))!=('operation_failed','rejected'): return 'a lie named the button'
     acted = click(call,'button','Save')
     if acted.get('outcome')!='dispatched' or call.clicks()!=['click:b']: return f'answered {acted}'
+    seen = call('scene_query',compact=True,within='#b')
+    if [row['name'] for row in seen.get('nodes',[])]!=['Save']: return f'within answered {seen}'
 
 
 def nested(call, page):
@@ -173,6 +229,7 @@ def nested(call, page):
         const inner=document.getElementById('f').contentDocument;
         inner.body.innerHTML='<nav><button>In</button></nav>'; inner.querySelector('button').onclick=()=>hits.push('frame');
         document.getElementById('k').attachShadow({mode:'closed'}).innerHTML='<button>Shut</button>'""")
+    rows = {row['tag']:row['nodeKey'] for row in call('scene_query',compact=True)['nodes']}
     for name, hit in [('Shadow','shadow'),('In','frame')]:
         for way in [{},{'native':True}]:
             call('preview_evaluate',expression='hits.length=0')
@@ -181,6 +238,10 @@ def nested(call, page):
             if own!=[hit]: return f'{name} {way} got {own}: {acted}'
     for name in ('Shut','Far'):
         if said(click(call,'button',name))!=('operation_failed','rejected'): return f'{name} was found'
+    for within, want in [('#h',['Shadow']),('#f',['In']),('scene-node='+rows['section'],['Shadow']),('scene-node='+rows['nav'],['In']),('#k',[]),('#o',[])]:
+        seen = call('scene_query',compact=True,within=within)
+        if [row['name'] for row in seen['nodes'] if row['tag']=='button']!=want or seen['truncated']: return f'{within} answered {seen}'
+    if call('scene_query',within='nav').get('code')!='operation_failed': return 'a selector reached into a frame'
     call('preview_evaluate',expression="document.getElementById('f').contentDocument.querySelector('nav').append(Object.assign(document.createElement('button'),{textContent:'Shadow'}))")
     if said(click(call,'button','Shadow'))!=('ambiguous_target','rejected'): return 'two in different roots were not told apart'
 
@@ -192,6 +253,9 @@ def cut(call, page):
     for name in ('Save','None'):
         acted = click(call,'button',name)
         if said(acted)!=('operation_failed','rejected') or call.clicks(): return f'{name} answered {acted}'
+    for within, truncated in [('#s',False),('#b',False),('#d',True),('body',True)]:
+        seen = call('scene_query',compact=True,within=within)
+        if seen.get('truncated')!=truncated: return f'{within} says {str(seen)[:200]}'
     if time.monotonic()-start>10: return f'took {time.monotonic()-start:.1f} s'
     # Too slow to read in the time given is refused too, before the host gives up and cannot tell.
     page('<div id=d></div>',"document.getElementById('d').innerHTML='<button>x</button>'.repeat(19000)")
@@ -200,4 +264,4 @@ def cut(call, page):
 
 
 if __name__=='__main__':
-    actions.main(gone,unread,named,unsure,shifting,crowd,liar,nested,cut)
+    actions.main(gone,unread,named,unsure,shifting,part,partial,crowd,liar,nested,cut)
