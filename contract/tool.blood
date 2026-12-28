@@ -13,7 +13,7 @@ priv fn kind_for(tool_name: str, key: str) -> str {
         "includeImage" | "open" | "clear" | "lockOrigin" | "save" | "preferSpeed" | "offscreen" | "marks" | "show" | "blockAssets" | "popups" | "media" | "safari" | "native" | "interactiveOnly" | "includePixels" | "deep" | "minimize" | "compact" => "boolean",
         "width" | "height" | "count" | "maxSize" | "columns" | "bitrate" | "frameCount" | "fps" | "timeoutMs" | "maxNodes" | "minHitPx" | "step" | "offset" | "limit" => "integer",
         "x" | "y" | "deltaX" | "deltaY" | "minApca" | "minWcag" | "deltaMs" | "jumpPx" | "audioOffsetMs" | "threshold" => "number",
-        "seconds" | "frames" | "variants" | "network" | "paths" | "checks" | "iosurfaceIds" => "array",
+        "seconds" | "frames" | "variants" | "network" | "paths" | "checks" | "iosurfaceIds" | "steps" => "array",
         "rect" | "expect" => "object",
         "message" | "cookies" => "any",
         "tabId" | "sceneTabId" | "newTabId" | "timelineId" | "sceneId" | "sinceSceneId" | "fromSceneId" | "toSceneId" | "url" | "root" | "profile" | "remove" | "downloadDirectory" | "uploadRoot" | "expression" | "action" | "locator" | "text" | "key" | "modifiers" | "path" | "audioPath" | "replay" | "baseline" | "css" | "value" | "output" | "condition" | "codec" | "directory" | "backend" | "clock" | "mode" | "cloneJsMode" | "format" | "role" | "selector" => "string",
@@ -45,7 +45,8 @@ priv fn property_for(tool_name: str, key: str) -> str {
         "offset" => r#"{"type":"integer","minimum":0,"maximum":2147483647}"#,
         "maxNodes" => r#"{"type":"integer","minimum":1,"maximum":5000}"#,
         "deltaMs" => r#"{"type":"number","minimum":0,"maximum":600000}"#,
-        "timeoutMs" => r#"{"type":"integer","minimum":100,"maximum":60000}"#,
+        "timeoutMs" => if tool_name == "preview_run" { r#"{"type":"integer","minimum":100,"maximum":120000}"# } else { r#"{"type":"integer","minimum":100,"maximum":60000}"# },
+        "steps" => r#"{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"act":{"type":"object"},"wait":{"type":"object"},"observe":{"type":"object"},"clock":{"type":"object"}},"minProperties":1,"maxProperties":1,"additionalProperties":false}}"#,
         "width" | "height" => r#"{"type":"integer","minimum":1,"maximum":4096}"#,
         "count" => r#"{"type":"integer","minimum":1,"maximum":24}"#,
         "network" => r#"{"type":"array","maxItems":128,"items":{"type":"object","properties":{"url":{"type":"string"},"method":{"type":"string","enum":["GET","HEAD","POST","PUT","PATCH","DELETE"]},"status":{"type":"integer","minimum":200,"maximum":599},"body":{"type":"string"},"delayMs":{"type":"integer","minimum":0,"maximum":60000},"offline":{"type":"boolean"}},"required":["url"],"additionalProperties":false}}"#,
@@ -133,6 +134,9 @@ priv fn valid_for(tool_name: str, key: str, v: std.json.Cursor) -> bool fails { 
                         if keys.contains(name) { return false }
                         keys.push(name.clone())
                     }
+                } else if key == "steps" {
+                    // What a step holds is checked by the tool it stands for.
+                    if count > 16 || !(item.kind()? is .Object) { return false }
                 } else if key == "variants" {
                     let css = item.as_str()?
                     if count > 32 || css.len() > 16384 || css.trim().is_empty() || css.contains("\x00") { return false }

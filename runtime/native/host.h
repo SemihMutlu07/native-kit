@@ -27,6 +27,8 @@ void DisposeTabs(void);
 void SceneCall(NSString *name, Object args, NSString *script, Reply done);
 // The session command being carried out, or nil. What it starts later goes on as that command with Resume.
 id Current(void);
+// Whether that command has been called off, even if what it did last could not be.
+BOOL Cancelled(void);
 void Resume(id job, dispatch_block_t work);
 // How to end the thing a command now waits for. It is called at once if the command has been cancelled.
 void OnCancel(id job, Reply finish);
@@ -34,6 +36,8 @@ void OnCancel(id job, Reply finish);
 void HandOver(Object (^operation)(void), Reply done, void (^submit)(dispatch_block_t work));
 void Invoke(NSString *domain, NSString *name, Object args, NSString *script, Reply done);
 BOOL Streaming(void);
+// What a preview_run answers when it does not get to its end.
+Object StoppedRun(NSUInteger at, NSArray *ran, Object why);
 void DMREnqueue(NSString *domain, NSString *name, Object args, NSString *script);
 void Pump(void);
 uint64_t Store(NSData *data);

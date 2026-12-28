@@ -24,7 +24,7 @@ test "MCP removes only the inline payload and preserves equal strings and sessio
 
 test "every registered tool uses explicit typed argument schemas" {
     let items = registry.entries()
-    assert items.len() == if std.os.macos() { 38 } else { 24 }
+    assert items.len() == if std.os.macos() { 39 } else { 24 }
     for item in items {
         assert item.tool.has_registered_keys()
         assert item.version == if item.domain == "scene" { 3 } else { 2 }
@@ -38,6 +38,8 @@ test "protocol rejects unsupported routes and ambiguous scene operations" {
             "preview_open" => [r#"{"url":"about:blank","backend":"other"}"#, r#"{"url":"about:blank","clock":"paused"}"#,
                                r#"{"url":"about:blank","network":[]}"#, r#"{"url":"about:blank","backend":"scene","network":[]}"#],
             "preview_profiles" => [r#"{"remove":7}"#, r#"{"remove":null}"#, r#"{"profile":"a"}"#],
+            "preview_run" => [r#"{}"#, r#"{"steps":[]}"#, r#"{"steps":{}}"#, r#"{"steps":[7]}"#, r#"{"steps":[{"wait":{}}],"timeoutMs":99}"#, r#"{"steps":[{"wait":{}}],"timeoutMs":120001}"#,
+                              r#"{"steps":[{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}]}"#],
             "scene_query" => [r#"{"compact":true,"role":"button"}"#, r#"{"sinceSceneId":"s","selector":"button"}"#],
             "preview_act" => [r#"{"action":"click","sceneId":"s","locator":"button"}"#, r#"{"action":"click","sceneId":7,"locator":"aria-ref=a"}"#],
             "scene_motion" => [r#"{"selector":"body","frameCount":601}"#,r#"{"selector":"body","fps":0}"#],
@@ -85,6 +87,26 @@ test "an action the host refuses says that nothing reached the page" {
     }
 }
 
+test "a run is refused whole when one of its steps is" {
+    let good = r#"{"act":{"action":"click","locator":"a","expect":{"condition":"text","value":"Saved"}}}"#
+    let rest = r#"{"wait":{"condition":"url","value":"done","timeoutMs":60000}},{"observe":{"compact":true}},{"clock":{"mode":"manual","frames":2}}"#
+    assert kit.check_steps(std.json.Cursor.new("{\"steps\":[$good,$rest]}"))?.is_empty()
+    for bad in [
+        r#"{}"#, r#"{"click":{}}"#, r#"{"preview_act":{"action":"click","locator":"a"}}"#, r#"{"act":7}"#, r#"{"act":[]}"#, r#"{"act":null}"#,
+        r#"{"act":{"action":"click"}}"#, r#"{"act":{"action":"click","locator":"a","more":1}}"#, r#"{"act":{"action":"click","locator":"a","locator":"b"}}"#,
+        r#"{"act":{"action":"click","locator":"a","tabId":"other"}}"#, r#"{"observe":{"t\u0061bId":"other"}}"#, r#"{"act":{"action":"click","locator":"a","timeoutMs":99}}"#,
+        r#"{"wait":{}}"#, r#"{"observe":{"maxNodes":0}}"#, r#"{"clock":{"mode":"live","frames":1}}"#,
+        r#"{"observe":{},"wait":{"condition":"network_idle"}}"#, r#"{"observe":{},"observe":{}}"#,
+    ] {
+        assert kit.check_steps(std.json.Cursor.new("{\"steps\":[$good,$bad,$good]}"))?.starts_with("Step 2: ")
+    }
+    if !std.os.macos() { return }
+    provide { kit.Native } {
+        let reply = kit.call("preview_run", "{\"steps\":[$good,{}]}")
+        assert reply.contains("invalid_arguments") && reply.contains("Step 2: ") && !reply.contains("stoppedAt")
+    }
+}
+
 test "a cancel has no answer and a request that mentions one does" {
     provide { kit.Native } {
         for line in [r#"{"v":2,"cancel":7}"#, r#"{"v":2,"cancel":"a"}"#, r#"{"v":2,"cancel":null}"#] { assert kit.command(line).is_empty() }
@@ -126,7 +148,7 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
     assert linux.len() == 24
     for item in linux {
         assert item.domain != "scene"
-        assert item.tool.name != "preview_check" && item.tool.name != "preview_compare" && item.tool.name != "preview_profiles"
+        assert item.tool.name != "preview_check" && item.tool.name != "preview_compare" && item.tool.name != "preview_profiles" && item.tool.name != "preview_run"
         for key in ["network", "audioPath", "audioOffsetMs", "iosurfaceIds", "sceneTabId", "frameCount", "fps"] { assert !item.tool.optional.contains(key) }
         // The advertised schema must not offer what dispatch rejects.
         let schema = item.tool.schema_for_version(item.domain, item.version)
@@ -150,7 +172,7 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
             assert (std.text.from_utf8_slice(fields.field("clock")?.field("enum")?.raw()?) ?? "") == r#"["live"]"#
         }
     }
-    assert registry.platform_entries(true).len() == 38
+    assert registry.platform_entries(true).len() == 39
     for args in [
         r#"{"url":"about:blank","backend":"scene"}"#,
         r#"{"url":"about:blank","clock":"manual"}"#,
@@ -163,6 +185,7 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
         provide { kit.Native } {
             assert kit.call("scene_query", "{}").contains("Unknown tool")
             assert kit.call("preview_profiles", "{}").contains("Unknown tool")
+            assert kit.call("preview_run", "{}").contains("Unknown tool")
             assert kit.call("preview_open", r#"{"url":"about:blank","backend":"scene"}"#).contains("unsupported_backend")
         }
     }

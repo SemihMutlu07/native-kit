@@ -348,6 +348,12 @@ pub fn script(name: str) -> str {
         "#)}"),
         // scene_bridge.m has the rest.
         "scene_query" | "scene_audit" => with_boxes(""),
+        // Every script its steps use, by tool. The host reads this and no page does.
+        "preview_run" => {
+            let parts: Vec<str> = []
+            for tool in ["preview_act", "preview_wait_for", "scene_query"] { parts.push("\"$tool\":${std.json.encode(script(tool))}") }
+            "{${std.text.join(parts, ",")}}"
+        },
         "preview_send" => r#"return dispatchEvent(new CustomEvent('native-message',{detail:options.message}));"#,
         "preview_trace" => r#"
             const events = performance.getEntriesByType('resource').slice(-200).map(e=>({
@@ -373,7 +379,8 @@ pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
     let height = a.u64_or("height", 768)?
     if width < 1 || height < 1 || width > 4096 || height > 4096 { return "Viewport must be in 1..4096" }
     let timeout = a.u64_or("timeoutMs", 15000)?
-    if timeout < 100 || timeout > 60000 { return "Use timeoutMs in 100..60000" }
+    let longest: u64 = if a.get_field("steps")?.is_some() { 120000 } else { 60000 }
+    if timeout < 100 || timeout > longest { return "Use timeoutMs in 100..$longest" }
     let point = a.get_field("x")?.is_some()
     let locator = a.get_field("locator")?.is_some()
     if point != a.get_field("y")?.is_some() || (point && locator) { return "Pass a locator or both x and y" }

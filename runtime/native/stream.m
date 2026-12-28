@@ -29,6 +29,7 @@ static NSUInteger outstanding;
 BOOL Streaming(void) { return incoming != nil; }
 
 id Current(void) { return current; }
+BOOL Cancelled(void) { return current.cancelled; }
 
 void Resume(id job, dispatch_block_t work) {
     DMRJob *outer = current;
@@ -88,7 +89,9 @@ static void MakeRoom(NSData *line) { for (size_t n = Cost(line); n; n--) dispatc
 
 static void AnswerUnstarted(NSData *token, NSString *name) {
     Object problem = Problem(@"cancelled",@"Cancelled");
-    [ready addObject:@[token,Encoded([name isEqual:@"preview_act"] ? Outcome(problem,@"cancelled") : problem)]];
+    if ([name isEqual:@"preview_act"]) problem = Outcome(problem,@"cancelled");
+    if ([name isEqual:@"preview_run"]) problem = StoppedRun(1,@[],problem);
+    [ready addObject:@[token,Encoded(problem)]];
 }
 
 static void Cancel(id ident) {

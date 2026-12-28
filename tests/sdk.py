@@ -132,7 +132,7 @@ def main():
         results = guide.split('## Tool results\n', 1)[1]
         documented = [name for line in results.splitlines() if line.startswith('| `')
                       for name in re.findall(r'`([^`]+)`', line.split('|')[1])]
-        assert len(catalog) == (38 if DARWIN else 24)
+        assert len(catalog) == (39 if DARWIN else 24)
         assert names & MAC_ONLY == (MAC_ONLY if DARWIN else set())
         assert sorted(documented) == sorted(names | MAC_ONLY), documented
         run(package, 'clang', '-Wall', '-Wextra', '-Werror', 'examples/catalog.c',

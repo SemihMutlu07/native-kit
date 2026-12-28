@@ -4,6 +4,7 @@
 
 extern id<WKURLSchemeHandler> Assets(NSString *path, BOOL offline);
 void CheckPages(Object args, NSString *script, Reply done);
+void Run(Object args, NSString *script, Reply done);
 
 // Holds playback while nobody is shown the view, unless the tab was opened with media.
 @interface DMRWebView : WKWebView
