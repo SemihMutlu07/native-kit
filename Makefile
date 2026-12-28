@@ -16,7 +16,7 @@ bench: all
 phase1 bench:
 	BLOOD="$(BLOOD)" python3 -B bench/run.py
 # Model-free tasks, payload bytes and latency. Needs no rival browsers.
-bench-core: all
+bench-core: all $(if $(filter Darwin,$(UNAME)),probes)
 	python3 -B bench/core.py --save
 clean:
 	rm -rf build runtime/build

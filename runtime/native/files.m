@@ -70,13 +70,8 @@ NSString *Clip(NSString *text) {
     }
     [self event:@"download.failed" data:Failure(error.localizedDescription)];
 }
+// Downloads are stopped by dispose, which waits for them.
 - (void)cancelTransfers {
-    for (NSString *path in self.downloads.allKeys) {
-        WKDownload *download = self.downloads[path];
-        download.delegate = nil;
-        [download cancel:^(NSData *data) { (void)data; [NSFileManager.defaultManager removeItemAtPath:path error:nil]; }];
-    }
-    [self.downloads removeAllObjects];
     for (NSURL *url in self.uploads) [NSFileManager.defaultManager removeItemAtURL:url error:nil];
 }
 - (Object)prepareUpload:(NSString *)name {
