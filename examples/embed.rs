@@ -9,6 +9,7 @@ unsafe extern "C" {
                    out: *mut u8, capacity: usize) -> u64;
     fn dormer_read(out: *mut u8, capacity: usize) -> u64;
     fn dormer_view(tab: *const u8, len: usize) -> u64;
+    fn dormer_shutdown() -> u64;
 }
 
 pub fn call(name: &str, json: &str) -> Result<String, &'static str> {
@@ -39,5 +40,7 @@ fn main() {
     // In a GPUI window, use the SDK gpui.rs attach helper for this tab.
     println!("{}", call("preview_close", "{}").unwrap());
     assert!(native_view("default").is_none());
+    // Closes whatever is still open. Call it before the app lets go of the library.
+    assert_eq!(unsafe { dormer_shutdown() }, 1);
     unsafe { blood_thread_leave() };
 }

@@ -73,6 +73,7 @@ test-check: all
 	python3 -B tests/words.py
 	python3 -B tests/run.py
 	python3 -B tests/repair.py
+	python3 -B tests/textclient.py
 	python3 -B tests/sessions.py
 test-audio: all
 	python3 -B tests/audio.py
@@ -130,6 +131,7 @@ LINK = -Ibuild -Lbuild -ldormer -Wl,-rpath,'$$ORIGIN'
 test: adapters check
 	BLOOD_NO_VERDICT_CACHE=1 $(BLOOD) test --release --all-reaching
 	python3 tests/integration.py
+	python3 -B tests/textclient.py
 adapters: all
 	clang -Wall -Wextra -Werror tests/abi.c $(LINK) -o build/abi
 	clang -Wall -Wextra -Werror -shared -fPIC -I$(NODE_INCLUDE) examples/node.c $(LINK) -o build/dormer.node

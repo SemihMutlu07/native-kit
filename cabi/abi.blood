@@ -32,12 +32,21 @@ pub fn scene_view_address(tab: [u8]) -> u64 {
 @export("dormer_version")
 pub fn version() -> u64 { 2 }
 
-/// Same envelope as a v2 session, completed synchronously on the host thread.
+/// Close every tab, stop its downloads and delete partial files and staged uploads. On macOS also the PNGs
+/// that preview_snapshot saved without output. Returns 1 when that is done, also when nothing was open.
+/// Returns 0 and does nothing on another thread than the calls or during one. Later calls start from no tabs.
+@export("dormer_shutdown")
+pub fn shutdown() -> u64 {
+    provide { kit.Native } { kit.Native.shutdown() }
+}
+
+/// Same envelope as a v2 session, completed synchronously on the host thread. A direct call has nothing
+/// in flight, so a cancel line does nothing and answers {}.
 @export("dormer_request")
 pub fn request(line: [u8], mut out: [u8]) -> u64 {
     provide { kit.Native } {
         let result = kit.command(std.text.from_utf8_slice(line) ?? "")
-        let size = kit.Native.save(result)
+        let size = kit.Native.save(if result.is_empty() { "{}" } else { result })
         if size <= out.len() { return kit.Native.read(mut out) }
         size
     }

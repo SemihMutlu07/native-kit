@@ -61,6 +61,12 @@ final class Desktop: NSObject, NSWindowDelegate {
             let steps = error.result?["steps"] as? [[String: Any]]
             precondition(steps?.map { $0["outcome"] as? String } == ["dispatched", "rejected"])
         }
+        let stored = try tab.call("preview_profiles")
+        precondition(stored["profiles"] is [Any])
+        let other = try BrowserTab(url: URL(string: "about:blank")!, options: ["safari": true, "width": 500, "tabId": "ignored"])
+        let agent = try other.call("preview_evaluate", ["expression": "navigator.userAgent"])
+        precondition((agent["value"] as? String)?.contains("Version/18.0 Safari") == true && other.view?.bounds.width == 500)
+        try other.close()
         let png = try tab.capturePNG()
         precondition(NSImage(data: png) != nil)
         let host = NSHostingView(rootView: BrowserView(tab: tab))
@@ -73,7 +79,9 @@ final class Desktop: NSObject, NSWindowDelegate {
         do {
             _ = try tab.capturePNG()
             preconditionFailure("Closed tab accepted a capture")
-        } catch is DormerError {}
+        } catch let error as DormerError {
+            precondition(error.code == "client" && error.result == nil)
+        }
         try DormerRuntime.call("preview_open", ["backend":"scene", "clock":"manual", "url":"about:blank"])
         let scene = try DormerRuntime.sceneView()
         host.addSubview(scene)

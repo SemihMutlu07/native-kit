@@ -86,24 +86,131 @@ def ts_type(schema):
             'string': 'string', 'boolean': 'boolean'}[schema.get('type')]
 
 
+def result_types(scene):
+    """What the tools a caller reads most answer. tests/clients.py holds these to real answers of both engines."""
+    # Native input on Linux answers without an outcome.
+    outcome = 'outcome' if scene else 'outcome?'
+    lines = [
+        '/** Reading a tab, or loading a page into it. */',
+        'export interface TabStatus {',
+        '  tabId: string; url: string; title: string; loading: boolean; viewport: {width: number; height: number};',
+        '  visible: boolean; offscreen: boolean; handoff: boolean; backend: "wk" | "scene"; clockMode: "live" | "manual";',
+        '  /** WebKit on macOS. The process of the page has ended. */',
+        '  crashed?: boolean;',
+        '  /** The rest is there on Scene. */',
+        '  clockMs?: number; frameSeq?: number; reloadRequired?: boolean; timelineId?: string; step?: number | null; lastStep?: number;',
+        '  unavailableReason?: string | null; forkedFrom?: string;',
+        '  /** With network fixtures. */',
+        '  pendingRequests?: number;',
+        '  /** With the Scene worker. */',
+        '  worker?: boolean; jsEngine?: string;',
+        '}',
+        'export type RunTarget = {tag: string; role: string; name: string; nodeKey?: string};',
+        'export interface ActResult {',
+        f'  value: true; {outcome}: "dispatched" | "verified" | "ambiguous"; dispatch?: "responder" | "scene"; target?: RunTarget;',
+        '  /** Scene. How many scrolls brought the target into view. */',
+        '  scrolled?: number;',
+        '}',
+        '/** Read this from result on the DormerError of a preview_act. */',
+        'export interface ActError {',
+        f'  error: string; code: string; {outcome}: "rejected" | "failed" | "dispatched" | "timeout" | "ambiguous" | "cancelled";',
+        '  scrolled?: number; clockMode?: "live" | "manual";',
+        '}',
+        '/** A PNG: inline base64, or the file it was written to when output was given. */',
+        'export type Capture = {text: string; capability?: "scene"; tabId?: string; sceneId?: string} & (',
+        '  | {screenshot: {data: string; mimeType: "image/png"; width: number; height: number}; screenshotPath?: never}',
+        '  | {screenshotPath: string; width: number; height: number; screenshot?: never});',
+        'export interface SnapshotElement {',
+        '  ref: string; role: string; name: string; tag: string; box: {x: number; y: number; width: number; height: number};',
+        '  /** WebKit. */',
+        '  disabled?: boolean;',
+        '}',
+        'export interface Snapshot extends TabStatus {',
+        '  dom: string; visibleText: string; accessibilityTree: SnapshotElement[];',
+        '  interactiveElements: Array<SnapshotElement & {mark: number; locator: string; occludedBy?: number | null}>;',
+        '  consoleEntries: Array<{level: string; text: string}>; networkEntries: Array<Record<string, unknown>>;',
+        '  /** Scene. */',
+        '  sceneId?: string; capability?: "scene";',
+        '  /** With includeImage, marks, save or output. */',
+        '  text?: string; screenshot?: {data: string; mimeType: "image/png"; width: number; height: number};',
+        '  screenshotPath?: string; width?: number; height?: number;',
+        '}',
+    ]
+    if scene:
+        lines.extend([
+            '/** A key is there when the element says so. */',
+            'export type NodeState = {expanded?: boolean; pressed?: boolean | "mixed"; checked?: boolean | "mixed"; selected?: boolean; filled?: boolean};',
+            'export interface SceneNode {',
+            '  id: number; parent: number; nodeKey: string; tag: string; role: string; name: string; state?: NodeState;',
+            '  box: {x: number; y: number; w: number; h: number}; clip: {x: number; y: number; w: number; h: number};',
+            '  paintOrder: number; occludedBy: number | null; interactive: boolean; focusable: boolean; disabled: boolean;',
+            '  /** The rest is there on Scene. */',
+            '  pointerEvents?: boolean; locator?: string; mark?: number; styleRef?: {sheet: string; rule: string; property?: string};',
+            '  text?: {lines: number; clipped: boolean; lastLineWrapped: boolean; fontFamily: string; sizePx: number; lineHeightPx: number;',
+            '    lastLineWords: number; lastLineWidth: number; prevLineWidth: number};',
+            '  contrast?: {fg: string; bg: string; apca: number; wcag: number; worstStopWcag: number};',
+            '}',
+            '/** With compact. box is x, y, width and height. */',
+            'export interface SceneRow {',
+            '  nodeKey: string; tag: string; role: string; name: string; box: [number, number, number, number];',
+            '  interactive: boolean; disabled: boolean; state?: NodeState;',
+            '}',
+            'export interface SceneObservation {',
+            '  tabId: string; sceneId: string; documentId: string; capability: "scene" | "wk_approx"; truncated: boolean;',
+            '  viewport: {width: number; height: number; dpr: number};',
+            '}',
+            'export interface SceneFrame extends SceneObservation {',
+            '  nodes: SceneNode[]; frameSeq: number; clockMs: number; clockMode: "live" | "manual"; rasterized: boolean; contentHash?: string;',
+            '}',
+            'export interface SceneRows extends SceneObservation {nodes: SceneRow[]}',
+            'export interface SceneChanges extends SceneObservation {',
+            '  fromSceneId: string; added: SceneRow[]; removed: string[]; changed: Array<{nodeKey: string} & Partial<SceneRow>>;',
+            '  /** Scene. */',
+            '  contentChanged?: boolean;',
+            '}',
+        ])
+    return lines
+
+
+# What the arguments of a scene_query say about its answer, from the narrowest to any.
+QUERIES = [(': scene_query_args & {sinceSceneId: string}', 'SceneChanges'),
+           (': scene_query_args & {compact: true; sinceSceneId?: undefined}', 'SceneRows'),
+           ('?: scene_query_args & {compact?: false; sinceSceneId?: undefined}', 'SceneFrame'),
+           ('?: scene_query_args', 'SceneFrame | SceneRows | SceneChanges')]
+
+
 def declarations(catalog):
+    scene = any(tool['name'] == 'scene_query' for tool in catalog)
     lines = ["// Generated from dormer list.",
-             "export function call(name: 'list'): Array<{name: string, description: string, inputSchema: object}>;"]
-    async_calls = ['export class Session {', '  constructor(executable?: string);', '  close(): Promise<void>;']
+             'export interface Tool {name: string; description: string; inputSchema: object; _meta: {version: number; capability: string}}',
+             "export function call(name: 'list'): Tool[];"]
+    async_calls = [
+        'export class Session {', '  constructor(executable?: string);',
+        '  /** Reject every open call and wait for the child to end, 10 seconds at most. */', '  close(): Promise<void>;',
+        '  tools(): Promise<Tool[]>;']
     lines.extend([
-        '/** What a call throws when the tool answers with an error. result is that whole answer. */',
-        'export interface DormerError<Result = Record<string, unknown>> extends Error {code: string; result: Result}',
+        '/** What a call throws. result is the whole answer of the tool. It is undefined when the client itself gave up, with',
+        ' * code "client", and when the signal was aborted before anything was sent, with code "cancelled". */',
+        'export class DormerError<Result = Record<string, unknown>> extends Error {',
+        '  constructor(tool: string, message: string, code?: string, result?: Result);',
+        '  tool: string; code: DormerCode | "client"; result: Result | undefined;',
+        '}',
+        '/** Aborting asks the host to call the work off. The call then rejects with the answer the host gives. */',
+        'export interface CallOptions {signal?: AbortSignal}',
+        *result_types(scene),
         'export type TabEvent = ({ v: 2; tabId: string } & (',
         '  | { type: "navigation.finished" | "popup.opened"; data: {tabId: string; url: string} }',
         '  | { type: "popup.failed" | "download.failed"; data: {code: string; error: string} }',
         '  | { type: "download.started"; data: {path: string; suggestedName: string} }',
         '  | { type: "download.finished"; data: {path: string} }',
         '  | { type: "dialog"; data: {kind: "alert" | "confirm" | "prompt"; message: string; answer: boolean | null} }',
-        '  | { type: "permission.denied"; data: {kind: "camera" | "microphone" | "camera_and_microphone" | "geolocation"} }',
+        '  | { type: "permission.denied"; data: {kind: "camera" | "microphone" | "camera_and_microphone" | "geolocation" | "screen"} }',
         '  | { type: "auth.required"; data: {host: string; realm: string} }',
         '  | { type: "handoff.shown" | "handoff.hidden" | "handoff.closed" | "process.terminated"; data: object }))',
         '  | { v: 3; tabId: string; type: "backend.fallback"; data: {reason: string; detail: string; origin: string} };',
     ])
+    codes = ' | '.join(json.dumps(code) for code in catalog[0]['_meta']['codes'])
+    lines.append(f'/** Every code an error can carry. */\nexport type DormerCode = {codes};')
     if any(tool['name'] == 'scene_timeline' for tool in catalog):
         lines.extend([
             'export interface TimelineEntry {',
@@ -134,7 +241,6 @@ def declarations(catalog):
             '  | {wait: StepOf<preview_wait_for_args>; act?: never; observe?: never; clock?: never}',
             '  | {observe: StepOf<scene_query_args>; act?: never; wait?: never; clock?: never}',
             '  | {clock: StepOf<clock_step_args>; act?: never; wait?: never; observe?: never};',
-            'export type RunTarget = {tag: string; role: string; name: string; nodeKey?: string};',
             'export interface RunCompleted {',
             '  value: true; outcome: "completed"; verified: boolean;',
             '  steps: Array<{kind: "act"; ms: number; outcome: "dispatched" | "verified"; target?: RunTarget}',
@@ -213,16 +319,20 @@ def declarations(catalog):
                           '} & ({ frames?: never; deltaMs?: never } | ({ mode: "manual" } & ({ frames?: never } | { deltaMs?: never })));'])
         else:
             lines.extend([f'export interface {args} {{', *fields, '}'])
-        signature = f"call(name: '{tool['name']}', args{required}: {args})"
         result = {'preview_events': '{events: TabEvent[]; dropped?: number}', 'preview_check': 'CheckReport', 'preview_compare': 'ComparisonReport',
-                  'scene_query': 'Record<string, unknown> & {truncated: boolean}',
+                  **dict.fromkeys(['preview_open', 'preview_navigate', 'preview_reload', 'preview_status', 'preview_resize',
+                                   'preview_back', 'preview_forward'], 'TabStatus'),
+                  'preview_act': 'ActResult', 'preview_evaluate': '{value: unknown}', 'preview_wait_for': '{value: true}',
+                  'preview_snapshot': 'Snapshot', 'preview_capture': 'Capture',
                   'scene_timeline': 'SceneTimeline', 'scene_motion': 'SceneMotion', 'scene_experiment': 'SceneExperiment',
                   'scene_seek': 'Record<string, unknown> & {tabId: string; sceneId: string; timelineId: string; clockMs: number; step: number; lastStep: number}',
                   'preview_run': 'RunCompleted',
                   'scene_export': '{output: string; steps: number; bytes: number; geometryOnly: true}'}.get(
             tool['name'], 'Record<string, unknown>')
-        lines.append(f'export function {signature}: {result};')
-        async_calls.append(f'  {signature}: Promise<{result}>;')
+        for given, answer in QUERIES if tool['name'] == 'scene_query' else [(f'{required}: {args}', result)]:
+            signature = f"call(name: '{tool['name']}', args{given}"
+            lines.append(f'export function {signature}): {answer};')
+            async_calls.append(f'  {signature}, options?: CallOptions): Promise<{answer}>;')
     lines.extend([*async_calls, '}'])
     return '\n'.join(lines) + '\n'
 

@@ -9,6 +9,7 @@ pub extern service Native {
     fn line() -> u64 = "dormer_host_line";
     fn scene_view(tab: [u8]) -> u64 = "dormer_host_scene_view";
     fn view(tab: [u8]) -> u64 = "dormer_host_view";
+    fn shutdown() -> u64 = "dormer_host_shutdown";
 }
 
 pub fn take(size: u64) -> str needs { Native } {
@@ -17,10 +18,38 @@ pub fn take(size: u64) -> str needs { Native } {
     bytes.to_str() ?? ""
 }
 
+/// Every tool with its schema. The first entry also carries the codes an error can have, in _meta.codes.
 pub fn catalog() -> str {
+    let codes: Vec<str> = []
+    for (code, _) in contract.codes() { codes.push("\"$code\"") }
     let entries: Vec<str> = []
     for item in registry.entries() { entries.push(item.tool.schema_for_version(item.domain, item.version)) }
+    entries[0] = entries[0].replace("{\"_meta\":{", "{\"_meta\":{\"codes\":[${std.text.join(codes, ",")}],")
     "[${std.text.join(entries, ",")}]"
+}
+
+/// What one tool does and takes, for a person at a terminal, or "" when there is no such tool.
+pub fn describe(name: str) -> str fails { std.json.Bad } {
+    for item in registry.entries() {
+        if item.tool.name != name { continue }
+        let schema = std.json.Cursor.new(item.tool.schema_for_version(item.domain, item.version)).field("inputSchema")?
+        let input = if item.tool.required.is_empty() { "[JSON]" } else { "JSON" }
+        let text = "Usage: dormer $name $input\n\n${item.tool.description}\n\nArguments:"
+        let fields = schema.field("properties")?
+        while fields.next_field()? is .Some(f) {
+            let key = f.key_str()?
+            let needed = if item.tool.required.contains(key) { " (required)" } else { "" }
+            text.push("\n  $key$needed  ${raw(f.value)}")
+        }
+        // What JSON Schema says about arguments together, such as two that exclude each other.
+        while schema.next_field()? is .Some(rule) {
+            let key = rule.key_str()?
+            if key == "type" || key == "properties" || key == "required" || key == "additionalProperties" { continue }
+            text.push("\n\nRule $key: ${raw(rule.value)}")
+        }
+        return text
+    }
+    ""
 }
 
 /// A refusal made before any engine is asked. An action that ends here never reached its page.

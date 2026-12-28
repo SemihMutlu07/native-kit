@@ -38,6 +38,14 @@ NSString *Clip(NSString *text) {
     [self event:@"permission.denied" data:@{@"kind":kind}];
     decide(WKPermissionDecisionDeny);
 }
+// WebKit asks nobody in the public delegate before a page captures the screen. It shows the system's
+// picker over whatever the person at this Mac is doing, and one click there hands a page their screen.
+// It does ask this, which is not in the public headers, so a WebKit without it would show the picker again.
+- (void)_webView:(WKWebView *)view requestDisplayCapturePermissionForOrigin:(WKSecurityOrigin *)origin
+        initiatedByFrame:(WKFrameInfo *)frame withSystemAudio:(BOOL)audio decisionHandler:(void (^)(NSInteger))decide {
+    [self event:@"permission.denied" data:@{@"kind":@"screen"}];
+    decide(0);
+}
 - (void)webView:(WKWebView *)view requestGeolocationPermissionForOrigin:(WKSecurityOrigin *)origin
         initiatedByFrame:(WKFrameInfo *)frame decisionHandler:(void (^)(WKPermissionDecision))decide {
     [self event:@"permission.denied" data:@{@"kind":@"geolocation"}];

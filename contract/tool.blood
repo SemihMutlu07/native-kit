@@ -63,6 +63,64 @@ priv fn property_for(tool_name: str, key: str) -> str {
     }
 }
 
+/// One sentence for an argument whose name does not say it, or whose meaning differs between tools. "" for the rest.
+priv fn note_for(tool: Tool, key: str) -> str {
+    // Without the Scene engine there are no observations to point at, one backend and one clock.
+    let seen = tool.optional.contains("sceneId")
+    if (key == "backend" || key == "clock") && !tool.optional.contains("network") { return "" }
+    match key {
+        "tabId" => if tool.name == "preview_open" { "ID for the new tab" } else { "ID of an open tab" },
+        "newTabId" => "ID for the new tab",
+        "sceneTabId" => "Manual Scene tab to record. It is not changed",
+        "locator" => if seen { "Element to act on: CSS, aria-ref= or scene-node=" } else { "Element to act on: CSS or aria-ref=" },
+        "target" => "Element to act on, by role and whole name",
+        "selector" => if tool.name == "scene_motion" { "CSS of the one element to track" } else { "CSS filter on the rows" },
+        "within" => "Element to read with all under it: CSS or scene-node=",
+        "value" => if tool.name == "preview_act" { "Option to select" } else { "Selector, text or part of the URL" },
+        "expect" => "Must hold after the action and not before it",
+        "not" => "Wait until it no longer holds",
+        "native" => "Send a real input event, not a DOM one",
+        "modifiers" => "For example Shift+Command",
+        "steps" => "Run in order",
+        "timeoutMs" => match tool.name {
+            "preview_run" => "Milliseconds for the whole run, 30000 by default",
+            "preview_check" | "preview_compare" => "Milliseconds, 45000 by default and 90000 with deep",
+            "preview_act" if seen => "Milliseconds to send the action, 15000 by default. expect has its own",
+            _ => "Milliseconds, 15000 by default",
+        },
+        "sceneId" => if tool.name == "preview_act" { "Observation the locator came from" } else { "Earlier frame to draw" },
+        "sinceSceneId" => "Earlier observation. Answers only what changed",
+        "backend" => "wk is WebKit. scene is a built-in engine for trusted local pages",
+        "clock" => "manual stands still until clock_step",
+        "profile" => "UUID of a store that outlives the tab",
+        "directory" => if tool.name == "image_thumbnails" { "Existing folder" } else { "New folder for the report" },
+        "output" => "Absolute path of a new file",
+        _ => "",
+    }
+}
+
+/// What a tool can do, as MCP hints. A hint left out has the default of the protocol: not idempotent.
+/// Read only means that neither the page, the disk nor a queue differs after the call.
+priv fn annotations_for(name: str) -> str {
+    match name {
+        "preview_status" | "preview_cookies" | "preview_wait_for" | "scene_query" | "scene_diff" | "scene_audit" | "scene_timeline" | "scene_motion" | "scene_experiment" | "media_probe" =>
+            r#""readOnlyHint":true,"openWorldHint":false"#,
+        // These run what the page or the caller wrote, and that can do anything.
+        "preview_act" | "preview_evaluate" | "preview_run" =>
+            r#""readOnlyHint":false,"destructiveHint":true,"openWorldHint":true"#,
+        "preview_open" | "preview_navigate" | "preview_back" | "preview_forward" | "preview_reload" =>
+            r#""readOnlyHint":false,"destructiveHint":false,"openWorldHint":true"#,
+        "preview_close" | "preview_profiles" =>
+            r#""readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false"#,
+        "preview_resize" | "preview_handoff" | "preview_set_cookies" | "preview_check" | "preview_compare" | "scene_seek" =>
+            r#""readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false"#,
+        // These write a new file, or drain what they answer, or add to a tab.
+        "preview_snapshot" | "preview_capture" | "preview_trace" | "preview_events" | "preview_send" | "preview_receive" | "scene_render" | "scene_export" | "tab_fork" | "clock_step" | "film_frames" | "media_transcode" | "image_thumbnails" =>
+            r#""readOnlyHint":false,"destructiveHint":false,"openWorldHint":false"#,
+        _ => "",
+    }
+}
+
 pub fn Tool.schema(tool: Tool) -> str { tool.schema_for_version("custom", 2) }
 
 pub fn Tool.schema_for(tool: Tool, domain: str) -> str { tool.schema_for_version(domain, 2) }
@@ -76,7 +134,9 @@ pub fn Tool.schema_for_version(tool: Tool, domain: str, version: u64) -> str {
             let property = if !wk_only || (key != "backend" && key != "clock") { property_for(tool.name, key) }
                 else if key == "backend" { r#"{"type":"string","enum":["auto","wk"]}"# }
                 else { r#"{"type":"string","enum":["live"]}"# }
-            props.push("\"$key\":$property")
+            let note = note_for(tool, key)
+            if note.is_empty() { props.push("\"$key\":$property") }
+            else { props.push("\"$key\":{\"description\":${std.json.encode(note)},${property[1..property.len()]}") }
         }
     }
     let fields = std.text.join(props, ",")
@@ -95,7 +155,7 @@ pub fn Tool.schema_for_version(tool: Tool, domain: str, version: u64) -> str {
     } else if tool.name == "scene_query" {
         r#","not":{"required":["within","sinceSceneId"]},"if":{"anyOf":[{"required":["sinceSceneId"]},{"required":["compact"],"properties":{"compact":{"const":true}}}]},"then":{"properties":{"selector":false,"role":false,"text":false,"rect":false,"interactiveOnly":false}}"#
     } else { "" }
-    "{\"_meta\":{\"version\":$version,\"capability\":\"$domain\"},\"name\":\"${tool.name}\",\"description\":$desc,\"inputSchema\":{\"type\":\"object\",\"properties\":{$fields},\"required\":${req}${source},\"additionalProperties\":false}}"
+    "{\"_meta\":{\"version\":$version,\"capability\":\"$domain\"},\"name\":\"${tool.name}\",\"description\":$desc,\"inputSchema\":{\"type\":\"object\",\"properties\":{$fields},\"required\":${req}${source},\"additionalProperties\":false},\"annotations\":{${annotations_for(tool.name)}}}"
 }
 
 priv fn valid_for(tool_name: str, key: str, v: std.json.Cursor) -> bool fails { std.json.Bad } {

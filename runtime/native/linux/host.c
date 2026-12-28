@@ -173,10 +173,23 @@ static void SyncDone(void *ud, JVal *result) {
     sync->done = 1;
 }
 
+static int busy;
+
+uint64_t dormer_host_shutdown(void) {
+    // No call has been made yet, so nothing is open and any thread may still become the one that calls.
+    if (!main_known) return 1;
+    if (!MainThread() || busy || Streaming()) return 0;
+    busy = 1;
+    DisposeTabs();
+    // Views are let go on the next turn of the loop.
+    Pump();
+    busy = 0;
+    return 1;
+}
+
 uint64_t dormer_host_perform(const void *cap, size_t capLen, const void *cmd, size_t n,
                           const void *json, size_t length, const void *script, size_t len) {
     KnowMain();
-    static int busy;
     if (!MainThread() || busy) {
         char *text = jencode(Failure("Call on an idle main thread"), NULL);
         uint64_t size = StoreBytes(text, strlen(text));

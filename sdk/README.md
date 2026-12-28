@@ -265,7 +265,7 @@ Limits to know:
 
 ## Discover and run
 
-`bin/dormer list` prints the same input schemas as `tools.json` and MCP `tools/list`. Send only the listed keys. Use a single command for a media job or keep a process open for a sequence. This offline example uses one tab and no network access.
+`bin/dormer --help` lists the commands and `bin/dormer --version` prints the version. `bin/dormer list` prints the same input schemas as `tools.json` and MCP `tools/list`, and `bin/dormer TOOL --help` describes one tool and its arguments. Send only the listed keys. Each entry has `annotations` that say whether the tool only reads, can destroy something, can be repeated without harm and can reach the network. An argument whose meaning differs between tools has a `description`: `locator` is the element to act on, `selector` filters rows, `within` scopes an observation and `target` names an element by role and name. Use a single command for a media job or keep a process open for a sequence. This offline example uses one tab and no network access.
 
 ```sh
 bin/dormer session <<'JSONL'
@@ -275,13 +275,52 @@ bin/dormer session <<'JSONL'
 JSONL
 ```
 
-Each line produces one JSON object. The middle reply is `{"value":42}`. On `{"error":"…"}`, correct the arguments or handle the failure before continuing. Untagged commands run serially. A lost response can follow a successful write or click. Check state before retrying. Close stdin to exit. Requests have a 1 MiB limit.
+Each line produces one JSON object. The middle reply is `{"value":42}`. On `{"error":"…"}`, correct the arguments or handle the failure before continuing. Untagged commands run serially. A lost response can follow a successful write or click. Check state before retrying. Close stdin to exit. Requests have a 1 MiB limit. A line with `"name":"list"` answers the catalog, an array in place of an object.
+
+### Error codes
+
+An error answer has `error`, a sentence for a person, and `code`, one of the words below. `bin/dormer list` carries them in `_meta.codes` of its first entry, and TypeScript exports them as `DormerCode`. A test fails if the sources answer a code that is not listed here, or list one that nothing answers. A client library that refuses a call itself uses `client`, which the host never sends.
+
+| Code | Meaning |
+| --- | --- |
+| `ambiguous_target` | Several elements fit, so nothing was sent |
+| `cancelled` | The call was called off |
+| `history_read_only` | The Scene tab is at an earlier step |
+| `human_control` | A person has the tab |
+| `invalid_arguments` | The arguments were refused |
+| `javascript` | A page script failed |
+| `navigation_failed` | The page did not load |
+| `occluded_target` | Another element covers the target |
+| `operation_failed` | It failed for the reason in `error` |
+| `policy` | The tab's settings do not allow it |
+| `process_terminated` | The page's process ended |
+| `profile_in_use` | Another tab or process has the profile |
+| `reload_required` | A Scene change failed halfway, so reload |
+| `replay_failed` | Scene could not rebuild the recorded state |
+| `result_too_large` | The step ran, but its answer was too large |
+| `stale_target` | The element is gone or has changed |
+| `stale_timeline` | The timeline belongs to an earlier document |
+| `timeout` | The time ran out |
+| `unexpected_outcome` | An action in a run ended another way |
+| `unknown_scene` | The observation has expired |
+| `unknown_surface` | The IOSurface is used up or has expired |
+| `unknown_tab` | No open tab has that ID |
+| `unsupported_backend` | This engine or platform cannot do it |
+| `unsupported_feature` | Scene cannot run this page or option |
+| `unsupported_operation` | It needs WebKit or a manual Scene clock |
+| `worker_lost` | The Scene worker ended with all its tabs |
+
+A duplicate tab ID, the limit of 32 tabs and a direct call from the wrong thread answer `operation_failed`.
 
 ### Concurrent sessions
 
 Send `{"v":2,"id":7,"name":"preview_status","arguments":{"tabId":"demo"}}`. Read `{"v":2,"id":7,"result":{...}}` and check `result.error` and `result.code`. Use a unique number or string for each outstanding request. Results can arrive out of order. Runtime operations on one tab share a queue, media jobs share a worker and up to 32 commands can be outstanding. Validation errors can return immediately. MCP uses its own JSON-RPC IDs. The catalog carries `_meta.version` and `_meta.capability`.
 
 On macOS, send `{"v":2,"cancel":7}` to call off request 7. The line has no answer of its own. Request 7 answers `cancelled` at once and its tab is free for the next command. An id that is unknown or finished is ignored, and `7` and `"7"` are two ids. Over MCP send `notifications/cancelled` with `requestId`. A page script that is already running cannot be stopped. A Scene or media call that has begun finishes and gives its own answer. The wait for an action's `expect` can be cancelled on both engines. A cancelled capture or snapshot with `output` can still write its file. Linux ignores a cancel line.
+
+The Node and Python clients speak this protocol for you. Pass `{signal}` as the third argument of `kit.call` in Node and abort it to cancel. In Python, `call = kit.start(tool, ...)` returns at once, `call.result()` waits and `call.cancel()` calls it off from any thread. A cancelled call fails with the host's own `cancelled` answer, so the `outcome` of an action is still there. A 33rd open call is refused by the client with code `client`.
+
+Closing a session fails its open calls at once with code `client`. The host then finishes the work it has begun, so a long call can hold the close. The client waits five seconds after the end of input, sends SIGTERM, and kills the host five seconds later. Cancel what should not finish before you close.
 
 Closing stdin, SIGTERM and SIGINT close every tab and delete staged uploads and partial downloads before the process ends. A main thread stuck on a client that does not read gets three seconds and then ends without that cleanup.
 
@@ -293,7 +332,7 @@ Closing stdin, SIGTERM and SIGINT close every tab and delete staged uploads and 
 - `preview_wait_for` takes `condition` of `selector`, `text`, `url` with `value`, or `network_idle` for a 300 ms quiet interval based on the main document, fetch/XHR and resource timing. `not:true` waits until the selector matches nothing, the text is not shown or the URL no longer contains the value. Use `timeoutMs` from 100 to 60000. `safari:true` sets a desktop Safari UA. `blockAssets:true` blocks images, fonts, media and a small set of ad/tracker URL patterns.
 - With `popups:true`, permitted GET links targeting a new window open a separate tab. Read `popup.opened` from `preview_events` on the parent. Pass an absolute `downloadDirectory` to save downloads under generated names. Read `download.finished` for the path. For `upload_file`, configure `uploadRoot` and `lockOrigin:true` or a local root, then provide a file input locator and a single regular filename up to 16 MiB. Close the tab to release staged copies.
 - A hidden tab keeps drawing and taking input while other windows cover it. It plays no audio or video unless you open it with `media:true`: `play()` rejects with `NotAllowedError` and an `AudioContext` stays suspended until `preview_handoff` shows the tab. Speech is always off. With `media:true` the tab plays as soon as the page asks, sound included.
-- A page never waits for a person. `alert`, `confirm` and `prompt` are answered at once: acknowledged, false and null. Camera, microphone and location are denied, and an HTTP password prompt is cancelled, so the 401 page loads. Read `dialog`, `permission.denied` and `auth.required` from `preview_events`. Page text in an event is clipped to 200 characters. `beforeunload` cannot hold a tab and has no event.
+- A page never waits for a person. `alert`, `confirm` and `prompt` are answered at once: acknowledged, false and null. Camera, microphone, location and screen capture are denied, and an HTTP password prompt is cancelled, so the 401 page loads. Screen capture is refused through a WebKit delegate method outside the public headers, because the public ones are never asked and WebKit then shows the system's screen picker to the person at the Mac. Read `dialog`, `permission.denied` and `auth.required` from `preview_events`. Page text in an event is clipped to 200 characters. `beforeunload` cannot hold a tab and has no event.
 - In a session, pages copy and paste on a clipboard of their own, never yours. Menus, date and colour pickers, suggestions and validation bubbles do not open in a hidden tab. Use `select_option` and `type` there.
 - `preview_events` keeps 200 events for a tab. When more pile up, the oldest go and the next read carries `dropped` with their number.
 - Use a dedicated UUID `profile` for persistent state. One process can have a profile open at a time. WebKit writes what a page saved about two seconds later, so a profile stays with its process for three seconds after its last tab closes, and a tab opened in that time gets the same store. Another process that asks for the profile waits up to five seconds and then gets `profile_in_use`. `preview_profiles` lists the profiles, and `{"remove":"<uuid>"}` deletes one that is not open.
@@ -381,7 +420,7 @@ See [the desktop example](examples/Desktop/Sources/Desktop) for the AppKit host.
 
 Retain the tab on the window controller. In SwiftUI, create a `BrowserTab` once in your model and use `BrowserView(tab: tab)` in the view body. A tab has one live view. Mount it in one container at a time and call `close()` when retiring the tab.
 
-`try tab.navigate(to:)` changes pages. `try tab.call("preview_snapshot")` binds the tab ID. `try DormerRuntime.call("media_probe", ["path": file.path])` reaches media tools. `try DormerRuntime.tools()` lists the catalog. Catch `DormerError` for runtime errors. Its `result` holds the whole answer of a tool that failed. Direct calls are synchronous and can pump AppKit events. Send long background jobs to the CLI.
+`try tab.navigate(to:)` changes pages. `try tab.call("preview_snapshot")` binds the tab ID. `try DormerRuntime.call("media_probe", ["path": file.path])` reaches media tools. `try DormerRuntime.tools()` lists the catalog. Pass any other `preview_open` argument in `options`, for example `BrowserTab(url: url, options: ["popups": true])`. Catch `DormerError` for runtime errors. Its `result` holds the whole answer of a tool that failed, and its code is `client` when the library itself refused the call. Direct calls are synchronous and can pump AppKit events. Send long background jobs to the CLI.
 
 Run `swift run --package-path examples/Desktop Desktop https://example.org/` for a window or pass `--check` in place of the URL for an offline embedding check. The example's local dependency points two directories up to this SDK.
 
@@ -393,7 +432,7 @@ Add `python` to your import path. Use a worker thread in an interactive terminal
 PYTHONPATH=python python3 examples/capture.py https://example.org/ ./new.png
 ```
 
-When you already know the URL, use `kit.open(url)` directly. `prepare()` opens and captures `about:blank` before your first navigation. Local roots and origin locks require a concrete initial URL. Use `tab.call('scene_timeline')` for an open Scene tab or `kit.call('film_frames', path=movie, seconds=[1.5])` for a single frame. `DormerError` carries `tool`, `code` and `message`. Context managers release tabs and stop the process.
+When you already know the URL, use `kit.open(url)` directly. `prepare()` opens and captures `about:blank` before your first navigation. Local roots and origin locks require a concrete initial URL. Use `tab.call('scene_timeline')` for an open Scene tab or `kit.call('film_frames', path=movie, seconds=[1.5])` for a single frame. `DormerError` carries `tool`, `code`, `message` and `result`. Threads can share a session, with up to 32 calls open at once and one at a time on each tab. Ctrl-C during a wait cancels that call and leaves the session usable. Run `examples/cancel.py` for a cancel and events. Context managers release tabs and stop the process.
 
 ## Agent configuration
 
@@ -403,13 +442,15 @@ Use the absolute path to the extracted executable. The host owns credentials, pr
 {"mcpServers":{"dormer":{"command":"/absolute/path/Dormer/bin/dormer","args":["mcp"]}}}
 ```
 
-For TOML clients use `[mcp_servers.dormer]` with the same `command` and `args`. Initialize the connection and discover tools. Send `tools/call` with `params.name` and `params.arguments`. Check the JSON-RPC `error`, then `result.isError`. Read successful data from `result.structuredContent`. Inline PNGs come only in the MCP image block: `structuredContent.screenshot.data` is `null` there. Prefer a new absolute `output` path when tokens or transport size matter. The host controls which URLs, local roots, profiles, cookies, expressions and files the agent may access.
+For TOML clients use `[mcp_servers.dormer]` with the same `command` and `args`. Initialize the connection and discover tools. Send `tools/call` with `params.name` and `params.arguments`. Check the JSON-RPC `error`, then `result.isError`. Read data from `result.structuredContent`, or parse the first text block, which carries the same JSON. Inline PNGs come only in the MCP image block: `screenshot.data` is `null` in both places.
+
+Some clients show their model the text blocks alone, so the text holds what a task needs. For an error it is one small object with `error`, `code` and, when there are any, `outcome`, `stoppedAt` and the kind, outcome and code of each step of a run. A message over 1 KiB is cut there, and the whole answer stays in `structuredContent`. The text of a check or comparison begins with its `status`, because findings are an answer and no error. `initialize` returns `instructions` with the basic loop: open, observe, act, read `outcome`, close. On macOS they also hold the repair loop. They name only tools the platform has. [A test](../tests/textclient.py) does a task through the text blocks alone, as Comb's MCP client would. Such a client cuts a long observation, so read a long page one part at a time with `within` or `selector`. Prefer a new absolute `output` path when tokens or transport size matter. The host controls which URLs, local roots, profiles, cookies, expressions and files the agent may access.
 
 ## Node and TypeScript
 
-Run `node examples/preview.mts` on Node 24 for an offline check that prints `42`. Keep the files in `lib` together. `index.d.mts` describes each tool's arguments. The native binding throws on invalid requests. Use the same `tabId` for all calls on a tab.
+Run `node examples/preview.mts` on Node 24 for an offline check that prints `42`. Keep the files in `lib` together. `index.d.mts` describes each tool's arguments and the results of the common ones: open, navigate, reload, status, resize, back, forward, act, evaluate, wait, snapshot, capture and `scene_query`, beside the reports and timelines typed before. The other results are `Record<string, unknown>`. The native binding throws on invalid requests. Use the same `tabId` for all calls on a tab.
 
-For concurrency use `import { Session } from './lib/index.mjs'`, then `const kit = new Session()` and `await kit.call(name, args)`. Always `await kit.close()` in `finally`. Run `node examples/session.mts` for two independent tabs. The optional `examples/effect.mts` uses `acquireUseRelease` with Effect 4 installed by the consuming project. Both clients expose runtime error codes on thrown errors. An error thrown for a tool's answer also carries that answer as `result`, so the `outcome` of an action and the `steps` and `stoppedAt` of a run are still there.
+For concurrency use `import { Session } from './lib/index.mjs'`, then `const kit = new Session()` and `await kit.call(name, args)`. Always `await kit.close()` in `finally`. Run `node examples/session.mts` for two independent tabs. The optional `examples/effect.mts` uses `acquireUseRelease` with Effect 4 installed by the consuming project. Every failure is a `DormerError`, a class you can test with `instanceof`, with `tool`, `code`, `message` and `result`. `result` is the tool's whole answer, so the `outcome` of an action and the `steps` and `stoppedAt` of a run are still there. The type `ActError` describes it for a failed action. `result` is undefined when the client itself failed, with code `client`, or when the signal was already aborted, with code `cancelled`. `await kit.tools()` lists the catalog. Run `node examples/cancel.mts` for a cancel and events.
 
 ## C and Rust
 
@@ -422,7 +463,9 @@ rustc --edition 2021 examples/embed.rs -L lib -C link-arg=-Wl,-rpath,@loader_pat
 
 Never retry a write to obtain a larger reply. Drain the response with `dormer_read`. Call `blood_thread_enter()` before the first direct call and `blood_thread_leave()` after the last response on the same thread. Call `dormer_call(name, n, json, len, NULL, 0)` once with UTF-8 byte slices. On zero inspect `blood_last_trap_msg()` immediately. Allocate the returned byte count and call `dormer_read(buffer, count)` on the same thread before the next request. Parse exactly those bytes and check `error`. A nonzero `dormer_view(tabId, len)` is a borrowed WKWebView. Detach it before `preview_close`. Keep the AppKit event loop running and serialize direct calls on the idle main thread.
 
-Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)` for the tagged session envelope with the same two-step buffer contract. In a GPUI 0.3 macOS project, include `examples/gpui.rs` as a module, open a detached tab, then call `unsafe { gpui_bridge::attach("default", window, cx) }`. Store the returned `NativeView` and render `.child(view.clone())`. Drop all clones before closing the tab.
+Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)` for the tagged session envelope with the same two-step buffer contract. A cancel line does nothing there, since a direct call has ended by the time the next begins, and answers `{}`.
+
+Call `dormer_shutdown()` before your app lets go of the library. It closes every tab, stops downloads and deletes partial files and staged uploads, which a tab left open would otherwise leave behind. It returns 1 when that is done, also when nothing was open or it was called before. It returns 0 and does nothing on another thread than your calls, or during a call. You can go on calling afterwards. The export is an addition, so the ABI number is still 2: a library from before this release does not have it. The library installs no signal handlers in your process and leaves the system clipboard alone. `dormer session` and `dormer mcp` do both for themselves. In a GPUI 0.3 macOS project, include `examples/gpui.rs` as a module, open a detached tab, then call `unsafe { gpui_bridge::attach("default", window, cx) }`. Store the returned `NativeView` and render `.child(view.clone())`. Drop all clones before closing the tab.
 
 ## Tool results
 
@@ -433,7 +476,7 @@ Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)`
 | `preview_open`, `preview_navigate`, `preview_resize`, `preview_status` | `tabId`, `url`, `title`, `loading`, `viewport`, `visible`, `backend`, `clockMode`, Scene `reloadRequired` |
 | `preview_act` | `value`, `outcome`, `target` and, for native input, `dispatch`. An error carries `error`, `code` and `outcome` |
 | `preview_evaluate`, `preview_send` | `value` containing the JSON result |
-| `preview_snapshot` | Status, `dom`, `accessibilityTree`, `interactiveElements`, `consoleEntries`, `networkEntries`, optional PNG. `save` without `output` writes a temporary PNG and returns `screenshotPath` |
+| `preview_snapshot` | Status, `dom`, `accessibilityTree`, `interactiveElements`, `consoleEntries`, `networkEntries`, optional PNG. `save` without `output` writes a temporary PNG and returns `screenshotPath`. On macOS the file is deleted when its tab closes, so pass `output` to keep one. On Linux it stays |
 | `preview_capture`, `film_frames` | `text` and `screenshot` with base64 `data`, `mimeType`, `width`, `height`. With `output`, read `screenshotPath`, `width`, `height` |
 | `preview_trace`, `preview_cookies`, `preview_receive` | Trace returns `consoleEntries` and `networkEntries`. Cookies returns `cookies`. Receive drains `messages` |
 | `preview_wait_for` | `value` set to true on success |

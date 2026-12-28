@@ -3,9 +3,11 @@ namespace web
 pub fn tools(macos: bool) -> Vec<contract.Tool> {
     let options: Vec<str> = ["tabId", "root", "profile", "offscreen", "popups", "safari", "blockAssets", "downloadDirectory", "uploadRoot", "open", "lockOrigin", "width", "height", "timeoutMs", "backend", "clock"]
     let opening = "Open a detached tab by default. Set offscreen for a transparent backing window. Use about:blank to prepare before navigation. Set open for a window, root for kit://app/, profile for a persistent UUID store, lockOrigin for same-origin navigation. Default wk."
-    let handing = "Show or hide the same persistent WebKit view for human interaction."
+    let happenings = "navigation.finished, popup.opened, popup.failed, download.started, download.finished, download.failed, process.terminated, handoff.shown, handoff.hidden"
+    let handing = "Show the tab in a window for a person to use, or hide it again. The tab needs a persistent profile."
     if macos {
         handing = "$handing While it is shown the tab answers reads, preview_handoff and preview_close, and refuses the rest with human_control."
+        happenings = "$happenings, handoff.closed, dialog, permission.denied, auth.required"
         options.push("network")
         options.push("media")
         opening = "$opening Use scene for trusted local fixtures, auto for fallback telemetry. A manual clock requires Scene. Network fixtures require an explicit manual Scene tab and never make HTTP requests. A tab that is not shown plays no audio or video. Set media to play it anyway, sound included."
@@ -26,22 +28,22 @@ pub fn tools(macos: bool) -> Vec<contract.Tool> {
         contract.Tool { name: "preview_navigate", description: "Navigate an existing tab and wait for load.", required: ["url"], optional: ["tabId", "timeoutMs"] },
         contract.Tool { name: "preview_evaluate", description: "Evaluate a JavaScript expression and await its JSON result.", required: ["expression"], optional: ["tabId", "timeoutMs"] },
         contract.Tool { name: "preview_act", description: move action, required: ["action"], optional: move acting },
-        contract.Tool { name: "preview_snapshot", description: "Read DOM, accessibility tree and diagnostics. includeImage adds a PNG. save writes output.", required: [], optional: ["tabId", "includeImage", "marks", "save", "output"] },
+        contract.Tool { name: "preview_snapshot", description: "Read DOM, accessibility tree and diagnostics. includeImage adds a PNG. save writes output, or without it a temporary PNG to use while the tab is open.", required: [], optional: ["tabId", "includeImage", "marks", "save", "output"] },
         contract.Tool { name: "preview_capture", description: "Take a viewport PNG, inline or to an exclusive output path.", required: [], optional: ["tabId", "output"] },
         contract.Tool { name: "preview_trace", description: "Read recent console messages and resource timing entries.", required: [], optional: ["tabId", "clear"] },
         contract.Tool { name: "preview_cookies", description: "Read cookies in the tab's data store, including HTTP-only cookies.", required: [], optional: ["tabId"] },
         contract.Tool { name: "preview_send", description: "Dispatch a native-message event to a local kit://app page.", required: ["message"], optional: ["tabId"] },
         contract.Tool { name: "preview_receive", description: "Drain local page messages sent through window.webkit.messageHandlers.native.", required: [], optional: ["tabId"] },
-        contract.Tool { name: "preview_events", description: "Drain typed tab events including popup and download results.", required: [], optional: ["tabId"] },
+        contract.Tool { name: "preview_events", description: "Read the tab's events and clear them. Each has a type: $happenings or backend.fallback.", required: [], optional: ["tabId"] },
         contract.Tool { name: "preview_handoff", description: move handing, required: ["show"], optional: ["tabId"] },
         contract.Tool { name: "preview_wait_for", description: "Wait for a CSS locator, text, URL substring or network idle. Set not to wait until one of the first three is gone.", required: ["condition"], optional: ["tabId", "value", "not", "timeoutMs"] },
-        contract.Tool { name: "preview_back", description: "Navigate back.", required: [], optional: ["tabId", "timeoutMs"] },
-        contract.Tool { name: "preview_forward", description: "Navigate forward.", required: [], optional: ["tabId", "timeoutMs"] },
+        contract.Tool { name: "preview_back", description: "Go back one entry in the tab's history and wait for the page. Fails when there is none.", required: [], optional: ["tabId", "timeoutMs"] },
+        contract.Tool { name: "preview_forward", description: "Go forward one entry in the tab's history and wait for the page. Fails when there is none.", required: [], optional: ["tabId", "timeoutMs"] },
         contract.Tool { name: "preview_reload", description: "Reload the current page.", required: [], optional: ["tabId", "timeoutMs"] },
         contract.Tool { name: "preview_set_cookies", description: "Set dormer_test_ preference cookies on an ephemeral loopback fixture.", required: ["cookies"], optional: ["tabId"] },
     ]
     if macos {
-        list.push(contract.Tool { name: "preview_run", description: "Run a bounded list of steps on one tab in one call and stop at the first that does not end as required. Each step has one key: act, wait, observe or clock, with the arguments of preview_act, preview_wait_for, scene_query or clock_step without tabId. An act has to end verified when it carries expect and dispatched when it does not. The answer lists each step that ran. timeoutMs covers the whole run, 30000 by default.", required: ["steps"], optional: ["tabId", "timeoutMs"] })
+        list.push(contract.Tool { name: "preview_run", description: "Run a bounded list of steps on one tab in one call and stop at the first that does not end as required. Each step has one key: act, wait, observe or clock, with the arguments of preview_act, preview_wait_for, scene_query or clock_step without tabId. An act has to end verified when it carries expect and dispatched when it does not. The answer lists each step that ran.", required: ["steps"], optional: ["tabId", "timeoutMs"] })
         list.push(contract.Tool { name: "preview_profiles", description: "List the persistent profiles, or pass remove with a UUID to delete the data of one that no tab or process has open.", required: [], optional: ["remove"] })
         list.push(contract.Tool { name: "preview_compare", description: "Compare trusted local builds at matching widths. Baseline and path can each be an HTML file or a directory. Reports geometry, typography, spacing, color and structural changes.", required: ["baseline","path"], optional: ["deep","directory","timeoutMs"] })
         list.push(contract.Tool { name: "preview_check", description: "Check a trusted local HTML file or build folder in isolated WebKit. Returns grouped UI failures with selectors, widths and reproduction steps. Sweeps 320 to 1440px. Set deep for longer labels, other heights and more paths. Use directory for evidence, replay for a report path, minimize for shorter examples and network for mock fetch responses. A replay with other fixtures than the report is incomplete unless allowChangedNetwork is set.", required: ["path"], optional: ["deep", "replay", "minimize", "network", "allowChangedNetwork", "directory", "timeoutMs"] })

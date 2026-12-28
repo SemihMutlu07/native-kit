@@ -1500,6 +1500,17 @@ static void TabDispose(Tab *tab) {
     TabUnref(tab);
 }
 
+void DisposeTabs(void) {
+    // Closing one tab can close another, so look again each time.
+    for (guint left; tabs && (left = g_hash_table_size(tabs)) > 0;) {
+        GHashTableIter iter;
+        gpointer tab;
+        g_hash_table_iter_init(&iter, tabs);
+        if (g_hash_table_iter_next(&iter, NULL, &tab)) TabDispose(tab);
+        if (g_hash_table_size(tabs) >= left) break;
+    }
+}
+
 static guint TabCount(void) {
     return tabs ? g_hash_table_size(tabs) : 0;
 }

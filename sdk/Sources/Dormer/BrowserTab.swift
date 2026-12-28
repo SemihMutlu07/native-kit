@@ -8,16 +8,20 @@ public final class BrowserTab {
     public let id: String
     public private(set) var view: WKWebView?
 
+    /// `options` takes any other argument of `preview_open` under its own name, such as `["popups": true]`,
+    /// and wins over the parameter of that name. The tab names itself.
     public init(url: URL, width: Int = 1024, height: Int = 768, root: URL? = nil,
-                profile: UUID? = nil, lockOrigin: Bool = false) throws {
+                profile: UUID? = nil, lockOrigin: Bool = false, options: [String: Any] = [:]) throws {
         let key = UUID().uuidString
-        var args: [String: Any] = ["tabId": key, "url": url.absoluteString, "width": width,
-                                   "height": height, "lockOrigin": lockOrigin]
+        var args: [String: Any] = ["width": width, "height": height, "lockOrigin": lockOrigin]
         if let root {
             guard root.isFileURL else { throw DormerError(tool: "preview_open", message: "Expected a directory URL") }
             args["root"] = root.path
         }
         if let profile { args["profile"] = profile.uuidString }
+        args.merge(options) { $1 }
+        args["tabId"] = key
+        args["url"] = url.absoluteString
         try DormerRuntime.call("preview_open", args)
         let address = Array(key.utf8).withUnsafeBufferPointer { dormer_view($0.baseAddress, $0.count) }
         guard let pointer = UnsafeRawPointer(bitPattern: UInt(address)) else {
@@ -49,7 +53,8 @@ public final class BrowserTab {
             throw DormerError(tool: tool, message: "Expected an operation on an existing tab")
         }
         var args = arguments
-        args["tabId"] = id
+        // The one tool here that is about no tab.
+        if tool != "preview_profiles" { args["tabId"] = id }
         return try DormerRuntime.call(tool, args)
     }
 

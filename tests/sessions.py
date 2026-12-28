@@ -10,6 +10,8 @@ mcp       notifications/cancelled does the same over MCP.
 profiles  A profile belongs to one process. It can be listed, and removed once nobody has it.
 crash     A page whose process ends answers what waits on it at once. It works again after a reload, and
           no other tab notices.
+embedded  An app that uses the library calls dormer_shutdown for the same, with a window shown to a person.
+pictures  A PNG that save wrote without output goes with its tab, or with the process.
 leave     End of input, SIGTERM and SIGINT dispose of every tab: no staged upload, no partial download.
 """
 import contextlib
@@ -506,9 +508,98 @@ def leave():
             assert stuck.wait(timeout=6)==-signal.SIGTERM
 
 
+TEMPORARY = Path(os.confstr(65537))
+
+
+EMBEDDED = r'''
+import ctypes, json, pathlib, sys, threading, time
+lib = ctypes.CDLL(sys.argv[1])
+url, root, saved, name, own = sys.argv[2:]
+lib.dormer_call.restype = lib.dormer_shutdown.restype = ctypes.c_uint64
+def call(tool, code=None, **args):
+    tool, args, out = tool.encode(), json.dumps(args).encode(), ctypes.create_string_buffer(1<<20)
+    size = lib.dormer_call(tool,ctypes.c_size_t(len(tool)),args,ctypes.c_size_t(len(args)),out,ctypes.c_size_t(1<<20))
+    result = json.loads(out.raw[:size])
+    assert result.get('code')==code, result
+    return result
+call('preview_open',url='about:blank')
+call('preview_close')
+try:
+    call('preview_open',url='kit://app/index.html',root=root,uploadRoot=root)
+    call('preview_act',action='upload_file',locator='#f',path=name)
+    call('preview_open',tabId='d',url=url,downloadDirectory=saved)
+    call('preview_act',tabId='d',action='click',locator='#save')
+    call('preview_open',tabId='s',url='about:blank',backend='scene')
+    pictures = [pathlib.Path(call('preview_snapshot',tabId=tab,save=True)['screenshotPath']) for tab in ('d','s')]
+    end = time.monotonic()+5
+    while not any(pathlib.Path(saved).iterdir()) and time.monotonic()<end: call('preview_wait_for',tabId='d',condition='selector',value='body')
+    staged = lambda: [*pathlib.Path(saved).iterdir(),*pathlib.Path(TEMPORARY).glob('*/'+name),*(p for p in pictures if p.exists())]
+    assert len(staged())==4, staged()
+    call('preview_open',tabId='p',url='about:blank',profile=own)
+    told = []
+    def away(): lib.blood_thread_enter(); told.append(lib.dormer_shutdown()); lib.blood_thread_leave()
+    other = threading.Thread(target=away)
+    other.start()
+    other.join()
+    assert told==[0] and len(staged())==4, (told,staged())
+    assert call('preview_handoff',tabId='p',show=True)['visible']
+    start = time.monotonic()
+    assert lib.dormer_shutdown()==1
+    took = time.monotonic()-start
+    assert took<2.5 and not staged(), (took,staged())
+    for tab in ('default','d','s','p'): call('preview_status',code='unknown_tab',tabId=tab)
+    assert lib.dormer_shutdown()==1
+    call('preview_open',url='about:blank')
+    assert call('preview_evaluate',expression='6*7')['value']==42 and lib.dormer_shutdown()==1
+finally:
+    lib.dormer_shutdown()
+    # Its store belongs to this program, not to dormer.
+    call('preview_profiles',remove=own)
+'''
+
+
+def embedded():
+    with site() as url, tempfile.TemporaryDirectory() as directory:
+        root, saved, name = Path(directory).resolve()/'root', Path(directory).resolve()/'saved', uuid.uuid4().hex+'.txt'
+        root.mkdir()
+        saved.mkdir()
+        (root/'index.html').write_text('<!doctype html><input type=file id=f>')
+        (root/name).write_text('private')
+        done = subprocess.run([sys.executable,'-c',EMBEDDED.replace('TEMPORARY',repr(str(TEMPORARY))),LIB,url,root,saved,name,str(uuid.uuid4())],
+            stderr=subprocess.PIPE,text=True,timeout=60)
+        assert done.returncode==0, done.stderr[-600:]
+
+
+def pictures():
+    for backend in ('wk','scene'):
+        for ending in ('close','end',signal.SIGTERM):
+            with Session() as s:
+                for tab in 'ab': s.ok('preview_open',tabId=tab,url='about:blank',backend=backend,width=80,height=60)
+                paths = [Path(s.ok('preview_snapshot',tabId=tab,save=True)['screenshotPath']) for tab in 'aab']
+                assert all(path.parent==TEMPORARY.resolve() or path.parent==TEMPORARY for path in paths), paths
+                assert len(set(paths))==3 and all(path.read_bytes().startswith(b'\x89PNG') for path in paths), paths
+                s.call('preview_snapshot',tabId='none',save=True)
+                if ending=='close':
+                    s.ok('preview_close',tabId='a')
+                    assert [path.exists() for path in paths]==[False,False,True], paths
+                    s.ok('preview_close',tabId='b')
+                    assert not paths[2].exists(), paths
+                elif ending=='end': s.process.stdin.close()
+                else: s.process.send_signal(ending)
+                if ending!='close': s.process.wait(timeout=8)
+            assert not any(path.exists() for path in paths), f'{backend} {ending} left a picture'
+        # A file the caller named is the caller's.
+        with tempfile.TemporaryDirectory() as directory, Session() as s:
+            kept = Path(directory)/'kept.png'
+            s.ok('preview_open',url='about:blank',backend=backend)
+            s.ok('preview_snapshot',save=True,output=str(kept))
+            s.ok('preview_close')
+            assert kept.exists()
+
+
 if __name__=='__main__':
     failed = False
-    for case in (human,closed,cancel,acts,flood,scene,mcp,profiles,crash,leave):
+    for case in (human,closed,cancel,acts,flood,scene,mcp,profiles,crash,embedded,pictures,leave):
         if sys.argv[1:] and case.__name__ not in sys.argv[1:]: continue
         problem = None
         try: case()

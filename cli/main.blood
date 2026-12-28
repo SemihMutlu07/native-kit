@@ -5,6 +5,20 @@ fn print_line(line: str) -> bool needs { std.sys.Stdio } {
     true
 }
 
+fn commands() -> str {
+    let site = if std.os.macos() { r#"  check     Check a local site for UI failures
+  compare   Compare two local builds
+  debug     Step through a local page in a terminal
+  render    Record a local page as an MP4
+"# } else { "" }
+    "$site  list      Print every tool and its arguments as JSON
+  mcp       Serve an agent over MCP on stdin and stdout
+  session   Answer one JSON request per line of stdin
+  TOOL      Call one tool. Each command line is a new process, so use a session to keep a tab open
+
+dormer TOOL --help describes one tool. dormer --version prints the version."
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, kit.Native } {
         let args = std.os.args()
@@ -23,8 +37,18 @@ pub fn main() -> u8 {
         if args.len() > 0 && args[0] == "debug" { return debug_page(args) }
         if args.len() > 0 && args[0] == "render" { return render_page(args) }
         let usage = if std.os.macos() { "Usage: dormer check [PATH] | compare BEFORE AFTER | debug [PAGE] | render PAGE OUTPUT | list | mcp | session | TOOL [JSON]" } else { "Usage: dormer list | mcp | session | TOOL [JSON]" }
-        if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
-            return if print_line(usage) { 0 } else { 1 }
+        if args.len() == 1 && args[0] == "--version" { return if print_line(contract.version()) { 0 } else { 1 } }
+        let asks = args.len() > 0 && args.len() < 3 && (args[args.len() - 1] == "--help" || args[args.len() - 1] == "-h")
+        if asks && (args.len() == 1 || args[0] == "list" || args[0] == "mcp" || args[0] == "session") {
+            return if print_line("$usage\n\n${commands()}") { 0 } else { 1 }
+        }
+        if asks {
+            let told = kit.describe(args[0]) ?? ""
+            if told.is_empty() {
+                std.sys.Stdio.eprintln("Unknown tool. Run dormer list to see every tool.")
+                return 2
+            }
+            return if print_line(told) { 0 } else { 1 }
         }
         if args.len() == 0 || args.len() > 2 {
             std.sys.Stdio.eprintln(usage)
