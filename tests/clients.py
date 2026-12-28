@@ -4,6 +4,7 @@ errors    One DormerError with tool, code, message and result, whether the tool,
 cancel    A call can be called off. The host's answer reaches the caller, and what cannot be stopped completes.
 close     Closing answers every open call at once and ends the child, however stuck it is, cleanup first.
 profiles  A tab handle adds its id to the tools that take one.
+tools     Both list the catalog.
 """
 import json
 import os
@@ -25,6 +26,7 @@ from dormer import DormerError, Session, Tab
 HOST = """#!%s
 import json, os, signal, sys, time
 mode = os.path.basename(sys.argv[0])
+if sys.argv[1] == 'list': sys.exit(1)
 def say(ident, **result): print(json.dumps(dict(v=2, id=ident, result=result), ensure_ascii=False), flush=True)
 if mode == 'gone': sys.exit(3)
 if mode in ('deaf', 'stopped'): signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -356,13 +358,28 @@ def profiles(hosts):
         assert isinstance(tab.call('preview_profiles')['profiles'], list)
 
 
+def tools(hosts):
+    catalog = json.loads((PACKAGE / 'tools.json').read_text())
+    with Session() as kit: assert kit.tools() == catalog
+    with Session(hosts / 'garbage') as kit:
+        answer = told(lambda: dict(value=kit.tools()))
+        assert answer[:2] == ['client', 'list'], answer
+    seen = node("""
+      const kit = new Session(), bad = new Session(`${hosts}/garbage`);
+      say([await kit.tools(), await told(bad.tools())]);
+      await kit.close();
+      await bad.close();
+    """, hosts)
+    assert seen[0] == catalog and seen[1][:2] == ['client', 'list'], seen[1]
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='dormer clients ') as directory:
         hosts = Path(directory).resolve()
         for mode in [*MODES, *STUCK, 'ignores', 'counts']:
             (hosts / mode).write_text(HOST)
             (hosts / mode).chmod(0o755)
-        for case in (errors, cancel, close, profiles):
+        for case in (errors, cancel, close, profiles, tools):
             if sys.argv[2:] and case.__name__ not in sys.argv[2:]: continue
             case(hosts)
             # No child of either client is left, not even as a zombie.

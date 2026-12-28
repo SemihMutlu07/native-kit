@@ -88,10 +88,12 @@ def ts_type(schema):
 
 def declarations(catalog):
     lines = ["// Generated from dormer list.",
-             "export function call(name: 'list'): Array<{name: string, description: string, inputSchema: object}>;"]
+             'export interface Tool {name: string; description: string; inputSchema: object; _meta: {version: number; capability: string}}',
+             "export function call(name: 'list'): Tool[];"]
     async_calls = [
         'export class Session {', '  constructor(executable?: string);',
-        '  /** Reject every open call and wait for the child to end, 10 seconds at most. */', '  close(): Promise<void>;']
+        '  /** Reject every open call and wait for the child to end, 10 seconds at most. */', '  close(): Promise<void>;',
+        '  tools(): Promise<Tool[]>;']
     lines.extend([
         '/** What a call throws. result is the whole answer of the tool. It is undefined when the client itself gave up, with',
         ' * code "client", and when the signal was aborted before anything was sent, with code "cancelled". */',

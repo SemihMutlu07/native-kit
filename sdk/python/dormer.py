@@ -144,7 +144,10 @@ class Session:
 
     def tools(self) -> list[dict[str, Any]]:
         """Read the catalog from this client's executable."""
-        return json.loads(subprocess.check_output([self._binary, 'list'], timeout=10))
+        try:
+            return json.loads(subprocess.check_output([self._binary, 'list'], timeout=10))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise DormerError('list', str(error)) from error
 
     def start(self, tool: str, **arguments: Any) -> Call:
         """Send a call and return without waiting for its answer. The Call can be cancelled from any thread."""

@@ -1,6 +1,7 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 const require = createRequire(import.meta.url);
 
@@ -37,6 +38,7 @@ export function call(name, args = {}) {
 /** One child, with independent request IDs and ordered operations per tab. */
 export class Session {
   #child;
+  #executable;
   // Why no more calls are taken, once that is so.
   #ended;
   #pending = new Map();
@@ -44,6 +46,7 @@ export class Session {
   #exit;
 
   constructor(executable = fileURLToPath(new URL('../bin/dormer', import.meta.url))) {
+    this.#executable = executable;
     const child = this.#child = spawn(executable, ['session'], { stdio: ['pipe', 'pipe', 'inherit'] });
     // A child that never started has a close event and no exit event.
     this.#exit = new Promise(resolve => child.once('exit', resolve).once('close', resolve));
@@ -89,6 +92,16 @@ export class Session {
       timers.forEach(timer => clearTimeout(timer));
       child.stdout.destroy();
     });
+  }
+
+  /** The catalog of this client's executable. */
+  async tools() {
+    try {
+      const { stdout } = await promisify(execFile)(this.#executable, ['list'], { timeout: 10000, killSignal: 'SIGKILL' });
+      return JSON.parse(stdout);
+    } catch (cause) {
+      throw new DormerError('list', cause.message, 'client', undefined, { cause });
+    }
   }
 
   /**
