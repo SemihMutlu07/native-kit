@@ -91,7 +91,7 @@ def declarations(catalog):
              "export function call(name: 'list'): Array<{name: string, description: string, inputSchema: object}>;"]
     async_calls = [
         'export class Session {', '  constructor(executable?: string);',
-        '  close(): Promise<void>;']
+        '  /** Reject every open call and wait for the child to end, 10 seconds at most. */', '  close(): Promise<void>;']
     lines.extend([
         '/** What a call throws. result is the whole answer of the tool. It is undefined when the client itself gave up, with',
         ' * code "client", and when the signal was aborted before anything was sent, with code "cancelled". */',

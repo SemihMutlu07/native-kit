@@ -74,7 +74,7 @@ export class Session {
     }
   }
 
-  /** Give up on every open call and end the input of the child. */
+  /** Give up on every open call and end the child: end of input, SIGTERM after 5 seconds, SIGKILL after 10. */
   #end(reason, cause) {
     if (this.#ended) return;
     this.#ended = reason;
@@ -82,7 +82,13 @@ export class Session {
       reject(new DormerError(name, reason, 'client', undefined, { cause }));
     }
     this.#pending.clear();
-    this.#child.stdin.end();
+    const child = this.#child;
+    child.stdin.end();
+    const timers = [setTimeout(() => child.kill(), 5000), setTimeout(() => child.kill('SIGKILL'), 10000)];
+    this.#exit.then(() => {
+      timers.forEach(timer => clearTimeout(timer));
+      child.stdout.destroy();
+    });
   }
 
   /**
@@ -111,7 +117,7 @@ export class Session {
     }
   }
 
-  /** Reject every open call and wait for the child to end. */
+  /** Reject every open call and wait for the child to end, 10 seconds at most. Closing again does nothing more. */
   async close() {
     this.#end('Session is closed');
     await this.#exit;

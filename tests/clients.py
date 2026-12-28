@@ -2,6 +2,7 @@
 
 errors    One DormerError with tool, code, message and result, whether the tool, the host or the client failed.
 cancel    A call can be called off. The host's answer reaches the caller, and what cannot be stopped completes.
+close     Closing answers every open call at once and ends the child, however stuck it is, cleanup first.
 """
 import json
 import os
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
 DARWIN = sys.platform == 'darwin'
 PACKAGE = Path(sys.argv[1]).resolve()
@@ -24,6 +26,8 @@ import json, os, signal, sys, time
 mode = os.path.basename(sys.argv[0])
 def say(ident, **result): print(json.dumps(dict(v=2, id=ident, result=result), ensure_ascii=False), flush=True)
 if mode == 'gone': sys.exit(3)
+if mode in ('deaf', 'stopped'): signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if mode == 'stopped': os.kill(os.getpid(), signal.SIGSTOP)
 cancels = 0
 for line in sys.stdin.buffer:
     request = json.loads(line)
@@ -42,8 +46,10 @@ for line in sys.stdin.buffer:
     elif mode == 'separator': say(ident, value='a\\u2028b\\u2029c')
     elif mode == 'ignores': time.sleep(.5); say(ident, value='done')
     elif mode == 'counts': say(ident, value=cancels)
+while mode in ('deaf', 'naps'): time.sleep(1)
 """ % sys.executable
 MODES = ['gone', 'garbage', 'flat', 'half', 'exits', 'killed', 'unknown', 'empty', 'twice', 'huge', 'refuses', 'separator']
+STUCK = ['silent', 'naps', 'deaf', 'stopped']
 
 NODE = """
 import {call, DormerError, Session} from './lib/index.mjs';
@@ -55,6 +61,7 @@ const told = work => work.then(
     if (!(error instanceof DormerError && error instanceof Error && error.name === 'DormerError')) throw error;
     return [error.code, error.tool, error.message, error.result === undefined ? null : brief(error.result.detail) ?? error.result.outcome ?? null];
   });
+const sleep = ms => new Promise(done => setTimeout(done, ms));
 const say = value => console.log(JSON.stringify(value));
 """
 
@@ -252,13 +259,94 @@ def cancel(hosts):
     assert seen['both'][1][3] == 'cancelled' and seen['after'] == ['ok', 42], seen
 
 
+def close(hosts):
+    # The clients wait 5 seconds after the end of input and 5 more after SIGTERM.
+    limits = dict(silent=(0, 4), naps=(5, 9), deaf=(10, 14), stopped=(10, 14))
+    def python(mode):
+        kit = Session(hosts / mode)
+        # A write to a stopped host blocks once the pipe is full. That must not hold up the close.
+        big = 'x' * 500000 if mode == 'stopped' else ''
+        calls = [threading.Thread(target=lambda: answers.append((told(lambda: kit.call('wait', value=big)), time.monotonic())))
+                 for _ in range(4)]
+        answers = []
+        for thread in calls: thread.start()
+        time.sleep(.3)
+        start = time.monotonic()
+        together([kit.close, kit.close])
+        took = time.monotonic() - start
+        kit.close()
+        for thread in calls: thread.join(5)
+        assert len(answers) == 4 and all(answer[0] == 'client' for answer, _ in answers), (mode, answers)
+        assert big or max(at for _, at in answers) - start < 3, f'{mode} held a call'
+        return took
+    both = {'python': dict(zip(STUCK, together([lambda mode=mode: python(mode) for mode in STUCK]))), 'node': node("""
+      say(Object.fromEntries(await Promise.all(process.argv[2].split(',').map(async mode => {
+        const kit = new Session(`${hosts}/${mode}`);
+        const value = mode === 'stopped' ? 'x'.repeat(500000) : '';
+        const calls = Array.from({length: 4}, () => told(kit.call('wait', {value})));
+        await sleep(300);
+        const start = performance.now();
+        const closing = [kit.close(), kit.close()];
+        const answers = await Promise.all(calls);
+        if (performance.now() - start > 3000 || answers.some(([code]) => code !== 'client')) throw Error(`${mode} held a call`);
+        await Promise.all(closing);
+        const took = (performance.now() - start) / 1000;
+        await kit.close();
+        return [mode, took];
+      }))));
+    """, hosts, ','.join(STUCK))}
+    for client, modes in both.items():
+        for mode, took in modes.items():
+            low, high = limits[mode]
+            assert low <= took < high, f'{client}: {mode} took {took:.1f} s'
+    if not DARWIN: return
+    # A page that spins keeps its call open. The host still removes the upload it staged.
+    root = hosts / 'root'
+    root.mkdir()
+    (root / 'index.html').write_text('<!doctype html><input type=file id=f>')
+    opening = dict(url='kit://app/index.html', root=str(root), uploadRoot=str(root))
+    def staged(name): return list(Path(os.confstr(65537)).glob('*/' + name))
+    def upload():
+        name = uuid.uuid4().hex + '.txt'
+        (root / name).write_text('private')
+        return name, dict(action='upload_file', locator='#f', path=name)
+    spin = '(()=>{for(;;);})()'
+    name, act = upload()
+    kit = Session()
+    tab = kit.open(**opening)
+    tab.call('preview_act', **act)
+    assert staged(name), 'nothing to clean up'
+    spinning = kit.start('preview_evaluate', tabId=tab.id, expression=spin, timeoutMs=60000)
+    time.sleep(.3)
+    start = time.monotonic()
+    kit.close()
+    took = time.monotonic() - start
+    assert told(spinning.result)[0] == 'client' and 4.9 < took < 13, took
+    assert not staged(name), 'Python left a staged upload'
+    name, act = upload()
+    took = node("""
+      const [opening, act, expression] = process.argv.slice(1).map(text => JSON.parse(text));
+      const kit = new Session();
+      await kit.call('preview_open', opening);
+      await kit.call('preview_act', act);
+      const spinning = told(kit.call('preview_evaluate', {expression, timeoutMs: 60000}));
+      await sleep(300);
+      const start = performance.now();
+      await kit.close();
+      if ((await spinning)[0] !== 'client') throw Error('spinning');
+      say((performance.now() - start) / 1000);
+    """, *map(json.dumps, (opening, act, spin)))
+    assert 4.9 < took < 13, took
+    assert not staged(name), 'Node left a staged upload'
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='dormer clients ') as directory:
         hosts = Path(directory).resolve()
-        for mode in [*MODES, 'silent', 'ignores', 'counts']:
+        for mode in [*MODES, *STUCK, 'ignores', 'counts']:
             (hosts / mode).write_text(HOST)
             (hosts / mode).chmod(0o755)
-        for case in (errors, cancel):
+        for case in (errors, cancel, close):
             if sys.argv[2:] and case.__name__ not in sys.argv[2:]: continue
             case(hosts)
             # No child of either client is left, not even as a zombie.

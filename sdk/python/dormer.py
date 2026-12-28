@@ -72,7 +72,7 @@ class Session:
     def close(self) -> None:
         """Fail every open call at once and end the child.
 
-        The host gets 5 seconds after the end of its input to clean up, and is then killed.
+        The host gets 5 seconds after the end of its input to clean up, 5 more after SIGTERM, and is then killed.
         Any thread can close, also while others wait for an answer. Closing again does nothing more.
         """
         self._fail('Session is closed')
@@ -82,11 +82,14 @@ class Session:
             if self._writing.acquire(timeout=5):
                 self._writing.release()
                 self._end_input()
-            try:
-                proc.wait(timeout=max(0, end - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+            for stop in (proc.terminate, proc.kill):
+                try:
+                    proc.wait(timeout=max(0, end - time.monotonic()))
+                    break
+                except subprocess.TimeoutExpired:
+                    stop()
+                    end = time.monotonic() + 5
+            proc.wait()
             self._end_input()
 
     def _end_input(self) -> None:
