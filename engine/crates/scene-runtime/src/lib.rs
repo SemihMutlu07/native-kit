@@ -795,7 +795,10 @@ impl SceneTab {
     /// need not have a row itself.
     fn scope(&self, within: &str) -> Result<HashSet<usize>, Value> {
         let mut found = match within.strip_prefix("scene-node=") {
-            Some(key) => self.by_key.get(key).copied().into_iter().collect(),
+            Some(key) => {
+                let gone = || err("stale_target", "Missing or stale target");
+                vec![*self.by_key.get(key).ok_or_else(gone)?]
+            }
             None => {
                 let selectors = read_selector(within)?;
                 let ids = self.by_key.values().copied();

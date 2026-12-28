@@ -2422,7 +2422,7 @@ fn an_observation_can_hold_one_part_of_the_page() {
     assert_eq!(act(&mut e, click)["value"], true);
     for (args, code) in [
         (json!({"within":"#none"}), "operation_failed"),
-        (json!({"within":"scene-node=#none"}), "operation_failed"),
+        (json!({"within":"scene-node=#none"}), "stale_target"),
         (json!({"within":".n"}), "ambiguous_target"),
         (json!({"within":"a:hover"}), "invalid_arguments"),
         (

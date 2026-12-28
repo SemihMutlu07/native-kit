@@ -178,7 +178,7 @@ def part(call, page):
     if [row['name'] for row in found]!=['Go']: return f'a filter inside answered {found}'
     hidden = call('scene_query',compact=True,within='li[hidden]')
     if hidden.get('nodes')!=[] or hidden['truncated']: return f'a hidden part answered {hidden}'
-    for within, code in [('#none','operation_failed'),('.n','ambiguous_target'),('scene-node=#none','operation_failed'),('scene-node=','operation_failed'),
+    for within, code in [('#none','operation_failed'),('.n','ambiguous_target'),('scene-node=#none','stale_target'),('scene-node=','stale_target'),
             ('b[','invalid_arguments'),('','invalid_arguments')]:
         bad = call('scene_query',within=within)
         if bad.get('code')!=code: return f'{within!r} answered {bad}'
