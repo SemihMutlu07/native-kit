@@ -95,11 +95,11 @@ fn with_refusals(body: str) -> str {
 /// these members. Only network_idle needs that world, for the count the hook in preview_open keeps.
 fn condition() -> str {
     r#"
-        function met({condition,value}) {
+        function met({condition,value,not=false}) {
           if (condition!=='network_idle' && !value) throw Error('Expected value');
-          if (condition==='selector') return !!safe(document).querySelector(value);
-          if (condition==='text') return safe(document).body?.innerText.includes(value) || false;
-          if (condition==='url') return location.href.includes(value);
+          if (condition==='selector') return !safe(document).querySelector(value)===not;
+          if (condition==='text') return !safe(document).body?.innerText.includes(value)===not;
+          if (condition==='url') return !location.href.includes(value)===not;
           if (condition!=='network_idle') throw Error('Invalid wait condition');
           return document.readyState==='complete' && window.__dormerIdle===true &&
             performance.getEntriesByType('resource').every(r=>performance.now()-r.responseEnd>=300);
@@ -193,13 +193,13 @@ pub fn script(name: str) -> str {
         "#),
         // The host runs this again with the condition in expect once the event is sent.
         "preview_act" => with_boxes("${condition()} if (options.condition) return met(options); ${with_refusals(r#"
-            const {locator,x,y,action,text,clear,observed,deltaX=0,deltaY=0,expect} = options;
+            const {target:named,locator=named,x,y,action,text,clear,observed,deltaX=0,deltaY=0,expect} = options;
             // A reference names one element that an earlier call returned. Linux has no scene keys, so there
             // each scene-node= is stale.
             const [,kind,held] = /^(aria-ref|scene-node)=(.*)$/s.exec(locator??'') || [];
             const scene = globalThis[Symbol.for('dormer.scene')];
             const referred = kind==='aria-ref' ? globalThis[Symbol.for('dormer.refs')]?.get(held) : scene?.elements.get(held)?.deref();
-            const resolve = () => kind ? referred :
+            const resolve = () => kind ? referred : named ? scene.find(named,end-50) :
               locator ? safe(document).querySelector(locator) : x!=null ? safe(document).elementFromPoint(x,y) :
               action==='scroll' ? window : safe(document).activeElement;
             // WebKit can queue this script behind page work. Only spend the time left at dispatch.
@@ -212,8 +212,11 @@ pub fn script(name: str) -> str {
             try { shown = !already && !!expect && met(expect); } catch { refuse('invalid_arguments','Invalid selector in expect'); }
             // Seeing it again would say nothing about this action.
             if (shown) refuse('operation_failed','The expected result is already on the page');
+            const first = performance.now();
             let el = resolve();
-            while (!el && !kind && performance.now()<end-150) {
+            // Reading a large page by role and name takes a while. Look again only if there is time for it.
+            const took = performance.now()-first;
+            while (!el && !kind && performance.now()<end-150-2*took) {
               await new Promise(done=>setTimeout(done,30)); el = resolve();
             }
             // Once we have moved focus, a control may have opened or been selected because of it. That is
@@ -224,13 +227,14 @@ pub fn script(name: str) -> str {
               const missing = !el || !onPage(el);
               if (options.sceneId && (!observed || observed.documentId!==scene?.documentId))
                 refuse('stale_target','Observation has expired or belongs to another document');
-              const shown = options.sceneId && !missing && scene.look(el);
+              const shown = (options.sceneId || named) && !missing && scene.look(el);
               // Once the page has seen the action, a target that is gone was replaced because of it.
-              if ((kind || began) && (missing || (options.sceneId && !shown))) refuse('stale_target','Missing or stale target');
-              if (shown && !scene.same(el,shown,observed.node,focused)) refuse('stale_target','Target has changed since that observation');
+              if ((kind || began || (named && el)) && (missing || shown===null)) refuse('stale_target','Missing or stale target');
+              if (shown && named && !scene.called(el,named)) refuse('stale_target','Target has changed since it was found');
+              if (shown && observed && !scene.same(el,shown,observed.node,focused)) refuse('stale_target','Target has changed since that observation');
               // A list that hands a row to another item leaves its button reading as before.
-              const holder = shown && observed.holder && scene.elements.get(observed.holder.nodeKey)?.deref();
-              if (shown && observed.holder && !(holder && holds(holder,el) && scene.nameOf(holder).name===observed.holder.name))
+              const holder = shown && observed?.holder && scene.elements.get(observed.holder.nodeKey)?.deref();
+              if (shown && observed?.holder && !(holder && holds(holder,el) && scene.nameOf(holder).name===observed.holder.name))
                 refuse('stale_target',"Target's surroundings have changed since that observation");
               if (missing || safe(el).matches(':disabled')) refuse('operation_failed','Missing, stale or disabled target');
             }
@@ -348,6 +352,12 @@ pub fn script(name: str) -> str {
         "#)}"),
         // scene_bridge.m has the rest.
         "scene_query" | "scene_audit" => with_boxes(""),
+        // Every script its steps use, by tool. The host reads this and no page does.
+        "preview_run" => {
+            let parts: Vec<str> = []
+            for tool in ["preview_act", "preview_wait_for", "scene_query"] { parts.push("\"$tool\":${std.json.encode(script(tool))}") }
+            "{${std.text.join(parts, ",")}}"
+        },
         "preview_send" => r#"return dispatchEvent(new CustomEvent('native-message',{detail:options.message}));"#,
         "preview_trace" => r#"
             const events = performance.getEntriesByType('resource').slice(-200).map(e=>({
@@ -358,6 +368,56 @@ pub fn script(name: str) -> str {
         "#,
         _ => "",
     }
+}
+
+/// WebKit's parser runs out of stack on a selector that nests without end, and the page's process ends.
+/// Counts parentheses as CSS does: not in strings or comments, and not escaped.
+pub fn too_deep(selector: str) -> bool {
+    let bytes: [u8] = selector
+    let depth: u64 = 0
+    let quote: u8 = 0
+    let comment = false
+    let at: u64 = 0
+    while at < bytes.len {
+        let byte = bytes[at]
+        let after = if at + 1 < bytes.len { bytes[at + 1] } else { 0 }
+        at += 1
+        if comment {
+            if byte == 42 && after == 47 { comment = false; at += 1 }
+        } else if byte == 92 {
+            at += 1
+        } else if quote != 0 {
+            // A line break ends a string that was not closed.
+            if byte == quote || byte == 10 || byte == 12 || byte == 13 { quote = 0 }
+        } else if byte == 34 || byte == 39 {
+            quote = byte
+        } else if byte == 47 && after == 42 {
+            comment = true
+            at += 1
+        } else if byte == 40 {
+            depth += 1
+            if depth > 32 { return true }
+        } else if byte == 41 && depth > 0 {
+            depth -= 1
+        }
+    }
+    false
+}
+
+/// Every place a call can hold a selector: a locator, a filter, a part of the page or a condition.
+pub fn deep_selector(a: std.json.Cursor) -> bool fails { std.json.Bad } {
+    for key in ["locator", "selector", "within"] {
+        let selector = a.str_or(key, "")?
+        // A reference is a key, not CSS.
+        if !selector.starts_with("scene-node=") && !selector.starts_with("aria-ref=") && too_deep(selector) { return true }
+    }
+    if a.str_or("condition", "")? == "selector" && too_deep(a.str_or("value", "")?) { return true }
+    if a.get_field("expect")? is .Some(expect) { return deep_selector(expect)? }
+    false
+}
+
+priv fn negated_idle(condition: std.json.Cursor) -> bool fails { std.json.Bad } {
+    condition.bool_or("not", false)? && condition.str_or("condition", "")? == "network_idle"
 }
 
 pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
@@ -373,27 +433,44 @@ pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
     let height = a.u64_or("height", 768)?
     if width < 1 || height < 1 || width > 4096 || height > 4096 { return "Viewport must be in 1..4096" }
     let timeout = a.u64_or("timeoutMs", 15000)?
-    if timeout < 100 || timeout > 60000 { return "Use timeoutMs in 100..60000" }
+    let longest: u64 = if a.get_field("steps")?.is_some() { 120000 } else { 60000 }
+    if timeout < 100 || timeout > longest { return "Use timeoutMs in 100..$longest" }
     let point = a.get_field("x")?.is_some()
     let locator = a.get_field("locator")?.is_some()
     if point != a.get_field("y")?.is_some() || (point && locator) { return "Pass a locator or both x and y" }
+    // The one element whose row has this role and this name.
+    if a.get_field("target")? is .Some(target) {
+        if point || locator { return "target replaces a locator and x and y" }
+        locator = true
+        let fields = target
+        let seen: Vec<str> = []
+        while fields.next_field()? is .Some(f) {
+            let key = f.key_str()?
+            if seen.contains(key) || (key != "role" && key != "name") { return "Unexpected or duplicate field in target: $key" }
+            if f.value.as_str()?.is_empty() && key == "role" { return "target requires a role" }
+            seen.push(move key)
+        }
+        if seen.len() != 2 { return "target requires a role and a name" }
+    }
     if a.get_field("sceneId")?.is_some() {
         let scene = a.str_or("sceneId", "")?
         if scene.is_empty() || scene.len() > 128 { return "Invalid sceneId" }
         let target = a.str_or("locator", "")?
         if !target.starts_with("scene-node=") && !target.starts_with("aria-ref=") { return "sceneId requires a scene-node= or aria-ref= locator" }
     }
+    if negated_idle(a)? { return "network_idle cannot be negated" }
     // What the page should show once the action has landed: one preview_wait_for condition.
     if a.get_field("expect")? is .Some(expect) {
         let fields = expect
         let seen: Vec<str> = []
         while fields.next_field()? is .Some(f) {
             let key = f.key_str()?
-            if seen.contains(key) || (key != "condition" && key != "value" && key != "timeoutMs") { return "Unexpected or duplicate field in expect: $key" }
+            if seen.contains(key) || (key != "condition" && key != "value" && key != "not" && key != "timeoutMs") { return "Unexpected or duplicate field in expect: $key" }
             seen.push(key.clone())
         }
         let condition = expect.str_or("condition", "")?
         if condition != "selector" && condition != "text" && condition != "url" && condition != "network_idle" { return "expect takes a preview_wait_for condition" }
+        if negated_idle(expect)? { return "network_idle cannot be negated" }
         if condition != "network_idle" && expect.str_or("value", "")?.is_empty() { return "expect requires a value" }
         let wait = expect.u64_or("timeoutMs", 15000)?
         if wait < 100 || wait > 60000 { return "Use expect.timeoutMs in 100..60000" }

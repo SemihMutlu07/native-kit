@@ -208,7 +208,7 @@ PYAV=pyav python3 -B bench/frames.py
 
 ## Core baseline
 
-[This run](bench/core.py) uses no model and no rival browser. Run it with `make bench-core`. The [receipt](bench/core-receipts.json) comes from the machine above, over 5 fresh sessions per backend, and names its commit and binary. It was the starting point for the identity work and for the interaction work, and now records both. Nothing here has been compared with another tool.
+[This run](bench/core.py) uses no model and no rival browser. Run it with `make bench-core`. The [receipt](bench/core-receipts.json) comes from the machine above, over 5 fresh sessions per backend, and names its commit and binary. It was the starting point for the identity work and for the interaction work, and now records both and the work on runs. Nothing here has been compared with another tool.
 
 Seven scripted tasks each name the outcome a user would get, and an oracle reads the page afterwards. A covered or disabled button should be rejected. A reference to a replaced button should be rejected too.
 
@@ -226,14 +226,25 @@ Scene and WebKit each ended 7 of 7 as expected. Before the interaction work each
 
 | Bytes over the eight [ordinary pages](bench/pages) | Scene | WebKit |
 | --- | ---: | ---: |
-| `preview_snapshot` | 64,898 | 44,919 |
-| `scene_query` | 115,543 | 68,693 |
-| `scene_query` compact | 29,163 | 36,875 |
-| Patch after adding one button | 3,589 | 4,681 |
+| `preview_snapshot` | 64,898 | 45,053 |
+| `scene_query` | 115,687 | 68,937 |
+| `scene_query` compact | 29,163 | 36,957 |
+| Patch after adding one button | 3,589 | 4,701 |
 
-These are compact JSON bytes, not tokens, and they say nothing about model cost. Scene's totals are the same on every run. WebKit's moved by under 1% between three runs of the earlier build. Each observation now also names its document and each control its state, which added 349 bytes to Scene's full and compact totals and 200 to its patch total. The two backends walk different trees, so their totals are not a like-for-like comparison.
+These are compact JSON bytes, not tokens, and they say nothing about model cost. Scene's totals are the same on every run. WebKit's moved by under 1% between three runs of the earlier build. Each observation now also names its document and each control its state, which added 349 bytes to Scene's full and compact totals and 200 to its patch total. A full answer now also says whether it was cut, which added 144 bytes to Scene's full total. The two backends walk different trees, so their totals are not a like-for-like comparison.
 
-Median times per call were 4.92 ms to open a page in Scene and 59.49 ms in WebKit, 0.47 and 0.80 ms for an action, and 0.11 and 1.57 ms for a query. A Scene action took 0.08 ms before the interaction work. It now moves focus, scrolls to its target and reads the target back for the answer. The WebKit query now also walks shadow roots and frames. They cover the JSON line round trip to a running session and leave out process launch. The fixtures are tiny, so treat these as a floor. The host process peaked at 6.1 MB with Scene. The WebKit figure of 20.5 MB leaves out WebKit's own processes, so it is not a total.
+Median times per call were 4.19 ms to open a page in Scene and 55.84 ms in WebKit, 0.43 and 0.68 ms for an action, and 0.11 and 1.67 ms for a query. A Scene action took 0.08 ms before the interaction work. It now moves focus, scrolls to its target and reads the target back for the answer. The WebKit query now also walks shadow roots and frames. They cover the JSON line round trip to a running session and leave out process launch. The fixtures are tiny, so treat these as a floor. The host process peaked at 6.0 MB with Scene. The WebKit figure of 20.5 MB leaves out WebKit's own processes, so it is not a total.
+
+The same four steps, typing a name, a click checked by its result, a second click and an observation of one part of the page, were sent as four calls and as one `preview_run`.
+
+| Four steps | Calls | Bytes both ways | Median ms |
+| --- | ---: | ---: | ---: |
+| Scene, one call each | 4 | 1,050 | 4.44 |
+| Scene, one run | 1 | 1,048 | 4.98 |
+| WebKit, one call each | 4 | 1,180 | 8.10 |
+| WebKit, one run | 1 | 1,234 | 5.50 |
+
+A run takes one round trip where the single calls take four. The bytes are about the same, and the times moved by more between two runs of this bench than they differ here. What a run saves is the caller's turns between steps, which this bench does not price.
 
 Scene produced the same content hash after every task on all trials, and seeking to step 0 and back restored the last hash. A saved `dormer check` report replayed three times with the same findings. During the WebKit runs a separate process saw no visible window, no activation, the same front app, an unmoved pointer and no clipboard write. That probe samples before and after a run, and the run fails if the probe is not built. The bench uses DOM events only. [A separate test](tests/quiet.py) samples about 100 times a second while one session does native clicks, typing, a popup, a download, an upload, dialogs and pickers, and fails if the Dormer process is ever active, key or owns a visible window. Neither covers lost keystrokes of the person at the Mac, sound at the speakers or load on their own work.
 

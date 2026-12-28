@@ -48,7 +48,7 @@ static DMRClaim *Claim(NSUUID *uuid, Object *problem) {
 // The claims this process holds for its tabs. Each belongs to its store and goes with it.
 static NSMapTable<NSUUID *,DMRClaim *> *claims;
 
-// A store outlives its closed tab by a moment. Ask again for a second before calling a profile taken.
+// A store outlives its closed tab by three seconds and a moment. Ask again for five before calling a profile taken.
 static void Wait(NSUUID *uuid, BOOL share, double until, void (^then)(DMRClaim *, Object)) {
     Object problem = nil;
     DMRClaim *claim = (share ? [claims objectForKey:uuid] : nil) ?: Claim(uuid,&problem);
@@ -66,6 +66,23 @@ static void Wait(NSUUID *uuid, BOOL share, double until, void (^then)(DMRClaim *
     });
 }
 
+// WebKit writes a cookie to disk two seconds after it changes, and a store opened before that reads the old file.
+// A closed tab's store stays for three seconds, and its claim with it, so that nobody reads the profile too early.
+static NSMutableDictionary<NSUUID *,NSArray *> *resting;
+
+void RestProfile(WKWebsiteDataStore *store) {
+    if (@available(macOS 14, *)) {
+        NSUUID *uuid = store.identifier;
+        if (!uuid) return;
+        if (!resting) resting = [NSMutableDictionary dictionary];
+        NSObject *turn = [NSObject new];
+        resting[uuid] = @[store,turn];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC),dispatch_get_main_queue(), ^{
+            if (resting[uuid].lastObject == turn) resting[uuid] = nil;
+        });
+    }
+}
+
 WKWebsiteDataStore *ProfileStore(NSUUID *uuid) {
     DMRClaim *claim = [claims objectForKey:uuid];
     if (!claim) return nil;
@@ -76,7 +93,7 @@ WKWebsiteDataStore *ProfileStore(NSUUID *uuid) {
 
 void ClaimProfile(NSUUID *uuid, Reply done, dispatch_block_t work) {
     if (!claims) claims = [NSMapTable strongToWeakObjectsMapTable];
-    Wait(uuid,YES,NSProcessInfo.processInfo.systemUptime + 1, ^(DMRClaim *claim, Object problem) {
+    Wait(uuid,YES,NSProcessInfo.processInfo.systemUptime + 5, ^(DMRClaim *claim, Object problem) {
         if (!claim) return done(problem);
         [claims setObject:claim forKey:uuid];
         work();
@@ -103,11 +120,13 @@ void Profiles(Object args, Reply done) {
         NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:args[@"remove"]];
         if (!uuid) return done(Problem(@"invalid_arguments",@"Expected UUID profile"));
         double now = NSProcessInfo.processInfo.systemUptime;
-        return Wait(uuid,NO,now + 1, ^(DMRClaim *claim, Object problem) {
+        // What is about to be deleted need not reach the disk first.
+        resting[uuid] = nil;
+        return Wait(uuid,NO,now + 5, ^(DMRClaim *claim, Object problem) {
             if (!claim) return done(problem);
             // From here the data goes, so a cancel comes too late.
             OnCancel(Current(), ^(Object cancelled) { (void)cancelled; });
-            Remove(uuid,claim,now + 5,done);
+            Remove(uuid,claim,NSProcessInfo.processInfo.systemUptime + 5,done);
         });
     }
     done(Failure(@"Persistent profiles require macOS 14"));

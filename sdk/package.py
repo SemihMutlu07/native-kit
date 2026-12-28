@@ -91,6 +91,8 @@ def declarations(catalog):
              "export function call(name: 'list'): Array<{name: string, description: string, inputSchema: object}>;"]
     async_calls = ['export class Session {', '  constructor(executable?: string);', '  close(): Promise<void>;']
     lines.extend([
+        '/** What a call throws when the tool answers with an error. result is that whole answer. */',
+        'export interface DormerError<Result = Record<string, unknown>> extends Error {code: string; result: Result}',
         'export type TabEvent = ({ v: 2; tabId: string } & (',
         '  | { type: "navigation.finished" | "popup.opened"; data: {tabId: string; url: string} }',
         '  | { type: "popup.failed" | "download.failed"; data: {code: string; error: string} }',
@@ -125,6 +127,28 @@ def declarations(catalog):
             '  events: Array<{kind: string; frame: number; clockMs: number; detail: Record<string, unknown> | null}>;',
             '}',
         ])
+    if any(tool['name'] == 'preview_run' for tool in catalog):
+        lines.extend([
+            'type StepOf<Args> = Args & {tabId?: never};',
+            'export type RunStep = {act: StepOf<preview_act_args>; wait?: never; observe?: never; clock?: never}',
+            '  | {wait: StepOf<preview_wait_for_args>; act?: never; observe?: never; clock?: never}',
+            '  | {observe: StepOf<scene_query_args>; act?: never; wait?: never; clock?: never}',
+            '  | {clock: StepOf<clock_step_args>; act?: never; wait?: never; observe?: never};',
+            'export type RunTarget = {tag: string; role: string; name: string; nodeKey?: string};',
+            'export interface RunCompleted {',
+            '  value: true; outcome: "completed"; verified: boolean;',
+            '  steps: Array<{kind: "act"; ms: number; outcome: "dispatched" | "verified"; target?: RunTarget}',
+            '    | {kind: "wait" | "clock"; ms: number} | {kind: "observe"; ms: number; result: Record<string, unknown>}>;',
+            '}',
+            '/** Read this from result on the DormerError. A run that was refused has invalid_arguments and nothing more. */',
+            'export interface RunStopped {',
+            '  error: string; code: string; outcome: "stopped" | "cancelled"; stoppedAt: number;',
+            '  steps: Array<{kind: "act" | "wait" | "observe" | "clock"; ms: number; error?: string; code?: string;',
+            '    outcome?: "rejected" | "failed" | "dispatched" | "verified" | "timeout" | "ambiguous" | "cancelled";',
+            '    target?: RunTarget; result?: Record<string, unknown>}>;',
+            '}',
+            'export type RunResult = RunCompleted | RunStopped;',
+        ])
     if any(tool['name'] == 'preview_check' for tool in catalog):
         lines.extend([
             'export type CheckStep = {selector: string} & (',
@@ -152,7 +176,8 @@ def declarations(catalog):
         fields = []
         for name, prop in schema['properties'].items():
             optional = '' if name in schema['required'] else '?'
-            fields.append(f'  {name}{optional}: {ts_type(prop)};')
+            kind = 'RunStep[]' if name == 'steps' else ts_type(prop)
+            fields.append(f'  {name}{optional}: {kind};')
         required = '' if schema['required'] else '?'
         args = tool['name'] + '_args'
         if tool['name'] == 'media_transcode' and 'sceneTabId' in schema['properties']:
@@ -167,7 +192,8 @@ def declarations(catalog):
         elif tool['name'] == 'scene_query':
             lines.extend([f'export type {args} = {{', *fields, '} & (',
                           '  | { compact?: false; sinceSceneId?: never }',
-                          '  | { role?: never; selector?: never; text?: never; rect?: never; interactiveOnly?: never });'])
+                          '  | { role?: never; selector?: never; text?: never; rect?: never; interactiveOnly?: never })',
+                          '  & ({ within?: never } | { sinceSceneId?: never });'])
         elif tool['name'] == 'preview_open' and 'network' in schema['properties']:
             lines.extend([f'export type {args} = {{', *fields,
                           '} & ({ network?: never } | { backend: "scene"; clock: "manual" });'])
@@ -181,8 +207,10 @@ def declarations(catalog):
             lines.extend([f'export interface {args} {{', *fields, '}'])
         signature = f"call(name: '{tool['name']}', args{required}: {args})"
         result = {'preview_events': '{events: TabEvent[]; dropped?: number}', 'preview_check': 'CheckReport', 'preview_compare': 'ComparisonReport',
+                  'scene_query': 'Record<string, unknown> & {truncated: boolean}',
                   'scene_timeline': 'SceneTimeline', 'scene_motion': 'SceneMotion', 'scene_experiment': 'SceneExperiment',
                   'scene_seek': 'Record<string, unknown> & {tabId: string; sceneId: string; timelineId: string; clockMs: number; step: number; lastStep: number}',
+                  'preview_run': 'RunCompleted',
                   'scene_export': '{output: string; steps: number; bytes: number; geometryOnly: true}'}.get(
             tool['name'], 'Record<string, unknown>')
         lines.append(f'export function {signature}: {result};')

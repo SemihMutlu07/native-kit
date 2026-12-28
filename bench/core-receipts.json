@@ -1,8 +1,8 @@
 {
- "utc": "2026-12-28T02:40:18Z",
+ "utc": "2026-12-28T05:51:17Z",
  "trials": 5,
- "cli_sha256": "053ff9e45c8c8f9dd8e4a1147bc6cff4e5bc79aaaedffb58a0f6e253875c241a",
- "commit": "fda5e328c94e96254424ff2dc4f1178b785f4b20",
+ "cli_sha256": "3428cbfbfec511cd00bc5e0a8041a462055524d45a8b6ef85249712436e47d2d",
+ "commit": "04936ebe2903c11d947b91d45899d34a7d923b4c",
  "scene": {
   "tasks": {
    "click": {
@@ -45,65 +45,77 @@
   "payloadBytes": {
    "article": {
     "snapshot": 7329,
-    "full": 11656,
+    "full": 11674,
     "compact": 2985,
     "patch": 448
    },
    "cards": {
     "snapshot": 7605,
-    "full": 14046,
+    "full": 14064,
     "compact": 3191,
     "patch": 449
    },
    "form": {
     "snapshot": 9714,
-    "full": 16026,
+    "full": 16044,
     "compact": 4083,
     "patch": 449
    },
    "nav": {
     "snapshot": 6965,
-    "full": 10132,
+    "full": 10150,
     "compact": 2587,
     "patch": 448
    },
    "report": {
     "snapshot": 9990,
-    "full": 20770,
+    "full": 20788,
     "compact": 5514,
     "patch": 449
    },
    "settings": {
     "snapshot": 9808,
-    "full": 16107,
+    "full": 16125,
     "compact": 4257,
     "patch": 448
    },
    "table": {
     "snapshot": 6334,
-    "full": 15340,
+    "full": 15358,
     "compact": 3552,
     "patch": 449
    },
    "todo": {
     "snapshot": 7153,
-    "full": 11466,
+    "full": 11484,
     "compact": 2994,
     "patch": 449
    }
   },
   "medianMs": {
-   "clock_step": 0.52,
-   "preview_act": 0.47,
-   "preview_close": 0.3,
-   "preview_evaluate": 0.13,
-   "preview_open": 4.92,
-   "preview_snapshot": 0.16,
-   "preview_status": 0.19,
+   "clock_step": 0.44,
+   "preview_act": 0.43,
+   "preview_close": 0.28,
+   "preview_evaluate": 0.11,
+   "preview_open": 4.19,
+   "preview_snapshot": 0.15,
+   "preview_status": 0.17,
    "scene_query": 0.11,
-   "scene_seek": 2.82
+   "scene_seek": 2.68
   },
-  "hostPeakBytes": 6095376,
+  "hostPeakBytes": 6013480,
+  "sequence": {
+   "single": {
+    "calls": 4,
+    "bytes": 1050,
+    "ms": 4.44
+   },
+   "run": {
+    "calls": 1,
+    "bytes": 1048,
+    "ms": 4.98
+   }
+  },
   "sameHashesEveryTrial": true,
   "seekRestoresHash": true
  },
@@ -148,64 +160,64 @@
   "sameOutcomesEveryTrial": true,
   "payloadBytes": {
    "article": {
-    "snapshot": 5635,
-    "full": 6840,
-    "compact": 3833,
-    "patch": 587
+    "snapshot": 5651,
+    "full": 6898,
+    "compact": 3869,
+    "patch": 595
    },
    "cards": {
-    "snapshot": 4887,
-    "full": 7806,
+    "snapshot": 4877,
+    "full": 7825,
     "compact": 3995,
     "patch": 582
    },
    "form": {
-    "snapshot": 7068,
-    "full": 9344,
-    "compact": 5226,
-    "patch": 595
+    "snapshot": 7084,
+    "full": 9334,
+    "compact": 5197,
+    "patch": 591
    },
    "nav": {
-    "snapshot": 6485,
-    "full": 6192,
-    "compact": 3367,
-    "patch": 579
+    "snapshot": 6501,
+    "full": 6230,
+    "compact": 3386,
+    "patch": 583
    },
    "report": {
-    "snapshot": 6351,
-    "full": 12565,
-    "compact": 6963,
-    "patch": 593
+    "snapshot": 6369,
+    "full": 12542,
+    "compact": 6921,
+    "patch": 589
    },
    "settings": {
-    "snapshot": 6309,
-    "full": 9928,
-    "compact": 4943,
-    "patch": 584
+    "snapshot": 6361,
+    "full": 9976,
+    "compact": 4972,
+    "patch": 588
    },
    "table": {
-    "snapshot": 2714,
-    "full": 8730,
+    "snapshot": 2730,
+    "full": 8753,
     "compact": 4673,
     "patch": 589
    },
    "todo": {
-    "snapshot": 5470,
-    "full": 7288,
-    "compact": 3875,
-    "patch": 572
+    "snapshot": 5480,
+    "full": 7379,
+    "compact": 3944,
+    "patch": 584
    }
   },
   "medianMs": {
-   "preview_act": 0.8,
-   "preview_close": 2.7,
-   "preview_evaluate": 0.34,
-   "preview_open": 59.49,
-   "preview_snapshot": 1.39,
-   "preview_wait_for": 123.86,
-   "scene_query": 1.57
+   "preview_act": 0.68,
+   "preview_close": 1.57,
+   "preview_evaluate": 0.31,
+   "preview_open": 55.84,
+   "preview_snapshot": 1.11,
+   "preview_wait_for": 123.69,
+   "scene_query": 1.67
   },
-  "hostPeakBytes": 20513824,
+  "hostPeakBytes": 20481104,
   "interference": [
    {
     "hiddenAndInactive": true,
@@ -237,7 +249,19 @@
     "pointerUnchanged": true,
     "clipboardUnchanged": true
    }
-  ]
+  ],
+  "sequence": {
+   "single": {
+    "calls": 4,
+    "bytes": 1180,
+    "ms": 8.1
+   },
+   "run": {
+    "calls": 1,
+    "bytes": 1234,
+    "ms": 5.5
+   }
+  }
  },
  "checkReplayRepeats": true
 }

@@ -8,6 +8,8 @@ flood     Cancels for finished, unknown and wrongly typed ids change nothing. Ea
 scene     A queued Scene request is cancelled. A running one finishes and says so.
 mcp       notifications/cancelled does the same over MCP.
 profiles  A profile belongs to one process. It can be listed, and removed once nobody has it.
+crash     A page whose process ends answers what waits on it at once. It works again after a reload, and
+          no other tab notices.
 leave     End of input, SIGTERM and SIGINT dispose of every tab: no staged upload, no partial download.
 """
 import contextlib
@@ -374,7 +376,10 @@ def profiles():
         a.ok('preview_close')
         assert b.call('preview_open',url='about:blank',profile=own)['code']=='profile_in_use', 'the second tab still has it'
         a.ok('preview_close',tabId='two')
+        # WebKit takes two seconds to write what a page saved. The next process waits for that and then gets the profile.
+        start = time.monotonic()
         b.ok('preview_open',url='about:blank',profile=own)
+        assert time.monotonic()-start>2.5, 'the profile was read before what its pages saved could be on disk'
         # A process that dies has let go, whatever it left on disk.
         b.process.kill()
         b.process.wait()
@@ -385,6 +390,54 @@ def profiles():
         # Removed for good: it opens empty.
         a.ok('preview_open',url='about:blank',profile=own)
         a.ok('preview_close')
+
+
+def crash():
+    # WebKit's selector parser runs out of stack, as a hostile page can have it do.
+    die = "document.querySelector(':is('.repeat(60000)+'b'+')'.repeat(60000))"
+    with tempfile.TemporaryDirectory() as root, Session() as s:
+        (Path(root)/'index.html').write_text('<title>Here</title><button id=b>Go</button>')
+        assert s.ok('preview_open',url='kit://app/index.html',root=root)['crashed'] is False
+        s.ok('preview_open',url='about:blank',tabId='other')
+        s.value('window.kept=7',tabId='other')
+        never = dict(condition='text',value='never',timeoutMs=20000)
+        waiting = [('preview_evaluate',dict(expression=BUSY,timeoutMs=20000),None),('preview_wait_for',never,None),
+            ('preview_act',dict(action='click',locator='#b',expect=never),'ambiguous'),
+            ('preview_act',dict(action='click',locator='#none',timeoutMs=20000),'ambiguous'),
+            ('preview_act',dict(action='press_key',key='Tab',locator='#none',timeoutMs=20000),'failed'),
+            ('preview_act',dict(action='click',locator='#die',native=True,expect=never),'ambiguous'),
+            ('preview_act',dict(action='click',locator='#die',native=False),'ambiguous'),
+            ('preview_evaluate',dict(expression=die),None)]
+        for turn, (name, args, outcome) in enumerate(waiting):
+            s.ok('preview_events')
+            if args.get('locator')=='#die': s.value("(()=>{document.body.innerHTML='<button id=die>End</button>';document.getElementById('die').onclick=()=>{"+die+"}})()")
+            elif args.get('expression')!=die: s.value('setTimeout(()=>{'+die+'},300)')
+            start = time.monotonic()
+            first = s.start(name,**args)
+            # What is queued behind it finds the page gone.
+            second = s.start('preview_act',action='click',locator='#b')
+            answer = s.answer(first,within=10)
+            assert code(answer)==('process_terminated',outcome), (name,answer)
+            assert code(s.answer(second))==('process_terminated','rejected')
+            assert time.monotonic()-start<8, f'{name} took {time.monotonic()-start:.1f} s'
+            assert s.ok('preview_status')['crashed'] is True
+            for tool, more in [('preview_evaluate',dict(expression='1')),('preview_snapshot',{}),('preview_capture',{}),('preview_wait_for',never),
+                    ('scene_query',{}),('scene_audit',{}),('scene_render',{}),('preview_back',{}),('preview_resize',dict(width=300,height=300)),('preview_cookies',{})]:
+                refused = s.call(tool,**more)
+                assert code(refused)==('process_terminated',None), (tool,refused)
+            assert [e['type'] for e in s.ok('preview_events')['events']].count('process.terminated')==1
+            assert s.value('window.kept',tabId='other')==7 and s.ok('preview_status',tabId='other')['crashed'] is False
+            # A load that is refused brings nothing back.
+            assert 'error' in s.call('preview_navigate',url='https://example.invalid/')
+            assert s.ok('preview_status')['crashed'] is True
+            back = s.ok('preview_navigate',url='kit://app/index.html') if turn%2 else s.ok('preview_reload')
+            assert back['crashed'] is False and s.value('document.title')=='Here', back
+            acted = s.ok('preview_act',action='click',locator='#b')
+            assert acted['outcome']=='dispatched' and s.ok('scene_query',selector='#b')['nodes'], acted
+        s.value('setTimeout(()=>{'+die+'},100)')
+        time.sleep(1.5)
+        assert s.ok('preview_status')['crashed'] is True, 'nothing was asked of the page when it went'
+        s.ok('preview_close')
 
 
 def leave():
@@ -455,7 +508,7 @@ def leave():
 
 if __name__=='__main__':
     failed = False
-    for case in (human,closed,cancel,acts,flood,scene,mcp,profiles,leave):
+    for case in (human,closed,cancel,acts,flood,scene,mcp,profiles,crash,leave):
         if sys.argv[1:] and case.__name__ not in sys.argv[1:]: continue
         problem = None
         try: case()

@@ -10,13 +10,13 @@ pub struct Tool {
 priv fn kind_for(tool_name: str, key: str) -> str {
     if tool_name == "clock_step" && key == "frames" { return "integer" }
     match key {
-        "includeImage" | "open" | "clear" | "lockOrigin" | "save" | "preferSpeed" | "offscreen" | "marks" | "show" | "blockAssets" | "popups" | "media" | "safari" | "native" | "interactiveOnly" | "includePixels" | "deep" | "minimize" | "compact" => "boolean",
+        "includeImage" | "open" | "clear" | "lockOrigin" | "save" | "preferSpeed" | "offscreen" | "marks" | "show" | "blockAssets" | "popups" | "media" | "safari" | "native" | "interactiveOnly" | "includePixels" | "deep" | "minimize" | "compact" | "not" => "boolean",
         "width" | "height" | "count" | "maxSize" | "columns" | "bitrate" | "frameCount" | "fps" | "timeoutMs" | "maxNodes" | "minHitPx" | "step" | "offset" | "limit" => "integer",
         "x" | "y" | "deltaX" | "deltaY" | "minApca" | "minWcag" | "deltaMs" | "jumpPx" | "audioOffsetMs" | "threshold" => "number",
-        "seconds" | "frames" | "variants" | "network" | "paths" | "checks" | "iosurfaceIds" => "array",
-        "rect" | "expect" => "object",
+        "seconds" | "frames" | "variants" | "network" | "paths" | "checks" | "iosurfaceIds" | "steps" => "array",
+        "rect" | "expect" | "target" => "object",
         "message" | "cookies" => "any",
-        "tabId" | "sceneTabId" | "newTabId" | "timelineId" | "sceneId" | "sinceSceneId" | "fromSceneId" | "toSceneId" | "url" | "root" | "profile" | "remove" | "downloadDirectory" | "uploadRoot" | "expression" | "action" | "locator" | "text" | "key" | "modifiers" | "path" | "audioPath" | "replay" | "baseline" | "css" | "value" | "output" | "condition" | "codec" | "directory" | "backend" | "clock" | "mode" | "cloneJsMode" | "format" | "role" | "selector" => "string",
+        "tabId" | "sceneTabId" | "newTabId" | "timelineId" | "sceneId" | "sinceSceneId" | "fromSceneId" | "toSceneId" | "url" | "root" | "profile" | "remove" | "downloadDirectory" | "uploadRoot" | "expression" | "action" | "locator" | "text" | "key" | "modifiers" | "path" | "audioPath" | "replay" | "baseline" | "css" | "value" | "output" | "condition" | "codec" | "directory" | "backend" | "clock" | "mode" | "cloneJsMode" | "format" | "role" | "selector" | "within" => "string",
         _ => "unknown",
     }
 }
@@ -27,7 +27,8 @@ priv fn property_for(tool_name: str, key: str) -> str {
         "message" => "{}",
         "cookies" => r#"{"type":"object","additionalProperties":{"type":"string"}}"#,
         "rect" => r#"{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"w":{"type":"number"},"h":{"type":"number"}},"required":["x","y","w","h"],"additionalProperties":false}"#,
-        "expect" => r#"{"type":"object","properties":{"condition":{"type":"string","enum":["selector","text","url","network_idle"]},"value":{"type":"string"},"timeoutMs":{"type":"integer","minimum":100,"maximum":60000}},"required":["condition"],"additionalProperties":false}"#,
+        "expect" => r#"{"type":"object","properties":{"condition":{"type":"string","enum":["selector","text","url","network_idle"]},"value":{"type":"string"},"not":{"type":"boolean"},"timeoutMs":{"type":"integer","minimum":100,"maximum":60000}},"required":["condition"],"additionalProperties":false}"#,
+        "target" => r#"{"type":"object","properties":{"role":{"type":"string","minLength":1},"name":{"type":"string"}},"required":["role","name"],"additionalProperties":false}"#,
         "condition" => r#"{"type":"string","enum":["selector","text","url","network_idle"]}"#,
         "action" => r#"{"type":"string","enum":["click","type","scroll","double_click","right_click","hover","press_key","select_option","upload_file"]}"#,
         "codec" => r#"{"type":"string","enum":["h264","hevc"]}"#,
@@ -45,7 +46,8 @@ priv fn property_for(tool_name: str, key: str) -> str {
         "offset" => r#"{"type":"integer","minimum":0,"maximum":2147483647}"#,
         "maxNodes" => r#"{"type":"integer","minimum":1,"maximum":5000}"#,
         "deltaMs" => r#"{"type":"number","minimum":0,"maximum":600000}"#,
-        "timeoutMs" => r#"{"type":"integer","minimum":100,"maximum":60000}"#,
+        "timeoutMs" => if tool_name == "preview_run" { r#"{"type":"integer","minimum":100,"maximum":120000}"# } else { r#"{"type":"integer","minimum":100,"maximum":60000}"# },
+        "steps" => r#"{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"act":{"type":"object"},"wait":{"type":"object"},"observe":{"type":"object"},"clock":{"type":"object"}},"minProperties":1,"maxProperties":1,"additionalProperties":false}}"#,
         "width" | "height" => r#"{"type":"integer","minimum":1,"maximum":4096}"#,
         "count" => r#"{"type":"integer","minimum":1,"maximum":24}"#,
         "network" => r#"{"type":"array","maxItems":128,"items":{"type":"object","properties":{"url":{"type":"string"},"method":{"type":"string","enum":["GET","HEAD","POST","PUT","PATCH","DELETE"]},"status":{"type":"integer","minimum":200,"maximum":599},"body":{"type":"string"},"delayMs":{"type":"integer","minimum":0,"maximum":60000},"offline":{"type":"boolean"}},"required":["url"],"additionalProperties":false}}"#,
@@ -91,7 +93,7 @@ pub fn Tool.schema_for_version(tool: Tool, domain: str, version: u64) -> str {
     } else if tool.name == "clock_step" {
         r#","not":{"required":["frames","deltaMs"]},"if":{"properties":{"mode":{"const":"live"}}},"then":{"properties":{"frames":false,"deltaMs":false}}"#
     } else if tool.name == "scene_query" {
-        r#","if":{"anyOf":[{"required":["sinceSceneId"]},{"required":["compact"],"properties":{"compact":{"const":true}}}]},"then":{"properties":{"selector":false,"role":false,"text":false,"rect":false,"interactiveOnly":false}}"#
+        r#","not":{"required":["within","sinceSceneId"]},"if":{"anyOf":[{"required":["sinceSceneId"]},{"required":["compact"],"properties":{"compact":{"const":true}}}]},"then":{"properties":{"selector":false,"role":false,"text":false,"rect":false,"interactiveOnly":false}}"#
     } else { "" }
     "{\"_meta\":{\"version\":$version,\"capability\":\"$domain\"},\"name\":\"${tool.name}\",\"description\":$desc,\"inputSchema\":{\"type\":\"object\",\"properties\":{$fields},\"required\":${req}${source},\"additionalProperties\":false}}"
 }
@@ -133,6 +135,9 @@ priv fn valid_for(tool_name: str, key: str, v: std.json.Cursor) -> bool fails { 
                         if keys.contains(name) { return false }
                         keys.push(name.clone())
                     }
+                } else if key == "steps" {
+                    // What a step holds is checked by the tool it stands for.
+                    if count > 16 || !(item.kind()? is .Object) { return false }
                 } else if key == "variants" {
                     let css = item.as_str()?
                     if count > 32 || css.len() > 16384 || css.trim().is_empty() || css.contains("\x00") { return false }

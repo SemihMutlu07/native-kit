@@ -7,7 +7,7 @@ const require = createRequire(import.meta.url);
 
 function unwrap(result) {
   if (typeof result.error === 'string') {
-    throw Object.assign(new Error(result.error), { code: result.code });
+    throw Object.assign(new Error(result.error), { code: result.code, result });
   }
   return result;
 }

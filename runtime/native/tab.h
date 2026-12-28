@@ -4,6 +4,7 @@
 
 extern id<WKURLSchemeHandler> Assets(NSString *path, BOOL offline);
 void CheckPages(Object args, NSString *script, Reply done);
+void Run(Object args, NSString *script, Reply done);
 
 // Holds playback while nobody is shown the view, unless the tab was opened with media.
 @interface DMRWebView : WKWebView
@@ -31,6 +32,10 @@ void CheckPages(Object args, NSString *script, Reply done);
 @property(copy) NSString *backend, *clockMode;
 @property(copy) Reply navigation, uploadReply;
 @property(copy) dispatch_block_t committed;
+// Set from the end of the page's process until a load gives the tab another.
+@property BOOL crashed;
+// Answers what is running on the page now. Once it has answered, it does nothing.
+@property(copy) Reply running;
 @property(strong) NSURL *upload;
 @property(copy) NSString *uploadRoot, *downloadDirectory;
 @property(strong) NSMutableDictionary *downloads;
@@ -73,6 +78,8 @@ void Present(DMRTab *tab, BOOL offscreen);
 // The store of a profile this process has claimed, or nil. ClaimProfile does the work once it has.
 WKWebsiteDataStore *ProfileStore(NSUUID *uuid) API_AVAILABLE(macos(14));
 void ClaimProfile(NSUUID *uuid, Reply done, dispatch_block_t work);
+// Keep the store of a tab that has closed until what its pages saved is on disk.
+void RestProfile(WKWebsiteDataStore *store);
 void Profiles(Object args, Reply done);
 Object Handoff(DMRTab *tab, BOOL show);
 void PageScript(DMRTab *tab, NSString *body, Object args, BOOL isolated, Reply done);
@@ -81,3 +88,5 @@ void Perceive(DMRTab *tab, NSString *name, Object args, NSString *script, Reply 
 void WaitFor(DMRTab *tab, Object args, NSString *script, double expiry, BOOL patient, Reply done);
 void Input(DMRTab *tab, Object args, NSString *script, Reply done);
 void Popup(DMRTab *tab, NSURL *url);
+// How a request answers that needs the page, or nil when the page has gone and the answer was that.
+Reply OnPage(DMRTab *tab, Reply done);

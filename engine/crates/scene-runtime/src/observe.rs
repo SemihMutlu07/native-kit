@@ -1,7 +1,7 @@
 //! Small observations for incremental clients. Node keys survive arena reindexing.
 use super::{err, EngineState, SceneFrame, SceneNode};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // The renderer emits a node immediately before its first visible child.
 pub(super) fn has_children(frame: &SceneFrame, id: usize) -> bool {
@@ -155,7 +155,13 @@ impl EngineState {
         }
     }
 
-    pub(super) fn observation(&self, frame: &SceneFrame, args: &Value, limit: usize) -> Value {
+    pub(super) fn observation(
+        &self,
+        frame: &SceneFrame,
+        args: &Value,
+        scope: Option<&HashSet<usize>>,
+        limit: usize,
+    ) -> Value {
         let mut result = if let Some(id) = args.get("sinceSceneId").and_then(Value::as_str) {
             let Some(old) = self.frame(id).filter(|f| f.tab_id == frame.tab_id) else {
                 return err(
@@ -168,7 +174,9 @@ impl EngineState {
             patch["contentChanged"] = json!(old.content_hash != frame.content_hash);
             patch
         } else {
-            let mut nodes = rows(frame);
+            let held = |n: &&SceneNode| scope.is_none_or(|scope| scope.contains(&n.id));
+            let shown = frame.nodes.iter().filter(held);
+            let mut nodes: Vec<_> = shown.map(|n| row(frame, n)).collect();
             let truncated = nodes.len() > limit;
             nodes.truncate(limit);
             json!({"nodes":nodes,"truncated":truncated})

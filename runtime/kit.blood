@@ -31,12 +31,75 @@ fn refuse(name: str, code: str, message: str) -> str {
 
 pub fn error(message: str) -> str { refuse("", "invalid_arguments", message) }
 
+/// The tool a step of preview_run stands for, or "".
+fn step_tool(kind: str) -> str {
+    match kind {
+        "act" => "preview_act",
+        "wait" => "preview_wait_for",
+        "observe" => "scene_query",
+        "clock" => "clock_step",
+        _ => "",
+    }
+}
+
+/// What is wrong with the first bad step, or "". Each is held to what its own tool takes.
+pub fn check_steps(data: std.json.Cursor) -> str fails { std.json.Bad } {
+    let tools = registry.platform_entries(true)
+    let list = data.field("steps")?
+    let at: u64 = 0
+    while list.next_elem()? is .Some(step) {
+        at += 1
+        let kinds: u64 = 0
+        let fields = step
+        while fields.next_field()? is .Some(f) {
+            kinds += 1
+            let name = step_tool(f.key_str()?)
+            if kinds > 1 || name.is_empty() { return "Step $at: Pass one of act, wait, observe or clock" }
+            for item in tools {
+                if item.tool.name != name { continue }
+                let issue = registry.validate(item, f.value) ?? "Invalid arguments"
+                if !issue.is_empty() { return "Step $at: $issue" }
+            }
+            let args = f.value
+            while args.next_field()? is .Some(arg) {
+                if arg.key_str()? == "tabId" { return "Step $at: Pass tabId to preview_run, not to a step" }
+            }
+        }
+        if kinds == 0 { return "Step $at: Pass one of act, wait, observe or clock" }
+    }
+    ""
+}
+
+/// Whether an escape holds half a surrogate pair. That is not text, and neither native side can carry it.
+fn half_pair(json: str) -> bool {
+    let bytes: [u8] = json
+    let at: u64 = 0
+    let high = false
+    while at < bytes.len {
+        // 92 is a backslash and 117 is u. Any other escape is two bytes.
+        if bytes[at] != 92 || at + 5 >= bytes.len || bytes[at + 1] != 117 {
+            if high { return true }
+            at += if bytes[at] == 92 { 2 } else { 1 }
+            continue
+        }
+        // D800 to DBFF open a pair and DC00 to DFFF close one.
+        let second = bytes[at + 3]
+        let surrogate = bytes[at + 2] == 100 || bytes[at + 2] == 68
+        let low = surrogate && ((second >= 99 && second <= 102) || (second >= 67 && second <= 70))
+        if (high && !low) || (low && !high) { return true }
+        high = surrogate && (second == 56 || second == 57 || second == 97 || second == 98 || second == 65 || second == 66)
+        at += 6
+    }
+    high
+}
+
 /// Leave the native reply in its thread-local slot for C callers or the transport.
 pub fn dispatch(name: str, args: str) -> u64 needs { Native } {
     if args.len() > 1048576 { return Native.save(refuse(name, "invalid_arguments", "Request exceeds 1 MiB")) }
     let data = std.json.Cursor.new(args)
     let check = data
     if !(try check.skip_value()).is_ok() || !check.at_end() { return Native.save(refuse(name, "invalid_arguments", "Malformed arguments")) }
+    if half_pair(args) { return Native.save(refuse(name, "invalid_arguments", "Arguments hold text that is not Unicode")) }
     for item in registry.entries() {
         if name != item.tool.name { continue }
         // Name a macOS-only option before the narrower Linux schema calls it unexpected.
@@ -44,6 +107,10 @@ pub fn dispatch(name: str, args: str) -> u64 needs { Native } {
         if !missing.is_empty() { return Native.save(refuse(name, "unsupported_backend", missing)) }
         let issue = registry.validate(item, data) ?? "Invalid arguments"
         if !issue.is_empty() { return Native.save(refuse(name, "invalid_arguments", issue)) }
+        if name == "preview_run" {
+            let wrong = check_steps(data) ?? "Invalid steps"
+            if !wrong.is_empty() { return Native.save(refuse(name, "invalid_arguments", wrong)) }
+        }
         return Native.perform(item.domain, name, args, web.script(item.tool.name))
     }
     Native.save(error("Unknown tool: $name"))

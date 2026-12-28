@@ -14,13 +14,13 @@ use base64::Engine as _;
 use scene_gpu::{encode_png, pixel_diff_ratio, render_rgba, render_tab_iosurface};
 use scene_ir::{audit_frame, diff_frames, ClockMode, Rect, SceneFrame, SceneNode, Viewport};
 use scene_js::{make_engine, JsEngine, JsEvalOutput};
-use scene_layout::css::{matches_selector, parse_selector_list};
+use scene_layout::css::{matches_selector, parse_selector_list, SelectorList};
 use scene_layout::dom::{DomArena, NodeId, NodeKind};
 use scene_layout::{
     build_scene_with_overrides, build_scene_with_transitions, LayoutInput, TransitionState,
 };
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
@@ -362,7 +362,9 @@ impl SceneTab {
         let texts = weak.clone();
         js.bind_text(Box::new(move |id| Some(texts.upgrade()?.text_content(id))))?;
         js.bind_selector(Box::new(move |selector, pending| {
-            let pending = pending.map(|rows| serde_json::from_str(&rows).map(DomArena::from_rows));
+            let pending = pending.map(|rows| {
+                serde_json::from_str(&scene_js::whole_text(&rows)).map(DomArena::from_rows)
+            });
             let (dom, first) = match pending {
                 Some(dom) => (Arc::new(dom.ok()?), 1),
                 None => (weak.upgrade()?, 0),
@@ -631,7 +633,7 @@ impl SceneTab {
     fn event(&mut self, key: &str, kind: &str, detail: &Value, sid: &str) -> Result<Value, String> {
         let mut detail = detail.clone();
         if matches!(kind, "click" | "input") {
-            // The caller named an observation. What the target says has to outlive the focus
+            // The caller said what it expects, by an observation or by role and name. What the target says has to outlive the focus
             // move. Its state need not: focus can open a menu button.
             let same = detail.as_object_mut().and_then(|d| d.remove("same"));
             let says =
@@ -779,14 +781,55 @@ impl SceneTab {
 
     // Use the same text runs as the renderer. DOM descendants alone include
     // CSS-hidden labels and join adjacent flex children into a single word.
-    /// Whether a preview_wait_for condition holds now.
-    fn shows(&self, condition: &str, value: &str) -> bool {
-        match condition {
-            "url" => self.visible_url.contains(value),
-            "text" => self.displayed_text().contains(value),
-            "selector" => find_dom_node_by_selector(&self.dom, value).is_some(),
+    /// Whether a condition that passed check_condition holds now.
+    fn shows(&self, wanted: &Value) -> bool {
+        let value = wanted["value"].as_str().unwrap_or("");
+        let found = match wanted["condition"].as_str() {
+            Some("url") => self.visible_url.contains(value),
+            Some("text") => self.displayed_text().contains(value),
+            Some("selector") => find_dom_node_by_selector(&self.dom, value).is_some(),
             _ => self.pending_fetches == 0 && self.clock_ms >= self.idle_at,
+        };
+        found != (wanted["not"] == true)
+    }
+
+    /// The rows of one element and of what is under it, by their place in the frame. The element
+    /// need not have a row itself.
+    fn scope(&self, within: &str) -> Result<HashSet<usize>, Value> {
+        let mut found = match within.strip_prefix("scene-node=") {
+            Some(key) => {
+                let gone = || err("stale_target", "Missing or stale target");
+                vec![*self.by_key.get(key).ok_or_else(gone)?]
+            }
+            None => {
+                let selectors = read_selector(within)?;
+                let ids = self.by_key.values().copied();
+                ids.filter(|&id| {
+                    selectors
+                        .0
+                        .iter()
+                        .any(|s| matches_selector(&self.dom, id, s))
+                })
+                .collect::<Vec<_>>()
+            }
+        };
+        match found.len() {
+            0 => return Err(err("operation_failed", "No element matches within")),
+            1 => {}
+            _ => return Err(err("ambiguous_target", "Several elements match within")),
         }
+        let mut under = HashSet::new();
+        while let Some(id) = found.pop() {
+            under.insert(id);
+            found.extend(&self.dom.nodes[id].children);
+        }
+        let rows = self.latest_frame.nodes.iter();
+        let held = |n: &&SceneNode| {
+            self.by_key
+                .get(&n.node_key)
+                .is_some_and(|id| under.contains(id))
+        };
+        Ok(rows.filter(held).map(|n| n.id).collect())
     }
 
     fn displayed_text(&self) -> String {
@@ -1374,19 +1417,14 @@ impl EngineState {
     /// Act once, then look for the result the caller expects. Nothing here sends an event again.
     fn act(&mut self, id: &str, args: &Value) -> Result<Value, Value> {
         let expect = args.get("expect");
-        if expect.is_some_and(|expect| !valid_condition(expect)) {
-            return Err(err("invalid_arguments", "Expected condition and value"));
+        if let Some(expect) = expect {
+            check_condition(expect)?;
         }
         // Seeing a result that is there already would say nothing about this action.
         let shown = expect
             .filter(|expect| expect["condition"] != "network_idle")
             .zip(self.tabs.get(id));
-        if shown.is_some_and(|(expect, tab)| {
-            tab.shows(
-                expect["condition"].as_str().unwrap_or(""),
-                expect["value"].as_str().unwrap_or(""),
-            )
-        }) {
+        if shown.is_some_and(|(expect, tab)| tab.shows(expect)) {
             return Err(err(
                 "operation_failed",
                 "The expected result is already on the page",
@@ -1438,7 +1476,7 @@ impl EngineState {
         let distance = |axis: &str| args[axis].as_f64().unwrap_or(0.0) as f32;
         let (dx, dy) = (distance("deltaX"), distance("deltaY"));
         // A locator with no distance asks for that element to be brought into view.
-        let show = action == "scroll" && args.get("locator").is_some() && (dx, dy) == (0.0, 0.0);
+        let show = action == "scroll" && points(args) && (dx, dy) == (0.0, 0.0);
         if action == "scroll" && !show {
             let x = (tab.scroll_x + dx).max(0.0);
             let y = (tab.scroll_y + dy).max(0.0);
@@ -1449,7 +1487,11 @@ impl EngineState {
             return Ok(json!({}));
         }
         let missing = || missing_target(args);
-        let key = resolve_target_key(&tab.dom, &tab.latest_frame, args).ok_or_else(missing)?;
+        let key = match args.get("target") {
+            Some(named) => named_key(&tab.latest_frame, named)?,
+            None => resolve_target_key(&tab.dom, &tab.latest_frame, args),
+        }
+        .ok_or_else(missing)?;
         let node = tab.node(&key).ok_or_else(missing)?;
         let mut target = observe::row(&tab.latest_frame, node);
         target
@@ -1494,11 +1536,12 @@ impl EngineState {
             detail["data"] = json!(text);
             detail["clear"] = json!(args["clear"] == true);
         }
-        if args.get("sceneId").is_some() && matches!(kind, "click" | "input") {
+        let said = args.get("sceneId").or(args.get("target"));
+        if said.is_some() && matches!(kind, "click" | "input") {
             detail["same"] = json!(true);
         }
         // A target in view stays where it is. One found by x and y is in view already.
-        let steps = if args.get("locator").is_some() && node.is_clipped() {
+        let steps = if points(args) && node.is_clipped() {
             self.reveal(id, &key)?
         } else {
             0
@@ -1527,9 +1570,9 @@ impl EngineState {
         if node.is_clipped() {
             return Err(err("operation_failed", "Clipped target"));
         }
-        match args
-            .get("locator")
-            .and_then(|_| tab.latest_frame.interaction_blocker(node.id))
+        match points(args)
+            .then(|| tab.latest_frame.interaction_blocker(node.id))
+            .flatten()
         {
             Some(blocker) => Err(err(
                 "occluded_target",
@@ -1685,18 +1728,16 @@ impl EngineState {
             .get("tabId")
             .and_then(|v| v.as_str())
             .unwrap_or("default");
-        if !valid_condition(args) {
-            return err("invalid_arguments", "Expected condition and value");
+        if let Err(e) = check_condition(args) {
+            return e;
         }
-        let cond = args["condition"].as_str().unwrap_or("");
-        let value = args["value"].as_str().unwrap_or("");
         let timeout = args["timeoutMs"].as_u64().unwrap_or(15000).min(60000);
         let deadline = Instant::now() + Duration::from_millis(timeout);
         loop {
             let Some(tab) = self.tabs.get(id) else {
                 return err("unknown_tab", "Unknown tab");
             };
-            if tab.shows(cond, value) {
+            if tab.shows(args) {
                 return json!({"value":true});
             }
             if tab.clock_mode == ClockMode::Manual {
@@ -1728,13 +1769,16 @@ impl EngineState {
         let frame = Arc::clone(&tab.latest_frame);
         let role_f = args.get("role").and_then(|v| v.as_str());
         let text_f = args.get("text").and_then(|v| v.as_str());
-        let sel_f = args
-            .get("selector")
-            .and_then(Value::as_str)
-            .map(parse_selector_list);
-        if sel_f.as_ref().is_some_and(|s| s.0.is_empty()) {
-            return err("invalid_arguments", "Unsupported selector");
-        }
+        let sel_f = args.get("selector").and_then(Value::as_str);
+        let sel_f = match sel_f.map(read_selector).transpose() {
+            Ok(selectors) => selectors,
+            Err(e) => return e,
+        };
+        let within = args.get("within").and_then(Value::as_str);
+        let scope = match within.map(|within| tab.scope(within)).transpose() {
+            Ok(scope) => scope,
+            Err(e) => return e,
+        };
         let interactive_only = args
             .get("interactiveOnly")
             .and_then(|v| v.as_bool())
@@ -1744,7 +1788,9 @@ impl EngineState {
             if ["role", "selector", "text", "rect", "interactiveOnly"]
                 .iter()
                 .any(|key| args.get(key).is_some())
-                || args.get("sinceSceneId").is_some_and(|v| !v.is_string())
+                || args
+                    .get("sinceSceneId")
+                    .is_some_and(|v| !v.is_string() || scope.is_some())
                 || !(1..=5000).contains(&max_nodes)
             {
                 return err(
@@ -1752,7 +1798,7 @@ impl EngineState {
                     "Compact observations require an unfiltered query",
                 );
             }
-            let mut out = self.observation(&frame, args, max_nodes);
+            let mut out = self.observation(&frame, args, scope.as_ref(), max_nodes);
             if out.get("error").is_none() {
                 out["documentId"] = json!(tab.timeline.id);
             }
@@ -1766,9 +1812,10 @@ impl EngineState {
                 h: r.get("h")?.as_f64()? as f32,
             })
         });
-        let matched: Vec<_> = frame
+        let mut matched: Vec<_> = frame
             .nodes
             .iter()
+            .filter(|n| scope.as_ref().is_none_or(|scope| scope.contains(&n.id)))
             .filter(|n| !interactive_only || n.interactive)
             .filter(|n| role_f.map(|r| n.role == r).unwrap_or(true))
             .filter(|n| text_f.map(|t| n.name.contains(t)).unwrap_or(true))
@@ -1787,9 +1834,18 @@ impl EngineState {
                     .map(|rf| n.box_rect.intersection(&rf).is_some())
                     .unwrap_or(true)
             })
-            .take(max_nodes)
             .collect();
+        let truncated = matched.len() > max_nodes;
+        matched.truncate(max_nodes);
         let mut out = frame.to_wire_json(&matched);
+        out["truncated"] = json!(truncated);
+        if let Some(scope) = scope {
+            for (node, row) in matched.iter().zip(out["nodes"].as_array_mut().unwrap()) {
+                if usize::try_from(node.parent).is_ok_and(|at| !scope.contains(&at)) {
+                    row["parent"] = json!(-1);
+                }
+            }
+        }
         out["documentId"] = json!(tab.timeline.id);
         out
     }
@@ -2307,11 +2363,23 @@ fn broken(mut error: Value) -> Value {
     error
 }
 
-fn valid_condition(args: &Value) -> bool {
-    match args["condition"].as_str() {
-        Some("text" | "url" | "selector") => args["value"].as_str().is_some_and(|v| !v.is_empty()),
-        condition => condition == Some("network_idle"),
+/// A selector that cannot be read matches nothing, which would time out, or hold when negated.
+fn check_condition(args: &Value) -> Result<(), Value> {
+    let value = args["value"].as_str().filter(|v| !v.is_empty());
+    match (args["condition"].as_str(), value) {
+        (Some("selector"), Some(value)) => read_selector(value).map(|_| ()),
+        (Some("text" | "url"), Some(_)) => Ok(()),
+        (Some("network_idle"), _) if args["not"] != true => Ok(()),
+        _ => Err(err("invalid_arguments", "Expected condition and value")),
     }
+}
+
+fn read_selector(raw: &str) -> Result<SelectorList, Value> {
+    let selectors = parse_selector_list(raw);
+    if selectors.0.is_empty() {
+        return Err(err("invalid_arguments", "Unsupported selector"));
+    }
+    Ok(selectors)
 }
 
 fn missing_target(args: &Value) -> Value {
@@ -2320,6 +2388,25 @@ fn missing_target(args: &Value) -> Value {
         None => "operation_failed",
     };
     err(code, "Missing or stale target")
+}
+
+/// Whether the call names an element, rather than a point or the page.
+fn points(args: &Value) -> bool {
+    args.get("locator").or(args.get("target")).is_some()
+}
+
+/// The one node whose row has this role and name.
+fn named_key(frame: &SceneFrame, named: &Value) -> Result<Option<String>, Value> {
+    let says = |n: &&SceneNode| named["role"] == n.role && named["name"] == n.name;
+    let mut alike = frame.nodes.iter().filter(says);
+    let found = alike.next().map(|n| n.node_key.clone());
+    if alike.next().is_some() {
+        return Err(err(
+            "ambiguous_target",
+            "Several elements have that role and name",
+        ));
+    }
+    Ok(found)
 }
 
 fn resolve_target_key(dom: &DomArena, frame: &SceneFrame, args: &Value) -> Option<String> {

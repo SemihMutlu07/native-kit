@@ -154,7 +154,7 @@ Object WKObservedTarget(DMRTab *tab, Object args) {
         return Problem(@"stale_target", @"Observation has expired or belongs to another document");
     // A walk that left nodes out cannot say what else read like the target.
     if (!frame[@"complete"])
-        return Problem(@"invalid_arguments", @"On WebKit sceneId requires an observation taken without filters and not cut short");
+        return Problem(@"invalid_arguments", @"On WebKit sceneId requires an observation of the whole page, taken without filters and not cut short");
     NSString *key = [args[@"locator"] substringFromIndex:11];
     for (Object node in frame[@"nodes"])
         if ([node[@"nodeKey"] isEqual:key]) {
@@ -283,6 +283,21 @@ NSString *const WKSceneState = @
     "    const text = written || (button ? node.value : tag==='select' ? '' : shows()) || node.placeholder || node.title || '';"
     "    return {name:clip(text.slice(0,4096).replace(/\\s+/g,' ').trim()), labelled:!!written};"
     "  };"
+    "  const called = (el, {role, name}, whole) => kindOf(el).role === role && nameOf(el, whole).name === name;"
+    // The one element whose row has this role and name. A walk that was cut short, or not done in
+    // time, cannot say that it is the only one.
+    "  const find = (named, end) => {"
+    "    const whole = walk(document);"
+    "    let found;"
+    "    for (const el of whole.list) {"
+    "      if (performance.now() >= end) { whole.cut = true; break; }"
+    "      if (!called(el, named, whole) || !look(el)) continue;"
+    "      if (found) refuse('ambiguous_target', 'Several elements have that role and name');"
+    "      found = el;"
+    "    }"
+    "    if (whole.cut || !whole.steps) refuse('operation_failed', 'The page is too large to find one element by role and name');"
+    "    return found;"
+    "  };"
     // The target of an action, as its row reads. Only what has a row has a key.
     "  const tell = el => ({...kindOf(el), name:nameOf(el).name, ...(look(el) && {nodeKey:keyOf(el)})});"
     // What the control says about itself, never what is typed in it. The keys and the order of
@@ -314,26 +329,37 @@ NSString *const WKSceneState = @
     "    return ['tag','role','name','interactive','disabled'].every(field => now[field]===before[field]) &&"
     "      (ignoreState || ['expanded','pressed','checked','selected','filled'].every(key => state[key]===before.state?.[key]));"
     "  };"
-    "  return {documentId:prefix, elements, sweep, walk, keyOf, look, nameOf, tell, stateOf, same};"
+    "  return {documentId:prefix, elements, sweep, walk, keyOf, look, nameOf, called, find, tell, stateOf, same};"
     "})();";
 
 static NSString *const WKSceneScript = @
-    "const {role, selector, text, rect, interactiveOnly, maxNodes = 500} = options;"
+    "const {role, selector, text, rect, interactiveOnly, within, maxNodes = 500} = options;"
     "const scene = globalThis[Symbol.for('dormer.scene')];"
     "scene.sweep();"
     "const nodes = [], labelled = [];"
     "const ids = new WeakMap();"
-    "const whole = scene.walk(document);"
+    "let top = document;"
+    "if (within) {"
+    "  const key = /^scene-node=(.*)$/s.exec(within)?.[1];"
+    "  let found;"
+    "  try { found = key === undefined ? safe(document).querySelectorAll(within) : [scene.elements.get(key)?.deref()]; }"
+    "  catch { return {code:'invalid_arguments', error:'Invalid selector in within'}; }"
+    "  if (found.length && !found[0]) return {code:'stale_target', error:'Missing or stale target'};"
+    "  if (!found.length) return {code:'operation_failed', error:'No element matches within'};"
+    "  if (found.length > 1) return {code:'ambiguous_target', error:'Several elements match within'};"
+    "  top = found[0];"
+    "}"
+    "const whole = scene.walk(top);"
     "let truncated = whole.cut;"
     "const clip = {x:0,y:0,w:innerWidth,h:innerHeight};"
     "for (const el of whole.list) {"
-    "  if (nodes.length >= maxNodes) { truncated = true; break; }"
     "  const seen = scene.look(el);"
     "  if (!seen || (interactiveOnly && !seen.interactive) || (role && seen.role !== role)) continue;"
     "  if (selector) { try { if (!safe(el).matches(selector)) continue; } catch { return {error:'Invalid selector'}; } }"
     "  const {name, labelled:written} = scene.nameOf(el, whole), box = seen.box;"
     "  if (text && !name.includes(text)) continue;"
     "  if (rect && (box.x+box.w < rect.x || box.x > rect.x+rect.w || box.y+box.h < rect.y || box.y > rect.y+rect.h)) continue;"
+    "  if (nodes.length >= maxNodes) { truncated = true; break; }"
     "  const id = nodes.length, state = scene.stateOf(el);"
     "  ids.set(el, id);"
     "  if (written) labelled.push(id);"
@@ -451,7 +477,7 @@ static Object ObserveWK(Object frame, Object before, NSUInteger limit) {
         @"documentId":frame[@"documentId"], @"capability":@"wk_approx", @"viewport":frame[@"viewport"]} mutableCopy];
     if (!before) {
         out[@"nodes"] = [rows subarrayWithRange:NSMakeRange(0,MIN(limit,rows.count))];
-        out[@"truncated"] = @((BOOL)(rows.count > limit || !frame[@"complete"]));
+        out[@"truncated"] = @((BOOL)(rows.count > limit || [frame[@"truncated"] boolValue]));
         return out;
     }
     if (!before[@"complete"] || !frame[@"complete"] || ![before[@"tabId"] isEqual:frame[@"tabId"]] || ![before[@"documentId"] isEqual:frame[@"documentId"]])
@@ -493,7 +519,7 @@ static void QueryWK(DMRTab *tab, Object args, NSString *script, BOOL audit, Repl
         if (res[@"error"]) return done(res);
         if (DMRTabForKey(tab.key) != tab) return done(Problem(@"unknown_tab", @"Closed WebKit tab"));
         Object value = res[@"value"];
-        if (value[@"error"]) return done(Failure(value[@"error"]));
+        if (value[@"error"]) return done(value[@"code"] ? value : Failure(value[@"error"]));
         NSString *sceneId = [NSString stringWithFormat:@"wk_%lu", (unsigned long)++wkFrameSeq];
         Object frame = @{
             @"sceneId": sceneId,
@@ -506,13 +532,14 @@ static void QueryWK(DMRTab *tab, Object args, NSString *script, BOOL audit, Repl
             @"capability": @"wk_approx",
             @"documentId": value[@"documentId"],
             @"nodes": value[@"nodes"],
+            @"truncated": value[@"truncated"],
         };
-        // A filtered or partial walk cannot prove that an element was
+        // A filtered, scoped or partial walk cannot prove that an element was
         // removed from a later frame. Only a complete one is the base of a patch.
         NSMutableDictionary *saved = [frame mutableCopy];
         saved[@"labelled"] = [NSSet setWithArray:value[@"labelled"]];
         if (![value[@"truncated"] boolValue] && !args[@"role"] && !args[@"selector"] &&
-            !args[@"text"] && !args[@"rect"] && ![args[@"interactiveOnly"] boolValue])
+            !args[@"text"] && !args[@"rect"] && !args[@"within"] && ![args[@"interactiveOnly"] boolValue])
             saved[@"complete"] = @YES;
         Object result = compact ? ObserveWK(saved,before,limit) : frame;
         if (result[@"error"]) return done(result);
@@ -545,7 +572,8 @@ void SceneCall(NSString *name, Object args, NSString *script, Reply done) {
     if ([@[@"tab_fork", @"clock_step", @"scene_timeline", @"scene_seek", @"scene_experiment", @"scene_motion", @"scene_export"] containsObject:name]) {
         return done(Problem(@"unsupported_backend", [NSString stringWithFormat:@"%@ requires backend='scene'", name]));
     }
-    done = Deadline(15,done);
+    if (!(done = OnPage(tab,done))) return;
+    tab.running = done = Deadline(15,done);
     if ([name isEqual:@"scene_query"]) return QueryWK(tab, args, script, NO, done);
     if ([name isEqual:@"scene_audit"]) return QueryWK(tab, args, script, YES, done);
     if ([name isEqual:@"scene_render"]) {

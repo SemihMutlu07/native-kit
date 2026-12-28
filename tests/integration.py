@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bench'))
 from frames import exact
 
 DARWIN = sys.platform == 'darwin'
-MAC_ONLY = {'preview_check', 'preview_compare', 'preview_profiles', 'tab_fork', 'clock_step', 'scene_query', 'scene_diff',
+MAC_ONLY = {'preview_check', 'preview_compare', 'preview_profiles', 'preview_run', 'tab_fork', 'clock_step', 'scene_query', 'scene_diff',
             'scene_audit', 'scene_render', 'scene_timeline', 'scene_seek', 'scene_motion', 'scene_export', 'scene_experiment'}
 
 
@@ -618,7 +618,7 @@ def scene_backends(call, root, url):
     call('preview_evaluate', expression='document.body.innerHTML="<button id=tiny style=\\"position:absolute;left:10px;top:10px;width:12px;height:12px\\">Go</button><button id=other style=\\"position:absolute;left:12px;top:12px;width:80px;height:40px\\">Go</button>"')
     s1 = call('scene_query', interactiveOnly=True)
     assert s1['capability'] == 'wk_approx' and s1['rasterized'] is False and len(s1['nodes']) == 2, s1
-    assert 'truncated' not in s1, s1
+    assert s1['truncated'] is False, s1
     call('preview_open', tabId='other-doc', url='about:blank')
     call('preview_evaluate', tabId='other-doc', expression="document.body.innerHTML='<button>Go</button>'")
     other = call('scene_query', tabId='other-doc', selector='button')
@@ -643,6 +643,8 @@ def scene_backends(call, root, url):
     assert 'backend=' in call('scene_render', format='iosurface', fail=True)
     call('scene_render', sceneId=s1['sceneId'], fail=True)
     call('scene_diff', fromSceneId=s1['sceneId'], toSceneId=s2['sceneId'], includePixels=True, fail=True)
+    told = call('preview_run', steps=[dict(act=dict(action='click', locator='#other')), dict(observe=dict(selector='#other'))])
+    assert told['outcome'] == 'completed' and told['steps'][1]['result']['nodes'][0]['name'] == 'Go', told
     # The WebKit walk stops at 500 nodes. An audit that skipped the rest must say so.
     call('preview_evaluate', expression='document.body.innerHTML="<i>x</i>".repeat(600)')
     partial = call('scene_audit', checks=['hit_target'])
@@ -805,7 +807,7 @@ def main():
                 movie_concurrency(tmp)
             else:
                 linux_scene(server, tmp, url)
-            assert len(server.tools) == (38 if DARWIN else 24) and server.used == server.tools, server.tools-server.used
+            assert len(server.tools) == (39 if DARWIN else 24) and server.used == server.tools, server.tools-server.used
             print(f'All {len(server.tools)} MCP tools passed')
 
 

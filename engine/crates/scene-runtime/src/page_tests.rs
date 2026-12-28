@@ -2239,3 +2239,250 @@ fn a_click_on_a_label_clicks_its_control_once() {
         "[[...document.querySelectorAll('input')].map(n => n.checked), document.activeElement.id]",
     );
 }
+
+#[test]
+fn a_negated_condition_holds_once_the_thing_has_gone() {
+    let page = "<button id=b>Go</button><p id=s>Busy</p>";
+    let clear =
+        "document.getElementById('b').onclick = () => document.getElementById('s').remove()";
+    for condition in [
+        json!({"condition":"text","value":"Busy","not":true}),
+        json!({"condition":"selector","value":"#s","not":true}),
+    ] {
+        let mut e = page_with(page);
+        turns(&mut e, &[HITS, clear]);
+        assert_eq!(e.call("preview_wait_for", &condition)["code"], "timeout");
+        let click = json!({"action":"click","locator":"#b","expect":condition});
+        let r = act(&mut e, click.clone());
+        assert_eq!(r["outcome"], "verified", "{r}");
+        assert_eq!(e.call("preview_wait_for", &condition)["value"], true);
+        // It is gone already, so its absence would say nothing about another click.
+        let step = last_step(&mut e);
+        let r = act(&mut e, click);
+        assert_eq!(
+            (&r["code"], &r["outcome"]),
+            (&json!("operation_failed"), &json!("rejected")),
+            "{r}"
+        );
+        assert_eq!(last_step(&mut e), step);
+    }
+    let mut e = page_with(page);
+    for (value, code) in [("about:", json!("timeout")), ("nowhere", Value::Null)] {
+        let wait = json!({"condition":"url","value":value,"not":true});
+        assert_eq!(e.call("preview_wait_for", &wait)["code"], code, "{value}");
+    }
+}
+
+#[test]
+fn a_condition_that_cannot_be_read_is_refused_and_nothing_is_sent() {
+    let mut e = page_with("<button id=b>Go</button>");
+    let step = last_step(&mut e);
+    let long = "a".repeat(1 << 20);
+    let deep = ":is(".repeat(500);
+    let mut odd = vec![json!({"condition":"network_idle","not":true})];
+    for value in ["a:hover", "#b, a:hover", "b[", " ", &long, &deep] {
+        for not in [false, true] {
+            odd.push(json!({"condition":"selector","value":value,"not":not}));
+        }
+    }
+    for condition in odd {
+        let wait = e.call("preview_wait_for", &condition);
+        assert_eq!(wait["code"], "invalid_arguments", "{wait}");
+        let r = act(
+            &mut e,
+            json!({"action":"click","locator":"#b","expect":condition}),
+        );
+        assert_eq!(
+            (&r["code"], &r["outcome"]),
+            (&json!("invalid_arguments"), &json!("rejected")),
+            "{r}"
+        );
+        if condition["condition"] == "selector" {
+            assert_eq!(wait["error"], "Unsupported selector");
+            assert_eq!(r["error"], "Unsupported selector");
+        }
+    }
+    assert_eq!(last_step(&mut e), step);
+}
+
+#[test]
+fn a_role_and_a_name_find_one_row() {
+    let mut e = page_with(
+        "<h1>Save</h1><button id=a>Save as</button><button id=b> Save\n</button><button id=gone hidden>Save</button>\
+         <input id=i placeholder=Email><button id=c>Twin</button><button id=d>Twin</button><button id=off disabled>Off</button>",
+    );
+    turns(&mut e, &[HITS]);
+    let named = |role, name| json!({"action":"click","target":{"role":role,"name":name}});
+    let r = act(&mut e, named("button", "Save"));
+    assert_eq!(r["outcome"], "dispatched", "{r}");
+    assert_eq!(r["target"]["nodeKey"], "#b");
+    let mut typed = named("textbox", "Email");
+    typed["action"] = json!("type");
+    typed["text"] = json!("x");
+    assert_eq!(act(&mut e, typed)["target"]["nodeKey"], "#i");
+    turns(&mut e, &["window.hit = null"]);
+    let step = last_step(&mut e);
+    for (role, name, code) in [
+        ("button", "Twin", "ambiguous_target"),
+        ("button", "save", "operation_failed"),
+        ("button", "Sav", "operation_failed"),
+        ("link", "Save", "operation_failed"),
+        ("button", "Off", "operation_failed"),
+    ] {
+        let r = act(&mut e, named(role, name));
+        assert_eq!(
+            (&r["code"], &r["outcome"]),
+            (&json!(code), &json!("rejected")),
+            "{role} {name}: {r}"
+        );
+    }
+    assert_eq!(last_step(&mut e), step);
+    assert_eq!(turns(&mut e, &["return window.hit"]), Value::Null);
+}
+
+#[test]
+fn a_named_target_is_brought_into_view_and_can_be_covered() {
+    let mut e = page_with("<div style='height:3000px'></div><button id=b>Low</button>");
+    let low = json!({"action":"click","target":{"role":"button","name":"Low"}});
+    let r = act(&mut e, low);
+    assert_eq!(
+        (&r["outcome"], &r["scrolled"]),
+        (&json!("dispatched"), &json!(1)),
+        "{r}"
+    );
+    let show = json!({"action":"scroll","target":{"role":"button","name":"Low"}});
+    assert_eq!(act(&mut e, show)["target"]["nodeKey"], "#b");
+    let mut e = page_with(
+        "<button id=b>Under</button><div style='position:fixed;inset:0;background:#fff'></div>",
+    );
+    let under = json!({"action":"click","target":{"role":"button","name":"Under"}});
+    assert_eq!(act(&mut e, under)["code"], "occluded_target");
+}
+
+#[test]
+fn a_named_target_that_focus_renames_is_not_clicked() {
+    let click = json!({"action":"click","target":{"role":"button","name":"Save"}});
+    for (change, clicked) in [
+        ("b.textContent = 'Delete'", false),
+        ("b.textContent = 'Delete'; c.textContent = 'Save'", false),
+        ("b.remove(); c.textContent = 'Save'", false),
+        ("c.textContent = 'Save'", true),
+    ] {
+        let mut e = page_with("<button id=b>Save</button><button id=c>Other</button>");
+        let listen = format!("const b = document.getElementById('b'), c = document.getElementById('c'); b.addEventListener('focus', () => {{ {change} }})");
+        turns(&mut e, &[HITS, &listen]);
+        let r = act(&mut e, click.clone());
+        let hit = turns(&mut e, &["return window.hit ?? null"]);
+        if clicked {
+            assert_eq!(r["target"]["nodeKey"], "#b", "{r}");
+            assert_eq!(hit, "Save");
+        } else {
+            assert_eq!(
+                (&r["code"], &r["outcome"]),
+                (&json!("stale_target"), &json!("failed")),
+                "{change}: {r}"
+            );
+            assert_eq!(hit, Value::Null, "{change}");
+        }
+        assert_replays(&mut e, "[document.activeElement.id, window.hit ?? null]");
+    }
+}
+
+#[test]
+fn an_observation_can_hold_one_part_of_the_page() {
+    let mut e = page_with(
+        "<h1>Top</h1><ul id=u><li>One <button id=b>Go</button></li><li hidden>Two</li></ul><p class=n>A</p><p class=n>B</p>",
+    );
+    let whole = e.call("scene_query", &json!({"compact":true}));
+    let query = |e: &mut EngineState, args: Value| e.call("scene_query", &args);
+    let rows = whole["nodes"].as_array().unwrap();
+    let at = rows.iter().position(|n| n["tag"] == "ul").unwrap();
+    let want = &rows[at..at + 3];
+    for within in ["#u", "scene-node=#u"] {
+        let part = query(&mut e, json!({"compact":true,"within":within}));
+        assert_eq!(part["nodes"], json!(want), "{within}");
+        assert_eq!(part["truncated"], false);
+        assert_eq!(part["sceneId"], whole["sceneId"]);
+        let full = query(&mut e, json!({"within":within}));
+        let nodes = full["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(nodes[0]["parent"], -1);
+        assert_eq!(nodes[1]["parent"], nodes[0]["id"]);
+        assert_eq!(nodes[2]["parent"], nodes[1]["id"]);
+    }
+    for compact in [true, false] {
+        for (limit, cut) in [(2, true), (3, false)] {
+            let args = json!({"compact":compact,"within":"#u","maxNodes":limit});
+            assert_eq!(query(&mut e, args)["truncated"], cut, "{compact} {limit}");
+        }
+        for (limit, cut) in [(1, true), (500, false)] {
+            let args = json!({"compact":compact,"maxNodes":limit});
+            assert_eq!(query(&mut e, args)["truncated"], cut, "{compact} {limit}");
+        }
+    }
+    // A part that is not shown has no rows.
+    let hidden = query(&mut e, json!({"compact":true,"within":"li[hidden]"}));
+    assert_eq!(
+        (&hidden["nodes"], &hidden["truncated"]),
+        (&json!([]), &json!(false))
+    );
+    let click = json!({"action":"click","locator":"scene-node=#b","sceneId":whole["sceneId"]});
+    assert_eq!(act(&mut e, click)["value"], true);
+    for (args, code) in [
+        (json!({"within":"#none"}), "operation_failed"),
+        (json!({"within":"scene-node=#none"}), "stale_target"),
+        (json!({"within":".n"}), "ambiguous_target"),
+        (json!({"within":"a:hover"}), "invalid_arguments"),
+        (
+            json!({"within":"#u","sinceSceneId":whole["sceneId"]}),
+            "invalid_arguments",
+        ),
+    ] {
+        let r = query(&mut e, args.clone());
+        assert_eq!(r["code"], code, "{args}: {r}");
+    }
+}
+
+#[test]
+fn a_long_chain_of_steps_is_answered_at_once() {
+    let mut e = page_with(&format!(
+        "{}<b>x</b>{}",
+        "<div>".repeat(40),
+        "</div>".repeat(40)
+    ));
+    let start = Instant::now();
+    for chain in [
+        "i ".to_owned() + &"div ".repeat(14) + "b",
+        ":is(".repeat(11) + "i" + &" div)".repeat(11) + " b",
+    ] {
+        let r = act(&mut e, json!({"action":"click","locator":chain}));
+        assert_eq!(r["code"], "operation_failed", "{r}");
+        let gone = json!({"condition":"selector","value":chain,"not":true});
+        assert_eq!(e.call("preview_wait_for", &gone)["value"], true);
+        let seen = e.call("scene_query", &json!({"selector":chain}));
+        assert_eq!(seen["nodes"], json!([]), "{seen}");
+        let part = e.call("scene_query", &json!({"within":chain}));
+        assert_eq!(part["code"], "operation_failed", "{part}");
+    }
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn half_a_surrogate_pair_is_shown_as_a_browser_shows_it() {
+    let mut e = page_with("<p id=p></p>");
+    let write = "const p = document.getElementById('p'); p.textContent = 'a\\ud83d'; p.title = '\\\\ud83d \\ude00 \\ud83d\\ude00'; console.log('\\udead'); return '\\ud83db'";
+    assert_eq!(turns(&mut e, &[write]), "\u{fffd}b");
+    assert_eq!(
+        turns(
+            &mut e,
+            &["const p = document.getElementById('p'); return [p.textContent, p.title]"]
+        ),
+        json!(["a\u{fffd}", "\\ud83d \u{fffd} \u{1f600}"])
+    );
+    let r = e.call("scene_query", &json!({"selector":"#p"}));
+    assert_eq!(r["nodes"][0]["name"], "a\u{fffd}", "{r}");
+}

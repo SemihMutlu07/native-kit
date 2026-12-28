@@ -24,7 +24,7 @@ test "MCP removes only the inline payload and preserves equal strings and sessio
 
 test "every registered tool uses explicit typed argument schemas" {
     let items = registry.entries()
-    assert items.len() == if std.os.macos() { 38 } else { 24 }
+    assert items.len() == if std.os.macos() { 39 } else { 24 }
     for item in items {
         assert item.tool.has_registered_keys()
         assert item.version == if item.domain == "scene" { 3 } else { 2 }
@@ -38,6 +38,8 @@ test "protocol rejects unsupported routes and ambiguous scene operations" {
             "preview_open" => [r#"{"url":"about:blank","backend":"other"}"#, r#"{"url":"about:blank","clock":"paused"}"#,
                                r#"{"url":"about:blank","network":[]}"#, r#"{"url":"about:blank","backend":"scene","network":[]}"#],
             "preview_profiles" => [r#"{"remove":7}"#, r#"{"remove":null}"#, r#"{"profile":"a"}"#],
+            "preview_run" => [r#"{}"#, r#"{"steps":[]}"#, r#"{"steps":{}}"#, r#"{"steps":[7]}"#, r#"{"steps":[{"wait":{}}],"timeoutMs":99}"#, r#"{"steps":[{"wait":{}}],"timeoutMs":120001}"#,
+                              r#"{"steps":[{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}]}"#],
             "scene_query" => [r#"{"compact":true,"role":"button"}"#, r#"{"sinceSceneId":"s","selector":"button"}"#],
             "preview_act" => [r#"{"action":"click","sceneId":"s","locator":"button"}"#, r#"{"action":"click","sceneId":7,"locator":"aria-ref=a"}"#],
             "scene_motion" => [r#"{"selector":"body","frameCount":601}"#,r#"{"selector":"body","fps":0}"#],
@@ -85,6 +87,40 @@ test "an action the host refuses says that nothing reached the page" {
     }
 }
 
+test "half a surrogate pair in the arguments is refused on every platform" {
+    provide { kit.Native } {
+        for half in [r#"a\ud800"#, r#"a\uDBFFb"#, r#"\udc00"#, r#"\udc00\ud83d"#, r#"\ud83d\ud83d\ude00"#, r#"\ud83d\n"#, r#"\ud83d\u0041"#] {
+            let reply = kit.call("preview_act", "{\"action\":\"click\",\"tabId\":\"none\",\"locator\":\"$half\"}")
+            assert reply.contains("not Unicode") && reply.contains(r#""outcome":"rejected""#)
+            assert kit.call("preview_wait_for", "{\"tabId\":\"none\",\"condition\":\"text\",\"value\":\"$half\"}").contains("not Unicode")
+        }
+        // A whole pair is text, and so is a backslash before the letters.
+        for whole in [r#"\ud83d\ude00"#, r#"\\ud800"#, r#"\uD7FF\ue000"#, r#"a\\\\udc00"#] {
+            assert !kit.call("preview_act", "{\"action\":\"click\",\"tabId\":\"none\",\"locator\":\"$whole\"}").contains("not Unicode")
+        }
+    }
+}
+
+test "a run is refused whole when one of its steps is" {
+    let good = r#"{"act":{"action":"click","locator":"a","expect":{"condition":"text","value":"Saved"}}}"#
+    let rest = r#"{"wait":{"condition":"url","value":"done","timeoutMs":60000}},{"observe":{"compact":true}},{"clock":{"mode":"manual","frames":2}}"#
+    assert kit.check_steps(std.json.Cursor.new("{\"steps\":[$good,$rest]}"))?.is_empty()
+    for bad in [
+        r#"{}"#, r#"{"click":{}}"#, r#"{"preview_act":{"action":"click","locator":"a"}}"#, r#"{"act":7}"#, r#"{"act":[]}"#, r#"{"act":null}"#,
+        r#"{"act":{"action":"click"}}"#, r#"{"act":{"action":"click","locator":"a","more":1}}"#, r#"{"act":{"action":"click","locator":"a","locator":"b"}}"#,
+        r#"{"act":{"action":"click","locator":"a","tabId":"other"}}"#, r#"{"observe":{"t\u0061bId":"other"}}"#, r#"{"act":{"action":"click","locator":"a","timeoutMs":99}}"#,
+        r#"{"wait":{}}"#, r#"{"observe":{"maxNodes":0}}"#, r#"{"clock":{"mode":"live","frames":1}}"#,
+        r#"{"observe":{},"wait":{"condition":"network_idle"}}"#, r#"{"observe":{},"observe":{}}"#,
+    ] {
+        assert kit.check_steps(std.json.Cursor.new("{\"steps\":[$good,$bad,$good]}"))?.starts_with("Step 2: ")
+    }
+    if !std.os.macos() { return }
+    provide { kit.Native } {
+        let reply = kit.call("preview_run", "{\"steps\":[$good,{}]}")
+        assert reply.contains("invalid_arguments") && reply.contains("Step 2: ") && !reply.contains("stoppedAt")
+    }
+}
+
 test "a cancel has no answer and a request that mentions one does" {
     provide { kit.Native } {
         for line in [r#"{"v":2,"cancel":7}"#, r#"{"v":2,"cancel":"a"}"#, r#"{"v":2,"cancel":null}"#] { assert kit.command(line).is_empty() }
@@ -126,7 +162,7 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
     assert linux.len() == 24
     for item in linux {
         assert item.domain != "scene"
-        assert item.tool.name != "preview_check" && item.tool.name != "preview_compare" && item.tool.name != "preview_profiles"
+        assert item.tool.name != "preview_check" && item.tool.name != "preview_compare" && item.tool.name != "preview_profiles" && item.tool.name != "preview_run"
         for key in ["network", "audioPath", "audioOffsetMs", "iosurfaceIds", "sceneTabId", "frameCount", "fps"] { assert !item.tool.optional.contains(key) }
         // The advertised schema must not offer what dispatch rejects.
         let schema = item.tool.schema_for_version(item.domain, item.version)
@@ -141,8 +177,13 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
         if item.tool.name == "preview_act" {
             assert !registry.validate(item, std.json.Cursor.new(r#"{"action":"click","locator":"aria-ref=e1-0","sceneId":"sc_1"}"#))?.is_empty()
             assert !registry.validate(item, std.json.Cursor.new(r#"{"action":"click","locator":"aria-ref=e1-0","expect":{"condition":"text","value":"Saved"}}"#))?.is_empty()
-            assert !schema.contains("expect")
+            assert !registry.validate(item, std.json.Cursor.new(r#"{"action":"click","target":{"role":"button","name":"Save"}}"#))?.is_empty()
+            assert !schema.contains("expect") && !schema.contains("\"target\"")
             assert registry.validate(item, std.json.Cursor.new(r#"{"action":"click","locator":"aria-ref=e1-0"}"#))?.is_empty()
+        }
+        // The page script reads not, and Linux runs the same one.
+        if item.tool.name == "preview_wait_for" {
+            assert registry.validate(item, std.json.Cursor.new(r#"{"condition":"text","value":"Busy","not":true}"#))?.is_empty()
         }
         if item.tool.name == "preview_open" {
             let fields = std.json.Cursor.new(schema).field("inputSchema")?.field("properties")?
@@ -150,7 +191,7 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
             assert (std.text.from_utf8_slice(fields.field("clock")?.field("enum")?.raw()?) ?? "") == r#"["live"]"#
         }
     }
-    assert registry.platform_entries(true).len() == 38
+    assert registry.platform_entries(true).len() == 39
     for args in [
         r#"{"url":"about:blank","backend":"scene"}"#,
         r#"{"url":"about:blank","clock":"manual"}"#,
@@ -163,6 +204,7 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
         provide { kit.Native } {
             assert kit.call("scene_query", "{}").contains("Unknown tool")
             assert kit.call("preview_profiles", "{}").contains("Unknown tool")
+            assert kit.call("preview_run", "{}").contains("Unknown tool")
             assert kit.call("preview_open", r#"{"url":"about:blank","backend":"scene"}"#).contains("unsupported_backend")
         }
     }
@@ -185,6 +227,9 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
     let expecting = std.json.Cursor.new(r#"{"action":"click","locator":"a","expect":{"condition":"text","value":"Saved"}}"#)
     assert registry.platform_unsupported(false, expecting)? == "expect requires macOS"
     assert registry.platform_unsupported(true, expecting)?.is_empty()
+    let naming = std.json.Cursor.new(r#"{"action":"click","target":{"role":"button","name":"Save"}}"#)
+    assert registry.platform_unsupported(false, naming)? == "target requires macOS"
+    assert registry.platform_unsupported(true, naming)?.is_empty()
     let playing = std.json.Cursor.new(r#"{"url":"about:blank","media":true}"#)
     assert registry.platform_unsupported(false, playing)? == "media requires macOS"
     assert registry.platform_unsupported(true, playing)?.is_empty()
@@ -197,5 +242,24 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
             assert (registry.platform_unsupported(false, data) ?? "").is_empty()
             assert !(registry.validate(item, data) ?? "Invalid arguments").is_empty()
         }
+    }
+}
+
+test "no tool takes a selector that nests too deep" {
+    let deep = ":is(".repeat(33)
+    for item in registry.platform_entries(true) {
+        let args = match item.tool.name {
+            "preview_act" => "{\"action\":\"click\",\"locator\":\"$deep\"}",
+            "preview_wait_for" => "{\"condition\":\"selector\",\"value\":\"$deep\"}",
+            "scene_query" => "{\"within\":\"$deep\"}",
+            "scene_motion" => "{\"selector\":\"$deep\"}",
+            _ => continue,
+        }
+        assert registry.validate(item, std.json.Cursor.new(args))? == "Selector nests too deep"
+    }
+    for item in registry.platform_entries(false) {
+        if item.tool.name != "preview_wait_for" { continue }
+        assert registry.validate(item, std.json.Cursor.new("{\"condition\":\"selector\",\"value\":\"$deep\"}"))? == "Selector nests too deep"
+        assert registry.validate(item, std.json.Cursor.new("{\"condition\":\"text\",\"value\":\"$deep\"}"))?.is_empty()
     }
 }

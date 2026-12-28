@@ -21,3 +21,38 @@ test "sceneId only qualifies a reference to one node" {
         r#"{"action":"type","text":"a","sceneId":"wk_1","locator":"aria-ref=e1-0"}"#,
     ] { assert web.validate(std.json.Cursor.new(good))?.is_empty() }
 }
+
+test "only a condition about the page can be negated" {
+    for good in [
+        r#"{"condition":"text","value":"Busy","not":true}"#,
+        r#"{"condition":"network_idle"}"#,
+        r#"{"action":"click","locator":"a","expect":{"condition":"selector","value":"p","not":true}}"#,
+    ] { assert web.validate(std.json.Cursor.new(good))?.is_empty() }
+    for bad in [
+        r#"{"condition":"network_idle","not":true}"#,
+        r#"{"action":"click","locator":"a","expect":{"condition":"network_idle","not":true}}"#,
+    ] { assert web.validate(std.json.Cursor.new(bad))? == "network_idle cannot be negated" }
+}
+
+test "target takes the place of a locator" {
+    for good in [
+        r#"{"action":"click","target":{"role":"button","name":"Save"}}"#,
+        r#"{"action":"select_option","value":"a","target":{"name":"","role":"combobox"}}"#,
+        r#"{"action":"scroll","target":{"role":"link","name":"More"}}"#,
+    ] { assert web.validate(std.json.Cursor.new(good))?.is_empty() }
+    for bad in [
+        r#"{"action":"click","locator":"a","target":{"role":"button","name":"Save"}}"#,
+        r#"{"action":"click","x":1,"y":2,"target":{"role":"button","name":"Save"}}"#,
+        r#"{"action":"click","sceneId":"sc_1","target":{"role":"button","name":"Save"}}"#,
+        r#"{"action":"click","target":{"role":"button"}}"#,
+        r#"{"action":"click","target":{"name":"Save"}}"#,
+        r#"{"action":"click","target":{"role":"","name":"Save"}}"#,
+        r#"{"action":"click","target":{"role":"button","name":"Save","nth":1}}"#,
+        r#"{"action":"click","target":{"role":"button","name":"Save","name":"Send"}}"#,
+    ] { assert !web.validate(std.json.Cursor.new(bad))?.is_empty() }
+}
+
+test "a selector nests at most 32 parentheses" {
+    for flat in ["(".repeat(32), "()".repeat(99), "[a='${"(".repeat(99)}']", "\\(".repeat(99), "/*${"(".repeat(99)}*/b"] { assert !web.too_deep(flat) }
+    for deep in ["(".repeat(33), "[a='(']${"(".repeat(33)}", "/*'*/${"(".repeat(33)}", "[a='\\'']${"(".repeat(33)}"] { assert web.too_deep(deep) }
+}

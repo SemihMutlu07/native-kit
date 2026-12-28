@@ -29,6 +29,7 @@ static NSUInteger outstanding;
 BOOL Streaming(void) { return incoming != nil; }
 
 id Current(void) { return current; }
+BOOL Cancelled(void) { return current.cancelled; }
 
 void Resume(id job, dispatch_block_t work) {
     DMRJob *outer = current;
@@ -41,6 +42,15 @@ void OnCancel(id command, Reply finish) {
     DMRJob *job = command;
     job.interrupt = finish;
     if (job.cancelled) finish(Problem(@"cancelled",@"Cancelled"));
+}
+
+id NewJob(void) { return [DMRJob new]; }
+
+void CallOff(id command) {
+    DMRJob *job = command;
+    job.cancelled = YES;
+    Reply interrupt = job.interrupt;
+    if (interrupt) interrupt(Problem(@"cancelled",@"Cancelled"));
 }
 
 void HandOver(Object (^operation)(void), Reply done, void (^submit)(dispatch_block_t work)) {
@@ -88,7 +98,9 @@ static void MakeRoom(NSData *line) { for (size_t n = Cost(line); n; n--) dispatc
 
 static void AnswerUnstarted(NSData *token, NSString *name) {
     Object problem = Problem(@"cancelled",@"Cancelled");
-    [ready addObject:@[token,Encoded([name isEqual:@"preview_act"] ? Outcome(problem,@"cancelled") : problem)]];
+    if ([name isEqual:@"preview_act"]) problem = Outcome(problem,@"cancelled");
+    if ([name isEqual:@"preview_run"]) problem = StoppedRun(1,@[],problem);
+    [ready addObject:@[token,Encoded(problem)]];
 }
 
 static void Cancel(id ident) {
@@ -103,10 +115,7 @@ static void Cancel(id ident) {
             [lane removeObjectAtIndex:at];
             return AnswerUnstarted(job.token,job.name);
         }
-        job.cancelled = YES;
-        Reply interrupt = job.interrupt;
-        if (interrupt) interrupt(Problem(@"cancelled",@"Cancelled"));
-        return;
+        return CallOff(job);
     }
     // Read, but held back by an untagged request or by 32 others.
     for (NSUInteger i = 0; i < incoming.count; i++) {

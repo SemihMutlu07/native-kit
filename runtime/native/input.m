@@ -72,13 +72,15 @@ static Object Pointer(DMRTab *tab, Object args, Object point) {
 static void Expect(DMRTab *tab, Object sent, BOOL already, Object expect, NSString *script, Reply done) {
     double seconds = [expect[@"timeoutMs"] ?: @15000 doubleValue]/1000;
     BOOL arrived = [sent[@"outcome"] isEqual:@"dispatched"];
-    WaitFor(tab,expect,script,NSProcessInfo.processInfo.systemUptime + seconds,YES,Deadline(seconds, ^(Object seen) {
+    tab.running = Deadline(seconds, ^(Object seen) {
         tab.committed = nil;
         if ([seen[@"code"] isEqual:@"cancelled"]) return done(Outcome(seen,sent[@"outcome"]));
+        if ([seen[@"code"] isEqual:@"process_terminated"]) return done(Outcome(seen,@"ambiguous"));
         if (seen[@"error"]) return done(Outcome(seen,arrived ? @"timeout" : @"ambiguous"));
         // What the page showed all along does not say that an unseen event arrived.
         done(arrived || !already ? Outcome(sent,@"verified") : sent);
-    }));
+    });
+    WaitFor(tab,expect,script,NSProcessInfo.processInfo.systemUptime + seconds,YES,tab.running);
 }
 
 void Input(DMRTab *tab, Object args, NSString *script, Reply done) {
@@ -97,6 +99,7 @@ void Input(DMRTab *tab, Object args, NSString *script, Reply done) {
         if (result[@"error"] || !args[@"expect"]) return done(result);
         Expect(tab,result,already,args[@"expect"],script,done);
     });
+    tab.running = done;
     NSMutableDictionary *options = args.mutableCopy;
     if (args[@"sceneId"]) {
         Object observed = WKObservedTarget(tab,args);

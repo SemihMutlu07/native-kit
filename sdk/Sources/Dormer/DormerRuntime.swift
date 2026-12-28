@@ -5,11 +5,14 @@ public struct DormerError: LocalizedError {
     public let tool: String
     public let message: String
     public let code: String
+    /// The whole answer of the tool, or nil when this client refused the call.
+    public let result: [String: Any]?
 
-    init(tool: String, message: String, code: String = "client") {
+    init(tool: String, message: String, code: String = "client", result: [String: Any]? = nil) {
         self.tool = tool
         self.message = message
         self.code = code
+        self.result = result
     }
 
     public var errorDescription: String? { "\(tool): \(message)" }
@@ -45,7 +48,7 @@ public enum DormerRuntime {
         guard read == count else { throw failure("Response expired") }
         let result = try JSONSerialization.jsonObject(with: data)
         if let body = result as? [String: Any], let message = body["error"] as? String {
-            throw DormerError(tool: tool, message: message, code: body["code"] as? String ?? "operation_failed")
+            throw DormerError(tool: tool, message: message, code: body["code"] as? String ?? "operation_failed", result: body)
         }
         return result
     }

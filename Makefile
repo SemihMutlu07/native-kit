@@ -70,6 +70,8 @@ test-check: all
 	python3 -B tests/compare.py
 	python3 -B tests/identity.py
 	python3 -B tests/actions.py
+	python3 -B tests/words.py
+	python3 -B tests/run.py
 	python3 -B tests/sessions.py
 test-audio: all
 	python3 -B tests/audio.py

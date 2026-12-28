@@ -74,12 +74,16 @@ static BOOL DMRCanAddTab(NSString *key) {
         && tabs.count + sceneTabs.count + pendingSceneTabs.count < 32;
 }
 
-static void SubmitSceneCall(NSString *name, Object args, Reply done) {
-    SceneSubmit(^Object { return SceneRustCall(name,args); }, ^(Object result) {
+static void SubmitScene(Object (^operation)(void), Reply done) {
+    SceneSubmit(operation, ^(Object result) {
         // Pending opens may already be queued for the replacement worker.
         if ([result[@"code"] isEqual:@"worker_lost"]) [sceneTabs removeAllObjects];
         done(result);
     });
+}
+
+static void SubmitSceneCall(NSString *name, Object args, Reply done) {
+    SubmitScene(^Object { return SceneRustCall(name,args); }, done);
 }
 
 static void WaitForScene(Object probe, double deadline, Reply done) {
@@ -95,6 +99,33 @@ static void WaitForScene(Object probe, double deadline, Reply done) {
     });
 }
 
+// Scene would wait for the result on the one thread that serves every tab. Look first, act once without
+// expect, then wait as preview_wait_for does. The answers are the ones Scene gives.
+static void ActAndWait(Object args, Reply done) {
+    NSMutableDictionary *probe = [args[@"expect"] mutableCopy], *action = [args mutableCopy];
+    probe[@"tabId"] = args[@"tabId"];
+    probe[@"timeoutMs"] = @0;
+    [action removeObjectForKey:@"expect"];
+    SubmitScene(^Object {
+        Object seen = SceneRustCall(@"preview_wait_for",probe);
+        if (seen[@"error"] && ![seen[@"code"] isEqual:@"timeout"]) return Outcome(seen,@"rejected");
+        // An idle page says nothing about this action, so that alone may hold already.
+        if (!seen[@"error"] && ![probe[@"condition"] isEqual:@"network_idle"])
+            return Outcome(Failure(@"The expected result is already on the page"),@"rejected");
+        return Decoded(SceneRustCall(@"preview_act",action));
+    }, ^(Object sent) {
+        if (sent[@"error"]) return done(sent);
+        double deadline = NSProcessInfo.processInfo.systemUptime + [args[@"expect"][@"timeoutMs"] ?: @15000 doubleValue]/1000;
+        WaitForScene(probe,deadline,^(Object seen) {
+            if (!seen[@"error"]) return done(Outcome(sent,@"verified"));
+            // The event was sent, whatever kept the condition from holding.
+            NSMutableDictionary *told = [Outcome(seen,[seen[@"code"] isEqual:@"cancelled"] ? sent[@"outcome"] : @"timeout") mutableCopy];
+            told[@"scrolled"] = sent[@"scrolled"];
+            done(told);
+        });
+    });
+}
+
 void DispatchScene(NSString *name, Object args, Reply done) {
     if ([name isEqual:@"preview_wait_for"] && (Streaming() || getenv("DORMER_SCENE_WORKER"))) {
         // The tab lane remains reserved, while the worker can serve unrelated tabs.
@@ -103,6 +134,7 @@ void DispatchScene(NSString *name, Object args, Reply done) {
         double deadline = NSProcessInfo.processInfo.systemUptime + [args[@"timeoutMs"] ?: @15000 doubleValue]/1000;
         return WaitForScene(probe,deadline,done);
     }
+    if (args[@"expect"] && (Streaming() || getenv("DORMER_SCENE_WORKER"))) return ActAndWait(args,done);
     NSString *key = args[@"tabId"] ?: @"default";
     NSString *newKey = [name isEqual:@"preview_open"] ? key : args[@"newTabId"];
     if (newKey) {
@@ -162,7 +194,7 @@ static NSUInteger stopping;
     return @{@"tabId":_key, @"url":_web.URL.absoluteString ?: @"", @"title":_web.title ?: @"",
         @"loading":@(_web.loading), @"viewport":@{@"width":@(_web.bounds.size.width),@"height":@(_web.bounds.size.height)},
         @"visible":@((BOOL)(_window.visible && !_offscreen && !_mediaHost)),@"offscreen":@(_offscreen),@"handoff":@(_handoff),
-        @"backend":_backend ?: @"wk", @"clockMode":_clockMode ?: @"live"};
+        @"crashed":@(_crashed), @"backend":_backend ?: @"wk", @"clockMode":_clockMode ?: @"live"};
 }
 - (void)dispose {
     _committed = nil;
@@ -179,6 +211,7 @@ static NSUInteger stopping;
     DMRCancelTransfers(self);
     [self answerAudio:@"Closed"];
     [_web stopLoading];
+    RestProfile(_web.configuration.websiteDataStore);
     [_web.configuration.userContentController removeAllScriptMessageHandlers];
     _web.navigationDelegate = nil;
     _web.UIDelegate = nil;
@@ -201,14 +234,17 @@ void DisposeTabs(void) {
 Reply Deadline(double seconds, Reply done) {
     __block Reply pending = done;
     id job = Current();
+    // dispatch_after may come late by a tenth of its delay, and by far more in a process the system holds back.
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,DISPATCH_TIMER_STRICT,dispatch_get_main_queue());
     Reply finish = ^(Object result) {
         Reply callback = pending;
         pending = nil;
+        dispatch_source_cancel(timer);
         if (callback) Resume(job, ^{ callback(result); });
     };
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,seconds*NSEC_PER_SEC),dispatch_get_main_queue(), ^{
-        if (pending) finish(Problem(@"timeout",@"Operation timed out"));
-    });
+    dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,seconds*NSEC_PER_SEC),DISPATCH_TIME_FOREVER,NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(timer, ^{ if (pending) finish(Problem(@"timeout",@"Operation timed out")); });
+    dispatch_resume(timer);
     // A cancel is a deadline that comes early.
     OnCancel(job,finish);
     return finish;
@@ -380,6 +416,7 @@ static void OpenWK(NSString *key, Object args, NSString *hook, double timeout, O
 
 void WebCall(NSString *name, Object args, NSString *script, Reply done) {
     if ([name isEqual:@"preview_check"] || [name isEqual:@"preview_compare"]) return CheckPages(args,script,done);
+    if ([name isEqual:@"preview_run"]) return Run(args,script,done);
     if (!tabs) tabs = [NSMutableDictionary dictionary];
     NSString *key = args[@"tabId"] ?: @"default";
     if (!key.length || key.length > 128) return done(Failure(@"Invalid tab ID"));
@@ -404,6 +441,8 @@ void WebCall(NSString *name, Object args, NSString *script, Reply done) {
         tab.dropped = 0;
         return done(dropped ? @{@"events":events,@"dropped":@(dropped)} : @{@"events":events});
     }
+    // A load gives a tab whose page has gone another. Whatever else is asked needs the page.
+    if (![@[@"preview_navigate",@"preview_reload"] containsObject:name] && !(done = OnPage(tab,done))) return;
     if ([@[@"preview_navigate",@"preview_back",@"preview_forward",@"preview_reload"] containsObject:name]) {
         NSURL *url = args[@"url"] ? [NSURL URLWithString:args[@"url"]] : nil;
         return [tab navigate:name url:url timeout:timeout done:done];
@@ -421,6 +460,7 @@ void WebCall(NSString *name, Object args, NSString *script, Reply done) {
         tab.committed = nil;
         answer(result);
     });
+    tab.running = done;
     if ([name isEqual:@"preview_evaluate"]) {
         NSString *body = [NSString stringWithFormat:@"return await (\n%@\n);",args[@"expression"]];
         return PageScript(tab,body,@{},NO,done);

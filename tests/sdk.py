@@ -71,6 +71,58 @@ def check_python(package, url, output, catalog):
     assert width >= 800 and width * 450 == height * 800
 
 
+# What an error answer says has to reach the caller with the error.
+ERRORS = """
+import {call, Session} from './lib/index.mjs';
+const session = new Session();
+const steps = [{act: {action: 'click', locator: '#a'}}, {act: {action: 'click', locator: '#none', timeoutMs: 200}}];
+const html = `(()=>{document.body.innerHTML='<button id=a>Go</button>'})()`;
+const seen = [];
+const caught = async work => {
+  try { await work(); }
+  catch ({message, code, result}) { return seen.push([message, code, result]); }
+  throw Error('Expected an error');
+};
+for (const run of [(name, args) => session.call(name, args), call]) {
+  await run('preview_open', {url: 'about:blank'});
+  await run('preview_evaluate', {expression: html});
+  await caught(async () => run('preview_run', {steps}));
+  await caught(async () => run('preview_act', steps[1].act));
+  await run('preview_close');
+}
+await session.close();
+console.log(JSON.stringify(seen));
+"""
+
+
+def check_errors(package):
+    sys.path.insert(0, str(package / 'python'))
+    from dormer import DormerError, Session
+    steps = [dict(act=dict(action='click', locator='#a')), dict(act=dict(action='click', locator='#none', timeoutMs=200))]
+    seen = []
+    with Session() as kit, kit.open('about:blank') as tab:
+        tab.evaluate("(()=>{document.body.innerHTML='<button id=a>Go</button>'})()")
+        for tool, args in [('preview_run', dict(steps=steps)), ('preview_act', steps[1]['act'])]:
+            try:
+                tab.call(tool, **args)
+            except DormerError as error:
+                seen.append([error.message, error.code, error.result])
+    try:
+        tab.call('preview_status')
+    except DormerError as error:
+        assert error.result is None, 'the client itself refused'
+    seen += json.loads(run(package, 'node', '--input-type=module', '-e', ERRORS))
+    assert len(seen) == 6, seen
+    for n, (message, code, result) in enumerate(seen):
+        assert (message, code) == (result['error'], result['code']) and code == 'operation_failed', seen[n]
+        if n % 2:
+            assert result['outcome'] == 'rejected', result
+        else:
+            assert (result['outcome'], result['stoppedAt']) == ('stopped', 2), result
+            assert [step['outcome'] for step in result['steps']] == ['dispatched', 'rejected'], result
+            assert result['steps'][0]['target']['name'] == 'Go', result
+
+
 def check_mcp(package, catalog, output):
     calls = [('initialize', {'protocolVersion': '2025-06-18'}), ('tools/list', {}),
              ('tools/call', {'name': 'media_probe', 'arguments': {'path': str(output)}})]
@@ -132,7 +184,7 @@ def main():
         results = guide.split('## Tool results\n', 1)[1]
         documented = [name for line in results.splitlines() if line.startswith('| `')
                       for name in re.findall(r'`([^`]+)`', line.split('|')[1])]
-        assert len(catalog) == (38 if DARWIN else 24)
+        assert len(catalog) == (39 if DARWIN else 24)
         assert names & MAC_ONLY == (MAC_ONLY if DARWIN else set())
         assert sorted(documented) == sorted(names | MAC_ONLY), documented
         run(package, 'clang', '-Wall', '-Wextra', '-Werror', 'examples/catalog.c',
@@ -140,6 +192,7 @@ def main():
         assert json.loads(run(package, './catalog')) == catalog
         if DARWIN:
             check_scene(package)
+            check_errors(package)
             run(package, sys.executable, '-B', Path(__file__).with_name('worker.py').resolve(),
                 env=dict(os.environ, DORMER_TEST_SDK=str(package)))
         output = tmp / 'web capture.png'
