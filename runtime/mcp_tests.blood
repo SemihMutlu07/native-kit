@@ -72,6 +72,17 @@ test "every tool says what it can do and every code is named once" {
     }
 }
 
+test "one tool can be described and list is a request like any other" {
+    let text = kit.describe("preview_wait_for")?
+    for part in ["Usage: dormer preview_wait_for JSON\n", "\n  condition (required)  {", "\n  not  {"] { assert text.contains(part) }
+    assert kit.describe("tab_fork")?.contains("Rule dependentRequired") == std.os.macos()
+    for name in ["", "../x", "preview", "list"] { assert kit.describe(name)?.is_empty() }
+    provide { kit.Native } {
+        assert kit.command(r#"{"name":"list"}"#) == kit.catalog()
+        assert kit.command(r#"{"v":2,"id":"a","name":"list"}"#) == "{\"v\":2,\"id\":\"a\",\"result\":${kit.catalog()}}"
+    }
+}
+
 test "MCP removes only the inline payload and preserves equal strings and session bytes" {
     let response = r#"{"title":"café","text":"YWJj","screenshot":{"width":3,"data": "YWJj","mimeType":"image/png","height":2},"other":{"data":"YWJj"}}"#
     let reply = kit.finish("1", response, true)

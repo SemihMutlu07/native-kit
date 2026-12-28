@@ -127,6 +127,37 @@ def text_only(server):
     print('Text blocks carry codes, outcomes, references and bounded page text passed')
 
 
+def described(server):
+    """Every tool says what it does to the page and what its arguments mean, in a catalogue of a known size."""
+    tools = server.rpc('tools/list')['tools']
+    assert tools == json.loads(run('build/dormer','list'))
+    hints = {t['name']:t['annotations'] for t in tools}
+    for name, told in hints.items():
+        assert isinstance(told['readOnlyHint'],bool) and isinstance(told['openWorldHint'],bool), (name,told)
+        assert told['readOnlyHint'] != isinstance(told.get('destructiveHint'),bool), (name,told)
+    assert hints['preview_status']['readOnlyHint'] and not hints['preview_events']['readOnlyHint']
+    assert hints['preview_act']['destructiveHint'] and hints['preview_open']['openWorldHint']
+    size = len(json.dumps(tools,separators=(',',':'),ensure_ascii=False).encode())
+    assert size < 29000, f'The catalogue has grown to {size} bytes'
+    codes = tools[0]['_meta']['codes']
+    assert codes == sorted(set(codes)) and {'operation_failed','timeout','stale_target'} <= set(codes)
+    # One tool at a time, in a terminal.
+    for tool in tools:
+        text = run('build/dormer',tool['name'],'--help')
+        assert tool['description'] in text and all(f'\n  {key}' in text for key in tool['inputSchema']['properties']), text
+        assert text.replace('\n','').isprintable(), text
+    assert '  list ' in run('build/dormer','--help')
+    assert run('build/dormer','--version').strip() == '2.0.0'
+    for name in ('../x','x'*100000,'a\x1b[2Jb\x07','preview_act ','--help'):
+        done = subprocess.run(['build/dormer',name,'--help'],capture_output=True,text=True,timeout=10)
+        assert done.returncode == 2 and not done.stdout and len(done.stderr) < 200 and done.stderr.strip().isprintable(), (name[:20],done)
+    lines = ['{"name":"list"}','{"v":2,"cancel":7}','{"v":2,"id":7,"name":"list"}','{"v":2,"cancel":8}','{"name":"list","arguments":{}}']
+    replies = [json.loads(line) for line in subprocess.check_output(['build/dormer','session'],input='\n'.join(lines)+'\n',
+                                                                    text=True,timeout=20).splitlines()]
+    assert replies[0] == tools and replies[2] == tools and replies[1] == dict(v=2,id=7,result=tools), str(replies)[:300]
+    print(f'Annotations, help, codes and a catalogue of {size} bytes passed')
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     gate = threading.Barrier(5,timeout=8)
 
@@ -768,6 +799,7 @@ def main():
                 assert told.startswith('{"status":"fail",') and not broken.get('isError'), told[:200]
                 assert json.loads(told) == broken['structuredContent'], told[:200]
             text_only(server)
+            described(server)
             browser(server.call,root,url)
             late(server.call,url)
             if DARWIN:
