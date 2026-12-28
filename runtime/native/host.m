@@ -142,13 +142,18 @@ uint64_t dormer_host_perform(const void *cap, size_t capLen, const void *cmd, si
     @autoreleasepool {
         static BOOL busy;
         NSString *domain = Text(cap,capLen), *name = Text(cmd,n), *body = Text(script,len);
+        Object (^refused)(Object) = ^(Object problem) {
+            return [name isEqual:@"preview_act"] ? Outcome(problem,@"rejected") : problem;
+        };
         if (!NSThread.isMainThread || busy) {
-            Object refusal = Failure(@"Call on an idle main thread");
-            return Store(Encoded([name isEqual:@"preview_act"] ? Outcome(refusal,@"rejected") : refusal));
+            return Store(Encoded(refused(Failure(@"Call on an idle main thread"))));
         }
         NSData *data = [NSData dataWithBytes:json length:length];
         Object args = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        if (![args isKindOfClass:NSDictionary.class]) return Store(Encoded(Failure(@"Expected arguments object")));
+        if (![args isKindOfClass:NSDictionary.class]) {
+            // Blood checked the shape. What is left is half a surrogate pair, which is not text here.
+            return Store(Encoded(refused(Problem(@"invalid_arguments",@"Arguments hold text that is not Unicode"))));
+        }
         if (Streaming()) {
             DMREnqueue(domain,name,args,body);
             return 0;

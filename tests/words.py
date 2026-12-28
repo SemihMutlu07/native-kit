@@ -229,7 +229,9 @@ def crowd(call, page):
         if acted.get('outcome')!='dispatched' or call.clicks()!=['click:b']: return f'{name} answered {str(acted)[:200]}'
     # Half a pair is not text, so the call is refused before any engine reads it.
     acted = click(call,'button','\ud83d')
-    if 'error' not in acted or call.clicks()!=['click:b']: return f'half a pair answered {acted}'
+    if said(acted)!=('invalid_arguments','rejected') or call.clicks()!=['click:b']: return f'half a pair answered {acted}'
+    for name, more in [('preview_wait_for',dict(condition='text',value='\ud83d')),('scene_query',dict(text='\ud83d')),('preview_evaluate',dict(expression='"\ud83d"'))]:
+        if call(name,**more).get('code')!='invalid_arguments': return f'{name} took half a pair'
 
 
 def liar(call, page):
