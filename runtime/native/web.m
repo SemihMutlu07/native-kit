@@ -148,11 +148,15 @@ static NSUInteger stopping;
     if ([message.name isEqual:@"diagnostics"]) Append(_console, body);
     else if (_local && Local(message.frameInfo.request.URL)) Append(_messages, body);
 }
+- (void)record:(Object)event {
+    _dropped += _events.count >= 200;
+    Append(_events,event);
+}
 - (void)event:(NSString *)type data:(Object)data {
-    Append(_events,@{@"type":type,@"tabId":_key,@"data":data,@"v":@2});
+    [self record:@{@"type":type,@"tabId":_key,@"data":data,@"v":@2}];
 }
 - (void)eventV3:(NSString *)type data:(Object)data {
-    Append(_events,@{@"type":type,@"tabId":_key,@"data":data,@"v":@3});
+    [self record:@{@"type":type,@"tabId":_key,@"data":data,@"v":@3}];
 }
 - (Object)status {
     return @{@"tabId":_key, @"url":_web.URL.absoluteString ?: @"", @"title":_web.title ?: @"",
@@ -395,8 +399,10 @@ void WebCall(NSString *name, Object args, NSString *script, Reply done) {
     if ([name isEqual:@"preview_handoff"]) return done(Handoff(tab,[args[@"show"] boolValue]));
     if ([name isEqual:@"preview_events"]) {
         NSArray *events = tab.events.copy;
+        NSUInteger dropped = tab.dropped;
         [tab.events removeAllObjects];
-        return done(@{@"events":events});
+        tab.dropped = 0;
+        return done(dropped ? @{@"events":events,@"dropped":@(dropped)} : @{@"events":events});
     }
     if ([@[@"preview_navigate",@"preview_back",@"preview_forward",@"preview_reload"] containsObject:name]) {
         NSURL *url = args[@"url"] ? [NSURL URLWithString:args[@"url"]] : nil;

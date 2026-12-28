@@ -180,7 +180,7 @@ def declarations(catalog):
         else:
             lines.extend([f'export interface {args} {{', *fields, '}'])
         signature = f"call(name: '{tool['name']}', args{required}: {args})"
-        result = {'preview_events': '{events: TabEvent[]}', 'preview_check': 'CheckReport', 'preview_compare': 'ComparisonReport',
+        result = {'preview_events': '{events: TabEvent[]; dropped?: number}', 'preview_check': 'CheckReport', 'preview_compare': 'ComparisonReport',
                   'scene_timeline': 'SceneTimeline', 'scene_motion': 'SceneMotion', 'scene_experiment': 'SceneExperiment',
                   'scene_seek': 'Record<string, unknown> & {tabId: string; sceneId: string; timelineId: string; clockMs: number; step: number; lastStep: number}',
                   'scene_export': '{output: string; steps: number; bytes: number; geometryOnly: true}'}.get(

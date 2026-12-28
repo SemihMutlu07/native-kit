@@ -26,6 +26,8 @@ void CheckPages(Object args, NSString *script, Reply done);
 // The window only keeps a detached tab rendering and loading media; it is not shown or owned as offscreen.
 @property BOOL mediaHost;
 @property(strong) NSMutableArray *events;
+// Events the cap threw away since the caller last read them.
+@property NSUInteger dropped;
 @property(copy) NSString *backend, *clockMode;
 @property(copy) Reply navigation, uploadReply;
 @property(copy) dispatch_block_t committed;

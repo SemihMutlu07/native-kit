@@ -66,8 +66,11 @@ def dialogs(call, url, pages):
     start = time.monotonic()
     call.value('(()=>{for (let i=0;i<5000;i++) alert(i)})()')
     assert call.value('6*7')==42 and time.monotonic()-start<5
-    events = call.events()
-    assert len(events)==200 and events[-1]['data']['message']=='4999'
+    drained = call.ok('preview_events')
+    assert len(drained['events'])==200 and drained['events'][-1]['data']['message']=='4999'
+    assert drained['dropped']==4800, drained['dropped']
+    call.value('alert("One")')
+    assert set(call.ok('preview_events'))=={'events'}
     # A page that never stops asking keeps its own tab busy and no other.
     call.ok('preview_open',tabId='other',url=url+'/plain')
     assert call('preview_evaluate',expression='(()=>{for(;;) alert("x")})()',timeoutMs=300)['code']=='timeout'
