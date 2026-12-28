@@ -572,7 +572,8 @@ void SceneCall(NSString *name, Object args, NSString *script, Reply done) {
     if ([@[@"tab_fork", @"clock_step", @"scene_timeline", @"scene_seek", @"scene_experiment", @"scene_motion", @"scene_export"] containsObject:name]) {
         return done(Problem(@"unsupported_backend", [NSString stringWithFormat:@"%@ requires backend='scene'", name]));
     }
-    done = Deadline(15,done);
+    if (!(done = OnPage(tab,done))) return;
+    tab.running = done = Deadline(15,done);
     if ([name isEqual:@"scene_query"]) return QueryWK(tab, args, script, NO, done);
     if ([name isEqual:@"scene_audit"]) return QueryWK(tab, args, script, YES, done);
     if ([name isEqual:@"scene_render"]) {

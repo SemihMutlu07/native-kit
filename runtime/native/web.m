@@ -194,7 +194,7 @@ static NSUInteger stopping;
     return @{@"tabId":_key, @"url":_web.URL.absoluteString ?: @"", @"title":_web.title ?: @"",
         @"loading":@(_web.loading), @"viewport":@{@"width":@(_web.bounds.size.width),@"height":@(_web.bounds.size.height)},
         @"visible":@((BOOL)(_window.visible && !_offscreen && !_mediaHost)),@"offscreen":@(_offscreen),@"handoff":@(_handoff),
-        @"backend":_backend ?: @"wk", @"clockMode":_clockMode ?: @"live"};
+        @"crashed":@(_crashed), @"backend":_backend ?: @"wk", @"clockMode":_clockMode ?: @"live"};
 }
 - (void)dispose {
     _committed = nil;
@@ -437,6 +437,8 @@ void WebCall(NSString *name, Object args, NSString *script, Reply done) {
         tab.dropped = 0;
         return done(dropped ? @{@"events":events,@"dropped":@(dropped)} : @{@"events":events});
     }
+    // A load gives a tab whose page has gone another. Whatever else is asked needs the page.
+    if (![@[@"preview_navigate",@"preview_reload"] containsObject:name] && !(done = OnPage(tab,done))) return;
     if ([@[@"preview_navigate",@"preview_back",@"preview_forward",@"preview_reload"] containsObject:name]) {
         NSURL *url = args[@"url"] ? [NSURL URLWithString:args[@"url"]] : nil;
         return [tab navigate:name url:url timeout:timeout done:done];
@@ -454,6 +456,7 @@ void WebCall(NSString *name, Object args, NSString *script, Reply done) {
         tab.committed = nil;
         answer(result);
     });
+    tab.running = done;
     if ([name isEqual:@"preview_evaluate"]) {
         NSString *body = [NSString stringWithFormat:@"return await (\n%@\n);",args[@"expression"]];
         return PageScript(tab,body,@{},NO,done);

@@ -13,6 +13,21 @@ BOOL Permitted(NSURL *url, NSURL *origin, BOOL local) {
         && origin.port.integerValue == url.port.integerValue;
 }
 
+static Object Terminated(void) {
+    return Problem(@"process_terminated",@"The page's process ended. Navigate or reload to start another");
+}
+
+Reply OnPage(DMRTab *tab, Reply done) {
+    if (tab.crashed) { done(Terminated()); return nil; }
+    return ^(Object result) {
+        if (!result[@"error"] && ![result[@"outcome"] isEqual:@"ambiguous"]) return done(result);
+        // WebKit fails what it was asked before it says that the process has ended, in the same turn.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            done(!tab.crashed ? result : result[@"outcome"] ? Outcome(Terminated(),result[@"outcome"]) : Terminated());
+        });
+    };
+}
+
 @implementation DMRTab (Network)
 - (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
         decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
@@ -63,6 +78,7 @@ BOOL Permitted(NSURL *url, NSURL *origin, BOOL local) {
     complete(NSURLSessionAuthChallengeCancelAuthenticationChallenge,nil);
 }
 - (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)nav {
+    self.crashed = NO;
     if (self.committed) self.committed();
 }
 - (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)nav {
@@ -80,8 +96,10 @@ BOOL Permitted(NSURL *url, NSURL *origin, BOOL local) {
     [self webView:view didFailNavigation:nav withError:error];
 }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {
+    self.crashed = YES;
     [self event:@"process.terminated" data:@{}];
-    if (self.navigation) self.navigation(Failure(@"Web content process terminated"));
+    if (self.navigation) self.navigation(Terminated());
+    if (self.running) self.running(Terminated());
 }
 - (void)webView:(WKWebView *)web navigationAction:(WKNavigationAction *)action didBecomeDownload:(WKDownload *)download {
     [self acceptDownload:download];
