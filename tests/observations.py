@@ -355,7 +355,8 @@ def observed(call, root):
     (Path(root)/'index.html').write_text('<button>Go</button>')
     call('preview_open',url='kit://app/index.html',root=str(root),backend='wk')
     log = """window.hits=[];for(const type of ['mousedown','click','dblclick','contextmenu','focusin','mouseover','input','keydown','wheel'])
-        document.addEventListener(type,()=>hits.push(type),true)"""
+        document.addEventListener(type,e=>{if(type!=='mouseover'||!e.isTrusted)hits.push(type)},true)"""
+    # After a native click WebKit sends its own mouseover when the page changes what is under that point.
     run(call,log)
     setup = '<ul><li id=item><button id=b aria-pressed=false>Archive A</button></li></ul><p>Text</p>'
     body(call,setup)
