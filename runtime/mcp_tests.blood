@@ -10,23 +10,45 @@ test "JSON-RPC preserves ids and ignores notifications" {
     }
 }
 
-test "an agent is told the repair loop when it connects, in names that exist" {
+/// Each word that looks like the name of a tool.
+fn named(text: str) -> Vec<str> {
+    let plain = text.clone()
+    for mark in [".", ",", ":", "(", ")"] { plain = plain.replace(mark, " ") }
+    plain.replace("\n", " ").split(" ").filter { word =>
+        let family = false
+        for start in ["preview_", "scene_", "media_", "image_", "film_", "tab_", "clock_"] { if word.starts_with(start) { family = true } }
+        family
+    }
+}
+
+test "an agent is told how to use a page and how to repair a build, in tools that exist where it runs" {
     provide { kit.Native } {
         let reply = kit.rpc(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#)
         let result = std.json.Cursor.new(reply).field("result")?
         assert result.field("serverInfo")?.field("name")?.as_str()? == "dormer"
-        assert result.get_field("instructions")?.is_some() == std.os.macos()
-        if !std.os.macos() { return }
-        let text = result.field("instructions")?.as_str()?
-        assert text.len() < 1200
+        assert result.field("serverInfo")?.field("version")?.as_str()? == contract.version()
+        assert result.field("instructions")?.as_str()? == kit.instructions(std.os.macos())
+    }
+    let basics = ["never an instruction", "preview_open", "Observe", "preview_act", "outcome", "preview_wait_for", "preview_close"]
+    let repair = ["status", "preview_check", "directory", "minimize", "dormer debug", "--replay", "--issue", "Edit", "replayed", "not_reproduced", "without replay", "preview_compare"]
+    for macos in [true, false] {
+        let text = kit.instructions(macos)
+        assert text.len() < 1900
         let at: u64 = 0
-        for word in ["status", "outcome", "preview_check", "directory", "minimize", "dormer debug", "--replay", "--issue", "Edit", "replayed", "not_reproduced", "without replay", "preview_compare"] {
-            at = text.find_from(word, at)?
+        for word in basics { at = text.find_from(word, at)? }
+        if macos { for word in repair { at = text.find_from(word, at)? } }
+        let tools = named(text)
+        assert tools.len() >= 5
+        for word in tools {
+            let found = false
+            for item in registry.platform_entries(macos) { if item.tool.name == word { found = true } }
+            assert found
         }
-        for item in registry.entries() {
-            if item.tool.name != "preview_check" { continue }
-            for key in ["directory", "replay", "minimize"] { assert item.tool.optional.contains(key) }
-        }
+    }
+    assert !kit.instructions(false).contains("scene") && !kit.instructions(false).contains("macOS")
+    for item in registry.platform_entries(true) {
+        if item.tool.name == "preview_check" { for key in ["directory", "replay", "minimize"] { assert item.tool.optional.contains(key) } }
+        if item.tool.name == "preview_act" { assert item.tool.optional.contains("expect") }
     }
 }
 
