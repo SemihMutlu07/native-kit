@@ -136,13 +136,19 @@ Boxes are `[x,y,width,height]`. The projection covers roles, names, interaction,
 
 `state` holds what a control says about itself: `expanded`, `pressed`, `checked` and `selected` as `true`, `false` or `"mixed"` where ARIA allows it, and `filled` for a field. It is absent when the element states nothing. `filled` says whether a field holds something, not what. A state change puts the row in `changed` with its whole new `state`, and `state: {}` means the last key went away.
 
+Pass `within`, a CSS selector or `scene-node=<nodeKey>`, to get one element and what is under it, in full or with `compact:true`. It does not combine with `sinceSceneId`. A CSS selector that matches nothing answers `operation_failed`, and one that matches several answers `ambiguous_target`. A key whose element is gone answers `stale_target`. In Scene the `sceneId` of such an answer works as usual. On WebKit it cannot back `preview_act` or a patch, and its keys work as `scene-node=` without it.
+
+Every full `scene_query` answer carries `truncated`. It is `true` when `maxNodes` or the walk cut the answer short.
+
 ### Act on the element you saw
 
 A `nodeKey` belongs to one living element. It moves with the element when the order changes. An element that replaces it gets another key, even with the same id, text and position. Every `scene_query` result carries a `documentId` that changes on each load, including a reload of the same page, and no key or `sceneId` from an earlier document works in a later one.
 
 Pass `locator:"scene-node=<nodeKey>"` to `preview_act` to act on that element and no other. Add the `sceneId` of the observation the key came from, and the action is refused unless the element still has the tag, role, name, state, `interactive` and `disabled` that observation recorded. Its box may have moved. A refused reference answers with code `stale_target` and nothing is dispatched. Take a new observation and choose again. A CSS locator that matches nothing answers `operation_failed`.
 
-Selectors, text and positions are locators: they describe where to look, and they can find a different element later. Keep them for scripts that run again. Use `scene-node=` and `sceneId` while acting on what an observation showed.
+Pass `target:{"role":"button","name":"Save"}` in place of `locator` to act on the one element whose `scene_query` row has that role and that whole name. No such element answers `operation_failed`, several answer `ambiguous_target`, and nothing is sent either way. Take the name from a full row, because a compact row leaves a container's name to its children. `target` does not combine with `locator`, `x` and `y` or `sceneId`. A target that a focus handler or a scroll renames answers `stale_target`. A WebKit page too large to read whole is refused.
+
+Selectors, text and positions are locators: they describe where to look, and they can find a different element later. Keep them for scripts that run again. A role and name also outlives a reload, and it is refused when two elements fit. Use `scene-node=` and `sceneId` while acting on what an observation showed.
 
 ### Know how far an action got
 
@@ -158,9 +164,13 @@ Every `preview_act` answer carries `outcome`. Read it before sending anything ag
 | `ambiguous` | The event was handed over and nothing says whether it arrived. | Look at the page first. |
 | `cancelled` | It was called off before it began. Nothing was sent. | Yes. |
 
+On macOS a page whose process ends answers code `process_terminated` with the `outcome` the action had reached: `rejected` when nothing was sent, `failed` for native input not yet sent, and `ambiguous` otherwise.
+
 A success also carries `target` with the `tag`, `role` and `name` of the element acted on, and its `nodeKey` where the engine has one. Compare it with what you meant to act on. A page scroll has no `target`.
 
 Pass `expect` to have the action checked: `{"condition":"text","value":"Saved","timeoutMs":2000}`. It takes one `preview_wait_for` condition, and `timeoutMs` from 100 to 60000 starts after the event is sent. The event is sent once. A condition that already holds before the action answers `operation_failed` with `rejected`, because seeing it again would prove nothing. `network_idle` is the exception: it is waited for and not compared. Conditions read the top document, so text inside a frame or a shadow root does not count. In Scene with a manual clock the condition is read at the current frame, so a result that needs a timer answers `timeout`. Step the clock and use `preview_wait_for`.
+
+Add `"not":true` to a condition to wait for something to go: no element matches the selector, the text is not shown, or the URL no longer contains the value. Something that is gone before the action answers `operation_failed` with `rejected`. `network_idle` cannot be negated. In Scene a selector its parser cannot read answers `invalid_arguments`, and nothing is sent.
 
 A pointer action needs its target on top at the point it acts on. A target under another element answers `occluded_target` with `rejected` on both engines. A target replaced while the action was under way, for example by a focus handler, answers `stale_target` with `failed`. With a `sceneId`, a target whose tag, role or name changed when focus moved is refused the same way. Its state may change, as when focus opens a menu button.
 
@@ -179,7 +189,43 @@ Limits to know:
 - With `native:true`, an offscreen tab, `press_key` or `upload_file`, WebKit checks the target in the turn that computes the point. The page can still run before the native event arrives. The answer says `dispatched` only when the page script saw the event, and `ambiguous` otherwise.
 - In Scene only a click and typing move focus. A script's `el.click()` does not toggle a checkbox. A click does not submit a form or follow a link. `:focus` and `:checked` rules are not applied. A handler that throws during the click answers `failed`, and the tab asks for a reload.
 - A stale `aria-ref=` or `scene-node=` reference used to answer `operation_failed` in Scene and `javascript` in WebKit. Both now answer `stale_target`.
-- Linux has no scene tools. It rejects `sceneId` and `expect`, and a `scene-node=` locator is always stale there. Its answers carry `outcome` when the host or the page script refuses an action and when the page script sends it, without `target`. Native input, an unknown key and an unknown tab answer there as before, without `outcome`.
+- Linux has no scene tools. It rejects `sceneId`, `expect` and `target`, has no `preview_run`, and a `scene-node=` locator is always stale there. Its answers carry `outcome` when the host or the page script refuses an action and when the page script sends it, without `target`. Native input, an unknown key and an unknown tab answer there as before, without `outcome`.
+
+### Run several steps in one call
+
+On macOS, `preview_run` takes 1 to 16 `steps` for one tab and stops at the first that does not end as required. Each step has one key that holds the arguments of a single tool, without `tabId`:
+
+| Step | Tool | Has to end |
+| --- | --- | --- |
+| `act` | `preview_act` | `verified` with `expect`, `dispatched` without |
+| `wait` | `preview_wait_for` | with the condition holding |
+| `observe` | `scene_query` | without an error |
+| `clock` | `clock_step` | without an error |
+
+```json
+{"steps":[
+  {"act":{"action":"click","target":{"role":"button","name":"Save"},"expect":{"condition":"text","value":"Saved"}}},
+  {"wait":{"condition":"selector","value":"#spinner","not":true}},
+  {"observe":{"within":"#result","compact":true}}
+]}
+```
+
+Every step is checked before the first one runs, with the checks its own tool makes. An `invalid_arguments` answer without `steps` sent nothing. An action that ends `ambiguous`, `timeout` or `failed` stops the run, and no step is retried.
+
+A run that finished answers `outcome: "completed"` and one entry in `steps` for each step, with its `kind`, its `ms`, and the `outcome` and `target` of an action or the `result` of an observation. `verified` is `true` when the run had an action and every action carried `expect`.
+
+A run that stopped answers `error`, `code`, `outcome: "stopped"`, `stoppedAt` counted from 1, and the `steps` that ran, the last of which says why. When `stoppedAt` is past the end of `steps`, that step was never sent. The code is the step's own, or `unexpected_outcome` for an action that answered without an error and still did not end as required. Read the entries to know which actions reached the page before sending anything again.
+
+Nothing else runs on that tab during a run, and the run counts as one outstanding request. `timeoutMs` covers the whole run, from 100 to 120000 and 30000 by default. When the time is gone, the step in flight is ended as a cancel would end it and the run stops there with code `timeout`. An action then says how far it got: `dispatched` while its `expect` was awaited, `failed` for native input that was not sent, `ambiguous` for a page script still running and `cancelled` when it had not begun. The answer comes within 250 ms of `timeoutMs`. A cancel stops the run the same way with code and outcome `cancelled`.
+
+An answer holds up to 1 MiB. A step whose result would pass that stops the run with `result_too_large`, after the step ran. On a tab a person holds, waits and observations go on and the first action stops the run with `human_control`.
+
+Limits to know:
+
+- A run has no loops, branches or variables, and the host stores no procedures. Keep the `steps` list and send it again. Locate by `target` or CSS in a list you keep, because a `nodeKey` ends with its document.
+- Scene work that has begun cannot be stopped. At the deadline the run answers without it, an action left that way says `ambiguous`, and the next call on that tab waits for it.
+- A direct C call to a Scene tab waits inside the engine, so a run there can pass its deadline by the time its last action took.
+- A wait after a script navigation can hold on the old page when both pages show the same thing, as with single calls. Wait for something only the new page has.
 
 ## Discover and run
 
@@ -199,7 +245,7 @@ Each line produces one JSON object. The middle reply is `{"value":42}`. On `{"er
 
 Send `{"v":2,"id":7,"name":"preview_status","arguments":{"tabId":"demo"}}`. Read `{"v":2,"id":7,"result":{...}}` and check `result.error` and `result.code`. Use a unique number or string for each outstanding request. Results can arrive out of order. Runtime operations on one tab share a queue, media jobs share a worker and up to 32 commands can be outstanding. Validation errors can return immediately. MCP uses its own JSON-RPC IDs. The catalog carries `_meta.version` and `_meta.capability`.
 
-On macOS, send `{"v":2,"cancel":7}` to call off request 7. The line has no answer of its own. Request 7 answers `cancelled` at once and its tab is free for the next command. An id that is unknown or finished is ignored, and `7` and `"7"` are two ids. Over MCP send `notifications/cancelled` with `requestId`. A page script that is already running cannot be stopped. A Scene or media call that has begun finishes and gives its own answer. A cancelled capture or snapshot with `output` can still write its file. Linux ignores a cancel line.
+On macOS, send `{"v":2,"cancel":7}` to call off request 7. The line has no answer of its own. Request 7 answers `cancelled` at once and its tab is free for the next command. An id that is unknown or finished is ignored, and `7` and `"7"` are two ids. Over MCP send `notifications/cancelled` with `requestId`. A page script that is already running cannot be stopped. A Scene or media call that has begun finishes and gives its own answer. The wait for an action's `expect` can be cancelled on both engines. A cancelled capture or snapshot with `output` can still write its file. Linux ignores a cancel line.
 
 Closing stdin, SIGTERM and SIGINT close every tab and delete staged uploads and partial downloads before the process ends. A main thread stuck on a client that does not read gets three seconds and then ends without that cleanup.
 
@@ -208,7 +254,7 @@ Closing stdin, SIGTERM and SIGINT close every tab and delete staged uploads and 
 - By default the view is detached. For background input use `offscreen:true` to attach it to a transparent window. `open:true` requests a visible window instead. Desktop hosts own their activation policy and attached views.
 - Take `preview_snapshot` with `marks:true` for an annotated PNG and `interactiveElements`. Each entry has a CSS `box`, a `mark` and a `ref`. Pass `locator:"aria-ref=e1"` using the returned ref, a CSS selector or a coordinate pair to `preview_act`. Refresh references after layout changes. A reference whose element has gone answers `stale_target`.
 - Background clicks, double clicks, key presses and wheel events use the responder chain. `native:true` also creates a backing window for a detached view. `type`, `select_option`, `right_click` and default `hover` use DOM events. `press_key` accepts Enter, Tab, Space, Escape or ArrowLeft/Right/Up/Down and `modifiers` such as `Shift+Command`.
-- `preview_wait_for` takes `condition` of `selector`, `text`, `url` with `value`, or `network_idle` for a 300 ms quiet interval based on the main document, fetch/XHR and resource timing. Use `timeoutMs` from 100 to 60000. `safari:true` sets a desktop Safari UA. `blockAssets:true` blocks images, fonts, media and a small set of ad/tracker URL patterns.
+- `preview_wait_for` takes `condition` of `selector`, `text`, `url` with `value`, or `network_idle` for a 300 ms quiet interval based on the main document, fetch/XHR and resource timing. `not:true` waits until the selector matches nothing, the text is not shown or the URL no longer contains the value. Use `timeoutMs` from 100 to 60000. `safari:true` sets a desktop Safari UA. `blockAssets:true` blocks images, fonts, media and a small set of ad/tracker URL patterns.
 - With `popups:true`, permitted GET links targeting a new window open a separate tab. Read `popup.opened` from `preview_events` on the parent. Pass an absolute `downloadDirectory` to save downloads under generated names. Read `download.finished` for the path. For `upload_file`, configure `uploadRoot` and `lockOrigin:true` or a local root, then provide a file input locator and a single regular filename up to 16 MiB. Close the tab to release staged copies.
 - A hidden tab keeps drawing and taking input while other windows cover it. It plays no audio or video unless you open it with `media:true`: `play()` rejects with `NotAllowedError` and an `AudioContext` stays suspended until `preview_handoff` shows the tab. Speech is always off. With `media:true` the tab plays as soon as the page asks, sound included.
 - A page never waits for a person. `alert`, `confirm` and `prompt` are answered at once: acknowledged, false and null. Camera, microphone and location are denied, and an HTTP password prompt is cancelled, so the 401 page loads. Read `dialog`, `permission.denied` and `auth.required` from `preview_events`. Page text in an event is clipped to 200 characters. `beforeunload` cannot hold a tab and has no event.
@@ -216,7 +262,9 @@ Closing stdin, SIGTERM and SIGINT close every tab and delete staged uploads and 
 - `preview_events` keeps 200 events for a tab. When more pile up, the oldest go and the next read carries `dropped` with their number.
 - Use a dedicated UUID `profile` for persistent state. One process can have a profile open at a time, and another gets `profile_in_use`. `preview_profiles` lists the profiles, and `{"remove":"<uuid>"}` deletes one that is not open.
 - While `preview_handoff` shows the tab, it belongs to the person: actions, navigation, evaluation, messages, cookie writes and resizing answer `human_control`, and `preview_act` adds `outcome: "rejected"`. Reads, `preview_handoff` and `preview_close` still work. If the person closes the window, the tab goes back to the background and `preview_events` carries `handoff.closed`.
-- Limits of all this: the clipboard, menu and picker guards apply to a session and switch off while the app is active, which is when a person is using a handoff window. An embedding app gets a page script that refuses clipboard calls and no menu guard. A frame whose first document has not loaded yet can start an `AudioContext`. Nothing caps the memory or CPU of WebKit's own processes, the size of a download or the number of profiles, and a crashed page is reported only as `process.terminated`. Ending the session closes a shown handoff window. Linux has none of these guards or events: its handoff blocks nothing and can take focus, and it has no `media` option and no `preview_profiles`.
+- On macOS, when a page's process ends, whatever is running on that tab answers `process_terminated` at once and the tab reports the `process.terminated` event. `preview_status` and the status that `preview_open`, `preview_navigate` and `preview_reload` answer carry `crashed`. Tools that need the page answer `process_terminated` until `preview_navigate` or `preview_reload` loads a document. `preview_status`, `preview_events`, `preview_handoff` and `preview_close` go on working, and other tabs are not affected.
+- A selector may nest parentheses 32 deep. A deeper one answers `invalid_arguments` before it reaches an engine. Arguments that hold half a surrogate pair answer `invalid_arguments` on macOS. Scene shows one that a page wrote as U+FFFD.
+- Limits of all this: the clipboard, menu and picker guards apply to a session and switch off while the app is active, which is when a person is using a handoff window. An embedding app gets a page script that refuses clipboard calls and no menu guard. A frame whose first document has not loaded yet can start an `AudioContext`. Nothing caps the memory or CPU of WebKit's own processes, the size of a download or the number of profiles,. Ending the session closes a shown handoff window. Linux has none of these guards or events: its handoff blocks nothing and can take focus, and it has no `media` option and no `preview_profiles`.
 - `preview_handoff` with `show:true` reveals that tab for the operator. `show:false` returns the same view to the background. Cookie writes accept a `cookies` map of `dormer_test_` preferences on ephemeral 127.0.0.1 fixtures only. Keep authentication in WebKit and restrict access to sensitive tools in the host.
 
 ## Scene backend
@@ -297,7 +345,7 @@ See [the desktop example](examples/Desktop/Sources/Desktop) for the AppKit host.
 
 Retain the tab on the window controller. In SwiftUI, create a `BrowserTab` once in your model and use `BrowserView(tab: tab)` in the view body. A tab has one live view. Mount it in one container at a time and call `close()` when retiring the tab.
 
-`try tab.navigate(to:)` changes pages. `try tab.call("preview_snapshot")` binds the tab ID. `try DormerRuntime.call("media_probe", ["path": file.path])` reaches media tools. `try DormerRuntime.tools()` lists the catalog. Catch `DormerError` for runtime errors. Direct calls are synchronous and can pump AppKit events. Send long background jobs to the CLI.
+`try tab.navigate(to:)` changes pages. `try tab.call("preview_snapshot")` binds the tab ID. `try DormerRuntime.call("media_probe", ["path": file.path])` reaches media tools. `try DormerRuntime.tools()` lists the catalog. Catch `DormerError` for runtime errors. Its `result` holds the whole answer of a tool that failed. Direct calls are synchronous and can pump AppKit events. Send long background jobs to the CLI.
 
 Run `swift run --package-path examples/Desktop Desktop https://example.org/` for a window or pass `--check` in place of the URL for an offline embedding check. The example's local dependency points two directories up to this SDK.
 
@@ -325,7 +373,7 @@ For TOML clients use `[mcp_servers.dormer]` with the same `command` and `args`. 
 
 Run `node examples/preview.mts` on Node 24 for an offline check that prints `42`. Keep the files in `lib` together. `index.d.mts` describes each tool's arguments. The native binding throws on invalid requests. Use the same `tabId` for all calls on a tab.
 
-For concurrency use `import { Session } from './lib/index.mjs'`, then `const kit = new Session()` and `await kit.call(name, args)`. Always `await kit.close()` in `finally`. Run `node examples/session.mts` for two independent tabs. The optional `examples/effect.mts` uses `acquireUseRelease` with Effect 4 installed by the consuming project. Both clients expose runtime error codes on thrown errors.
+For concurrency use `import { Session } from './lib/index.mjs'`, then `const kit = new Session()` and `await kit.call(name, args)`. Always `await kit.close()` in `finally`. Run `node examples/session.mts` for two independent tabs. The optional `examples/effect.mts` uses `acquireUseRelease` with Effect 4 installed by the consuming project. Both clients expose runtime error codes on thrown errors. An error thrown for a tool's answer also carries that answer as `result`, so the `outcome` of an action and the `steps` and `stoppedAt` of a run are still there.
 
 ## C and Rust
 
@@ -358,9 +406,10 @@ Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)`
 | `preview_events` | Drains up to 200 `events` with `v`, `tabId`, `type` and `data`. See `TabEvent` in `lib/index.d.mts` |
 | `preview_close` | `closed` with the released ID |
 | `preview_profiles` | `profiles` with lowercase UUIDs, or `removed` with the deleted one |
+| `preview_run` | `value`, `outcome`, `verified` and `steps`, each with `kind`, `ms` and its `outcome`, `target` or `result`. A run that stopped carries `error`, `code`, `outcome`, `stoppedAt` and the `steps` that ran |
 | `media_probe` | `type`, `width`, `height` and image `frames` or video `duration`, `fps`, `codec`, `audioTracks` |
 | `media_transcode`, `image_thumbnails` | Transcode returns `output`, `codec`, `hardware` and, for Scene inputs, `frames`. A supplied audio track adds `audioTracks`. Thumbnails returns `paths` |
-| `scene_query` | `sceneId`, `tabId`, `frameSeq`, `clockMs`, `clockMode`, `viewport`, `rasterized`, `capability`, flat `nodes` arena |
+| `scene_query` | `sceneId`, `tabId`, `frameSeq`, `clockMs`, `clockMode`, `viewport`, `rasterized`, `capability`, `truncated`, flat `nodes` arena |
 | `scene_diff` | `fromSceneId`, `toSceneId`, `capability`, `changed`, `added`, `removed`, `moved`, `resized` (and optional pixel diff on `scene`) |
 | `scene_audit` | `sceneId`, `tabId`, `capability`, `issues`, `truncated`, `skippedChecks` |
 | `scene_export` | `output`, `steps`, `bytes`, `geometryOnly` |
