@@ -513,7 +513,8 @@ def types(hosts):
             for value in ('null', '[1]', '"a"', '({a: 1})'): ask('preview_evaluate', expression=value)
             ask('preview_wait_for', condition='selector', value='#a')
             click = dict(action='click', locator='#a')
-            assert ask('preview_act', **click)['outcome'] == 'dispatched'
+            # Linux sends this click as native input, which answers there without an outcome.
+            assert ask('preview_act', **click).get('outcome', DARWIN or 'dispatched') == 'dispatched'
             ask('preview_act', action='type', locator='#i', text='x')
             ask('preview_act', action='scroll', deltaY=1)
             gone = dict(condition='text', value='never', timeoutMs=200)
