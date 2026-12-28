@@ -193,7 +193,7 @@ def declarations(catalog):
         ' * code "client", and when the signal was aborted before anything was sent, with code "cancelled". */',
         'export class DormerError<Result = Record<string, unknown>> extends Error {',
         '  constructor(tool: string, message: string, code?: string, result?: Result);',
-        '  tool: string; code: string; result: Result | undefined;',
+        '  tool: string; code: DormerCode | "client"; result: Result | undefined;',
         '}',
         '/** Aborting asks the host to call the work off. The call then rejects with the answer the host gives. */',
         'export interface CallOptions {signal?: AbortSignal}',

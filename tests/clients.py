@@ -362,17 +362,20 @@ def profiles(hosts):
 
 def tools(hosts):
     catalog = json.loads((PACKAGE / 'tools.json').read_text())
-    with Session() as kit: assert kit.tools() == catalog
+    with Session() as kit:
+        assert kit.tools() == catalog
+        # The session answers the catalog too, as a list, and goes on afterwards.
+        assert kit.call('list') == catalog and kit.call('preview_profiles' if DARWIN else 'list')
     with Session(hosts / 'garbage') as kit:
         answer = told(lambda: dict(value=kit.tools()))
         assert answer[:2] == ['client', 'list'], answer
     seen = node("""
       const kit = new Session(), bad = new Session(`${hosts}/garbage`);
-      say([await kit.tools(), await told(bad.tools())]);
+      say([await kit.tools(), await told(bad.tools()), await kit.call('list')]);
       await kit.close();
       await bad.close();
     """, hosts)
-    assert seen[0] == catalog and seen[1][:2] == ['client', 'list'], seen[1]
+    assert seen[0] == catalog == seen[2] and seen[1][:2] == ['client', 'list'], seen[1]
 
 
 class Types:

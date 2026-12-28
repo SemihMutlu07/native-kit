@@ -265,7 +265,7 @@ Limits to know:
 
 ## Discover and run
 
-`bin/dormer list` prints the same input schemas as `tools.json` and MCP `tools/list`. Send only the listed keys. Use a single command for a media job or keep a process open for a sequence. This offline example uses one tab and no network access.
+`bin/dormer --help` lists the commands and `bin/dormer --version` prints the version. `bin/dormer list` prints the same input schemas as `tools.json` and MCP `tools/list`, and `bin/dormer TOOL --help` describes one tool and its arguments. Send only the listed keys. Each entry has `annotations` that say whether the tool only reads, can destroy something, can be repeated without harm and can reach the network. An argument whose meaning differs between tools has a `description`: `locator` is the element to act on, `selector` filters rows, `within` scopes an observation and `target` names an element by role and name. Use a single command for a media job or keep a process open for a sequence. This offline example uses one tab and no network access.
 
 ```sh
 bin/dormer session <<'JSONL'
@@ -275,7 +275,42 @@ bin/dormer session <<'JSONL'
 JSONL
 ```
 
-Each line produces one JSON object. The middle reply is `{"value":42}`. On `{"error":"…"}`, correct the arguments or handle the failure before continuing. Untagged commands run serially. A lost response can follow a successful write or click. Check state before retrying. Close stdin to exit. Requests have a 1 MiB limit.
+Each line produces one JSON object. The middle reply is `{"value":42}`. On `{"error":"…"}`, correct the arguments or handle the failure before continuing. Untagged commands run serially. A lost response can follow a successful write or click. Check state before retrying. Close stdin to exit. Requests have a 1 MiB limit. A line with `"name":"list"` answers the catalog, an array in place of an object.
+
+### Error codes
+
+An error answer has `error`, a sentence for a person, and `code`, one of the words below. `bin/dormer list` carries them in `_meta.codes` of its first entry, and TypeScript exports them as `DormerCode`. A test fails if the sources answer a code that is not listed here, or list one that nothing answers. A client library that refuses a call itself uses `client`, which the host never sends.
+
+| Code | Meaning |
+| --- | --- |
+| `ambiguous_target` | Several elements fit, so nothing was sent |
+| `cancelled` | The call was called off |
+| `history_read_only` | The Scene tab is at an earlier step |
+| `human_control` | A person has the tab |
+| `invalid_arguments` | The arguments were refused |
+| `javascript` | A page script failed |
+| `navigation_failed` | The page did not load |
+| `occluded_target` | Another element covers the target |
+| `operation_failed` | It failed for the reason in `error` |
+| `policy` | The tab's settings do not allow it |
+| `process_terminated` | The page's process ended |
+| `profile_in_use` | Another tab or process has the profile |
+| `reload_required` | A Scene change failed halfway, so reload |
+| `replay_failed` | Scene could not rebuild the recorded state |
+| `result_too_large` | The step ran, but its answer was too large |
+| `stale_target` | The element is gone or has changed |
+| `stale_timeline` | The timeline belongs to an earlier document |
+| `timeout` | The time ran out |
+| `unexpected_outcome` | An action in a run ended another way |
+| `unknown_scene` | The observation has expired |
+| `unknown_surface` | The IOSurface is used up or has expired |
+| `unknown_tab` | No open tab has that ID |
+| `unsupported_backend` | This engine or platform cannot do it |
+| `unsupported_feature` | Scene cannot run this page or option |
+| `unsupported_operation` | It needs WebKit or a manual Scene clock |
+| `worker_lost` | The Scene worker ended with all its tabs |
+
+A duplicate tab ID, the limit of 32 tabs and a direct call from the wrong thread answer `operation_failed`.
 
 ### Concurrent sessions
 
@@ -407,7 +442,9 @@ Use the absolute path to the extracted executable. The host owns credentials, pr
 {"mcpServers":{"dormer":{"command":"/absolute/path/Dormer/bin/dormer","args":["mcp"]}}}
 ```
 
-For TOML clients use `[mcp_servers.dormer]` with the same `command` and `args`. Initialize the connection and discover tools. Send `tools/call` with `params.name` and `params.arguments`. Check the JSON-RPC `error`, then `result.isError`. Read successful data from `result.structuredContent`. Inline PNGs come only in the MCP image block: `structuredContent.screenshot.data` is `null` there. Prefer a new absolute `output` path when tokens or transport size matter. The host controls which URLs, local roots, profiles, cookies, expressions and files the agent may access.
+For TOML clients use `[mcp_servers.dormer]` with the same `command` and `args`. Initialize the connection and discover tools. Send `tools/call` with `params.name` and `params.arguments`. Check the JSON-RPC `error`, then `result.isError`. Read data from `result.structuredContent`, or parse the first text block, which carries the same JSON. Inline PNGs come only in the MCP image block: `screenshot.data` is `null` in both places.
+
+Some clients show their model the text blocks alone, so the text holds what a task needs. For an error it is one small object with `error`, `code` and, when there are any, `outcome`, `stoppedAt` and the kind, outcome and code of each step of a run. A message over 1 KiB is cut there, and the whole answer stays in `structuredContent`. The text of a check or comparison begins with its `status`, because findings are an answer and no error. `initialize` returns `instructions` with the basic loop: open, observe, act, read `outcome`, close. On macOS they also hold the repair loop. They name only tools the platform has. [A test](../tests/textclient.py) does a task through the text blocks alone, as Comb's MCP client would. Such a client cuts a long observation, so read a long page one part at a time with `within` or `selector`. Prefer a new absolute `output` path when tokens or transport size matter. The host controls which URLs, local roots, profiles, cookies, expressions and files the agent may access.
 
 ## Node and TypeScript
 
@@ -426,7 +463,9 @@ rustc --edition 2021 examples/embed.rs -L lib -C link-arg=-Wl,-rpath,@loader_pat
 
 Never retry a write to obtain a larger reply. Drain the response with `dormer_read`. Call `blood_thread_enter()` before the first direct call and `blood_thread_leave()` after the last response on the same thread. Call `dormer_call(name, n, json, len, NULL, 0)` once with UTF-8 byte slices. On zero inspect `blood_last_trap_msg()` immediately. Allocate the returned byte count and call `dormer_read(buffer, count)` on the same thread before the next request. Parse exactly those bytes and check `error`. A nonzero `dormer_view(tabId, len)` is a borrowed WKWebView. Detach it before `preview_close`. Keep the AppKit event loop running and serialize direct calls on the idle main thread.
 
-Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)` for the tagged session envelope with the same two-step buffer contract. In a GPUI 0.3 macOS project, include `examples/gpui.rs` as a module, open a detached tab, then call `unsafe { gpui_bridge::attach("default", window, cx) }`. Store the returned `NativeView` and render `.child(view.clone())`. Drop all clones before closing the tab.
+Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)` for the tagged session envelope with the same two-step buffer contract. A cancel line does nothing there, since a direct call has ended by the time the next begins, and answers `{}`.
+
+Call `dormer_shutdown()` before your app lets go of the library. It closes every tab, stops downloads and deletes partial files and staged uploads, which a tab left open would otherwise leave behind. It returns 1 when that is done, also when nothing was open or it was called before. It returns 0 and does nothing on another thread than your calls, or during a call. You can go on calling afterwards. The export is an addition, so the ABI number is still 2: a library from before this release does not have it. The library installs no signal handlers in your process and leaves the system clipboard alone. `dormer session` and `dormer mcp` do both for themselves. In a GPUI 0.3 macOS project, include `examples/gpui.rs` as a module, open a detached tab, then call `unsafe { gpui_bridge::attach("default", window, cx) }`. Store the returned `NativeView` and render `.child(view.clone())`. Drop all clones before closing the tab.
 
 ## Tool results
 
@@ -437,7 +476,7 @@ Check `dormer_version() == 2` and use `dormer_request(line, len, out, capacity)`
 | `preview_open`, `preview_navigate`, `preview_resize`, `preview_status` | `tabId`, `url`, `title`, `loading`, `viewport`, `visible`, `backend`, `clockMode`, Scene `reloadRequired` |
 | `preview_act` | `value`, `outcome`, `target` and, for native input, `dispatch`. An error carries `error`, `code` and `outcome` |
 | `preview_evaluate`, `preview_send` | `value` containing the JSON result |
-| `preview_snapshot` | Status, `dom`, `accessibilityTree`, `interactiveElements`, `consoleEntries`, `networkEntries`, optional PNG. `save` without `output` writes a temporary PNG and returns `screenshotPath` |
+| `preview_snapshot` | Status, `dom`, `accessibilityTree`, `interactiveElements`, `consoleEntries`, `networkEntries`, optional PNG. `save` without `output` writes a temporary PNG and returns `screenshotPath`. On macOS the file is deleted when its tab closes, so pass `output` to keep one. On Linux it stays |
 | `preview_capture`, `film_frames` | `text` and `screenshot` with base64 `data`, `mimeType`, `width`, `height`. With `output`, read `screenshotPath`, `width`, `height` |
 | `preview_trace`, `preview_cookies`, `preview_receive` | Trace returns `consoleEntries` and `networkEntries`. Cookies returns `cookies`. Receive drains `messages` |
 | `preview_wait_for` | `value` set to true on success |

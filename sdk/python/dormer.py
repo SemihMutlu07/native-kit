@@ -115,13 +115,14 @@ class Session:
                 for line in lines:
                     reply = json.loads(line)
                     result = reply['result']
-                    if reply['v'] != 2 or not isinstance(result, dict):
+                    # Every tool answers an object, and `list` answers the catalog.
+                    if reply['v'] != 2 or not isinstance(result, (dict, list)):
                         raise ValueError('Unexpected reply')
                     with self._lock:
                         if self._ended:
                             continue
                         call = self._open.pop(reply['id'])
-                    if 'error' in result:
+                    if isinstance(result, dict) and 'error' in result:
                         call.set_exception(DormerError(call.tool, result['error'], result.get('code', 'operation_failed'), result))
                     else:
                         call.set_result(result)
