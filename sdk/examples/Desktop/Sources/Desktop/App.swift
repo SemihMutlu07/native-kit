@@ -63,6 +63,10 @@ final class Desktop: NSObject, NSWindowDelegate {
         }
         let stored = try tab.call("preview_profiles")
         precondition(stored["profiles"] is [Any])
+        let other = try BrowserTab(url: URL(string: "about:blank")!, options: ["safari": true, "width": 500, "tabId": "ignored"])
+        let agent = try other.call("preview_evaluate", ["expression": "navigator.userAgent"])
+        precondition((agent["value"] as? String)?.contains("Version/18.0 Safari") == true && other.view?.bounds.width == 500)
+        try other.close()
         let png = try tab.capturePNG()
         precondition(NSImage(data: png) != nil)
         let host = NSHostingView(rootView: BrowserView(tab: tab))
