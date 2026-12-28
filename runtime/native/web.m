@@ -233,14 +233,17 @@ void DisposeTabs(void) {
 Reply Deadline(double seconds, Reply done) {
     __block Reply pending = done;
     id job = Current();
+    // dispatch_after may come late by a tenth of its delay, and by far more in a process the system holds back.
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,DISPATCH_TIMER_STRICT,dispatch_get_main_queue());
     Reply finish = ^(Object result) {
         Reply callback = pending;
         pending = nil;
+        dispatch_source_cancel(timer);
         if (callback) Resume(job, ^{ callback(result); });
     };
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,seconds*NSEC_PER_SEC),dispatch_get_main_queue(), ^{
-        if (pending) finish(Problem(@"timeout",@"Operation timed out"));
-    });
+    dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,seconds*NSEC_PER_SEC),DISPATCH_TIME_FOREVER,NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(timer, ^{ if (pending) finish(Problem(@"timeout",@"Operation timed out")); });
+    dispatch_resume(timer);
     // A cancel is a deadline that comes early.
     OnCancel(job,finish);
     return finish;
