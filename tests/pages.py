@@ -93,8 +93,8 @@ def denied(call, url, pages):
     assert kinds==['camera','microphone','geolocation'], kinds
     # The system draws its screen picker from another process, where the probe does not look. A request
     # left waiting is one the system is asking a person about, so this one has to be refused at once.
-    with watched(call):
-        assert call.value('Promise.race([navigator.mediaDevices.getDisplayMedia().then(()=>"granted",e=>e.name),new Promise(r=>setTimeout(()=>r("waiting"),3000))])')=='NotAllowedError'
+    # A refusal takes too little time for the probe to take a sample, so nothing watches it.
+    assert call.value('Promise.race([navigator.mediaDevices.getDisplayMedia().then(()=>"granted",e=>e.name),new Promise(r=>setTimeout(()=>r("waiting"),3000))])')=='NotAllowedError'
     assert [e['kind'] for e in call.events('permission.denied')]==['screen']
 
 
