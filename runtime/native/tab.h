@@ -52,6 +52,10 @@ void Append(NSMutableArray *list, id value);
 Reply Deadline(double seconds, Reply done);
 void DMRCancelTransfers(DMRTab *tab);
 void Present(DMRTab *tab, BOOL offscreen);
+// The store of a profile this process has claimed, or nil. ClaimProfile does the work once it has.
+WKWebsiteDataStore *ProfileStore(NSUUID *uuid) API_AVAILABLE(macos(14));
+void ClaimProfile(NSUUID *uuid, Reply done, dispatch_block_t work);
+void Profiles(Object args, Reply done);
 Object Handoff(DMRTab *tab, BOOL show);
 void PageScript(DMRTab *tab, NSString *body, Object args, BOOL isolated, Reply done);
 void Capture(DMRTab *tab, NSString *output, NSArray *nodes, NSRect rect, Reply done);

@@ -39,6 +39,7 @@ pub fn tools(macos: bool) -> Vec<contract.Tool> {
         contract.Tool { name: "preview_set_cookies", description: "Set dormer_test_ preference cookies on an ephemeral loopback fixture.", required: ["cookies"], optional: ["tabId"] },
     ]
     if macos {
+        list.push(contract.Tool { name: "preview_profiles", description: "List the persistent profiles, or pass remove with a UUID to delete the data of one that no tab or process has open.", required: [], optional: ["remove"] })
         list.push(contract.Tool { name: "preview_compare", description: "Compare trusted local builds at matching widths. Baseline and path can each be an HTML file or a directory. Reports geometry, typography, spacing, color and structural changes.", required: ["baseline","path"], optional: ["deep","directory","timeoutMs"] })
         list.push(contract.Tool { name: "preview_check", description: "Check a trusted local HTML file or build folder in isolated WebKit. Returns grouped UI failures with selectors, widths and reproduction steps. Sweeps 320 to 1440px. Set deep for longer labels, other heights and more paths. Use directory for evidence, replay for a report path, minimize for shorter examples and network for mock fetch responses.", required: ["path"], optional: ["deep", "replay", "minimize", "network", "directory", "timeoutMs"] })
     }

@@ -74,6 +74,8 @@ void DMREnqueue(NSString *domain, NSString *name, Object args, NSString *script)
     NSString *key;
     if ([name isEqual:@"preview_check"] || [name isEqual:@"preview_compare"]) {
         key = @"web:check";
+    } else if ([name isEqual:@"preview_profiles"]) {
+        key = @"web:profiles";
     } else if (args[@"sceneTabId"]) {
         key = [@"tab:" stringByAppendingString:args[@"sceneTabId"]];
     } else if ([domain isEqual:@"web"] || ([domain isEqual:@"scene"] && ![name isEqual:@"scene_diff"])) {

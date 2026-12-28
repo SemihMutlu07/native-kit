@@ -2,6 +2,7 @@
 
 human     While the handoff window is shown nothing but reads, handoff and close work on that tab.
 closed    A person closing that window gives the tab back, still loaded, with handoff.closed.
+profiles  A profile belongs to one process. It can be listed, and removed once nobody has it.
 """
 import contextlib
 import http.server
@@ -201,9 +202,36 @@ def closed():
         assert done.returncode==0, done.stderr[-400:]
 
 
+def profiles():
+    with profile() as own, Session() as a, Session() as b:
+        a.ok('preview_open',url='about:blank',profile=own)
+        a.ok('preview_open',url='about:blank',profile=own.upper(),tabId='two')
+        assert own in a.ok('preview_profiles')['profiles']
+        for spelled in (own,own.upper()):
+            assert b.call('preview_open',url='about:blank',profile=spelled)['code']=='profile_in_use'
+            for s in (a,b): assert s.call('preview_profiles',remove=spelled)['code']=='profile_in_use'
+        assert b.call('preview_status')['code']=='unknown_tab'
+        for odd in ['','..','../'+own,own+'/..',own+'\n',' '+own,'{'+own+'}',own[:-1],own.replace('-',''),'*','/',7,None,[own]]:
+            assert b.call('preview_profiles',remove=odd)['code']=='invalid_arguments', odd
+        a.ok('preview_close')
+        assert b.call('preview_open',url='about:blank',profile=own)['code']=='profile_in_use', 'the second tab still has it'
+        a.ok('preview_close',tabId='two')
+        b.ok('preview_open',url='about:blank',profile=own)
+        # A process that dies has let go, whatever it left on disk.
+        b.process.kill()
+        b.process.wait()
+        a.ok('preview_open',url='about:blank',profile=own)
+        a.ok('preview_close')
+        assert a.ok('preview_profiles',remove=own.upper())=={'removed':own}
+        assert own not in a.ok('preview_profiles')['profiles']
+        # Removed for good: it opens empty.
+        a.ok('preview_open',url='about:blank',profile=own)
+        a.ok('preview_close')
+
+
 if __name__=='__main__':
     failed = False
-    for case in (human,closed):
+    for case in (human,closed,profiles):
         if sys.argv[1:] and case.__name__ not in sys.argv[1:]: continue
         problem = None
         try: case()

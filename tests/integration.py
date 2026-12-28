@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bench'))
 from frames import exact
 
 DARWIN = sys.platform == 'darwin'
-MAC_ONLY = {'preview_check', 'preview_compare', 'tab_fork', 'clock_step', 'scene_query', 'scene_diff',
+MAC_ONLY = {'preview_check', 'preview_compare', 'preview_profiles', 'tab_fork', 'clock_step', 'scene_query', 'scene_diff',
             'scene_audit', 'scene_render', 'scene_timeline', 'scene_seek', 'scene_motion', 'scene_export', 'scene_experiment'}
 
 
@@ -189,6 +189,9 @@ def browser(call, directory, url):
     assert evaluate('document.cookie') == 'kit=yes'
     evaluate("document.cookie='kit=; max-age=0; path=/'")
     call('preview_close')
+    if DARWIN:
+        assert call('preview_profiles',remove=profile) == {'removed':profile}
+        assert profile not in call('preview_profiles')['profiles']
     call('preview_open',url=url,open=True)
     assert call('preview_status')['visible'] and not call('preview_cookies')['cookies']
     call('preview_close')
@@ -731,7 +734,7 @@ def main():
                 movie_concurrency(tmp)
             else:
                 linux_scene(server, tmp, url)
-            assert len(server.tools) == (37 if DARWIN else 24) and server.used == server.tools, server.tools-server.used
+            assert len(server.tools) == (38 if DARWIN else 24) and server.used == server.tools, server.tools-server.used
             print(f'All {len(server.tools)} MCP tools passed')
 
 

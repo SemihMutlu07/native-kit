@@ -264,8 +264,9 @@ static void OpenWK(NSString *key, Object args, NSString *hook, double timeout, O
     if (args[@"profile"]) {
         NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:args[@"profile"]];
         if (!uuid) return done(Failure(@"Expected UUID profile"));
-        if (@available(macOS 14, *)) store = [WKWebsiteDataStore dataStoreForIdentifier:uuid];
+        if (@available(macOS 14, *)) store = ProfileStore(uuid);
         else return done(Failure(@"Persistent profiles require macOS 14"));
+        if (!store) return ClaimProfile(uuid,done,^{ OpenWK(key,args,hook,timeout,fallback,done); });
     } else {
         store = WKWebsiteDataStore.nonPersistentDataStore;
         // Start WebKit networking in parallel with AppKit on a new, empty store.
@@ -347,6 +348,7 @@ void WebCall(NSString *name, Object args, NSString *script, Reply done) {
     if (!key.length || key.length > 128) return done(Failure(@"Invalid tab ID"));
     DMRTab *tab = tabs[key];
     double timeout = [args[@"timeoutMs"] ?: @15000 doubleValue] / 1000;
+    if ([name isEqual:@"preview_profiles"]) return Profiles(args,Deadline(timeout,done));
     if ([name isEqual:@"preview_open"]) return Open(key,args,script,timeout,done);
     BOOL act = [name isEqual:@"preview_act"];
     if (!tab && act && ![sceneTabs containsObject:key]) return done(Problem(@"unknown_tab",@"Unknown tab"));
