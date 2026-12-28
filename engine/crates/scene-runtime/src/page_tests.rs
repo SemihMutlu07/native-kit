@@ -2241,14 +2241,49 @@ fn a_click_on_a_label_clicks_its_control_once() {
 }
 
 #[test]
+fn a_negated_condition_holds_once_the_thing_has_gone() {
+    let page = "<button id=b>Go</button><p id=s>Busy</p>";
+    let clear =
+        "document.getElementById('b').onclick = () => document.getElementById('s').remove()";
+    for condition in [
+        json!({"condition":"text","value":"Busy","not":true}),
+        json!({"condition":"selector","value":"#s","not":true}),
+    ] {
+        let mut e = page_with(page);
+        turns(&mut e, &[HITS, clear]);
+        assert_eq!(e.call("preview_wait_for", &condition)["code"], "timeout");
+        let click = json!({"action":"click","locator":"#b","expect":condition});
+        let r = act(&mut e, click.clone());
+        assert_eq!(r["outcome"], "verified", "{r}");
+        assert_eq!(e.call("preview_wait_for", &condition)["value"], true);
+        // It is gone already, so its absence would say nothing about another click.
+        let step = last_step(&mut e);
+        let r = act(&mut e, click);
+        assert_eq!(
+            (&r["code"], &r["outcome"]),
+            (&json!("operation_failed"), &json!("rejected")),
+            "{r}"
+        );
+        assert_eq!(last_step(&mut e), step);
+    }
+    let mut e = page_with(page);
+    for (value, code) in [("about:", json!("timeout")), ("nowhere", Value::Null)] {
+        let wait = json!({"condition":"url","value":value,"not":true});
+        assert_eq!(e.call("preview_wait_for", &wait)["code"], code, "{value}");
+    }
+}
+
+#[test]
 fn a_condition_that_cannot_be_read_is_refused_and_nothing_is_sent() {
     let mut e = page_with("<button id=b>Go</button>");
     let step = last_step(&mut e);
     let long = "a".repeat(1 << 20);
     let deep = ":is(".repeat(500);
-    let mut odd = vec![];
+    let mut odd = vec![json!({"condition":"network_idle","not":true})];
     for value in ["a:hover", "#b, a:hover", "b[", " ", &long, &deep] {
-        odd.push(json!({"condition":"selector","value":value}));
+        for not in [false, true] {
+            odd.push(json!({"condition":"selector","value":value,"not":not}));
+        }
     }
     for condition in odd {
         let wait = e.call("preview_wait_for", &condition);
@@ -2262,8 +2297,10 @@ fn a_condition_that_cannot_be_read_is_refused_and_nothing_is_sent() {
             (&json!("invalid_arguments"), &json!("rejected")),
             "{r}"
         );
-        assert_eq!(wait["error"], "Unsupported selector");
-        assert_eq!(r["error"], "Unsupported selector");
+        if condition["condition"] == "selector" {
+            assert_eq!(wait["error"], "Unsupported selector");
+            assert_eq!(r["error"], "Unsupported selector");
+        }
     }
     assert_eq!(last_step(&mut e), step);
 }

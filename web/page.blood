@@ -95,11 +95,11 @@ fn with_refusals(body: str) -> str {
 /// these members. Only network_idle needs that world, for the count the hook in preview_open keeps.
 fn condition() -> str {
     r#"
-        function met({condition,value}) {
+        function met({condition,value,not=false}) {
           if (condition!=='network_idle' && !value) throw Error('Expected value');
-          if (condition==='selector') return !!safe(document).querySelector(value);
-          if (condition==='text') return safe(document).body?.innerText.includes(value) || false;
-          if (condition==='url') return location.href.includes(value);
+          if (condition==='selector') return !safe(document).querySelector(value)===not;
+          if (condition==='text') return !safe(document).body?.innerText.includes(value)===not;
+          if (condition==='url') return !location.href.includes(value)===not;
           if (condition!=='network_idle') throw Error('Invalid wait condition');
           return document.readyState==='complete' && window.__dormerIdle===true &&
             performance.getEntriesByType('resource').every(r=>performance.now()-r.responseEnd>=300);
@@ -366,6 +366,10 @@ pub fn script(name: str) -> str {
     }
 }
 
+priv fn negated_idle(condition: std.json.Cursor) -> bool fails { std.json.Bad } {
+    condition.bool_or("not", false)? && condition.str_or("condition", "")? == "network_idle"
+}
+
 pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
     if a.bool_or("deep", false)? && a.get_field("replay")?.is_some() { return "Replay replaces deep exploration" }
     let backend = a.str_or("backend", "wk")?
@@ -390,17 +394,19 @@ pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
         let target = a.str_or("locator", "")?
         if !target.starts_with("scene-node=") && !target.starts_with("aria-ref=") { return "sceneId requires a scene-node= or aria-ref= locator" }
     }
+    if negated_idle(a)? { return "network_idle cannot be negated" }
     // What the page should show once the action has landed: one preview_wait_for condition.
     if a.get_field("expect")? is .Some(expect) {
         let fields = expect
         let seen: Vec<str> = []
         while fields.next_field()? is .Some(f) {
             let key = f.key_str()?
-            if seen.contains(key) || (key != "condition" && key != "value" && key != "timeoutMs") { return "Unexpected or duplicate field in expect: $key" }
+            if seen.contains(key) || (key != "condition" && key != "value" && key != "not" && key != "timeoutMs") { return "Unexpected or duplicate field in expect: $key" }
             seen.push(key.clone())
         }
         let condition = expect.str_or("condition", "")?
         if condition != "selector" && condition != "text" && condition != "url" && condition != "network_idle" { return "expect takes a preview_wait_for condition" }
+        if negated_idle(expect)? { return "network_idle cannot be negated" }
         if condition != "network_idle" && expect.str_or("value", "")?.is_empty() { return "expect requires a value" }
         let wait = expect.u64_or("timeoutMs", 15000)?
         if wait < 100 || wait > 60000 { return "Use expect.timeoutMs in 100..60000" }

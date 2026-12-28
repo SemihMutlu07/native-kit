@@ -21,3 +21,15 @@ test "sceneId only qualifies a reference to one node" {
         r#"{"action":"type","text":"a","sceneId":"wk_1","locator":"aria-ref=e1-0"}"#,
     ] { assert web.validate(std.json.Cursor.new(good))?.is_empty() }
 }
+
+test "only a condition about the page can be negated" {
+    for good in [
+        r#"{"condition":"text","value":"Busy","not":true}"#,
+        r#"{"condition":"network_idle"}"#,
+        r#"{"action":"click","locator":"a","expect":{"condition":"selector","value":"p","not":true}}"#,
+    ] { assert web.validate(std.json.Cursor.new(good))?.is_empty() }
+    for bad in [
+        r#"{"condition":"network_idle","not":true}"#,
+        r#"{"action":"click","locator":"a","expect":{"condition":"network_idle","not":true}}"#,
+    ] { assert web.validate(std.json.Cursor.new(bad))? == "network_idle cannot be negated" }
+}

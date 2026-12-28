@@ -166,6 +166,10 @@ test "Linux lists no Scene tools and rejects Scene-only options" {
             assert !schema.contains("expect")
             assert registry.validate(item, std.json.Cursor.new(r#"{"action":"click","locator":"aria-ref=e1-0"}"#))?.is_empty()
         }
+        // The page script reads not, and Linux runs the same one.
+        if item.tool.name == "preview_wait_for" {
+            assert registry.validate(item, std.json.Cursor.new(r#"{"condition":"text","value":"Busy","not":true}"#))?.is_empty()
+        }
         if item.tool.name == "preview_open" {
             let fields = std.json.Cursor.new(schema).field("inputSchema")?.field("properties")?
             assert (std.text.from_utf8_slice(fields.field("backend")?.field("enum")?.raw()?) ?? "") == r#"["auto","wk"]"#

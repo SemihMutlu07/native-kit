@@ -782,12 +782,13 @@ impl SceneTab {
     /// Whether a condition that passed check_condition holds now.
     fn shows(&self, wanted: &Value) -> bool {
         let value = wanted["value"].as_str().unwrap_or("");
-        match wanted["condition"].as_str() {
+        let found = match wanted["condition"].as_str() {
             Some("url") => self.visible_url.contains(value),
             Some("text") => self.displayed_text().contains(value),
             Some("selector") => find_dom_node_by_selector(&self.dom, value).is_some(),
             _ => self.pending_fetches == 0 && self.clock_ms >= self.idle_at,
-        }
+        };
+        found != (wanted["not"] == true)
     }
 
     fn displayed_text(&self) -> String {
@@ -2299,13 +2300,13 @@ fn broken(mut error: Value) -> Value {
     error
 }
 
-/// A selector that cannot be read matches nothing, which would time out instead of saying why.
+/// A selector that cannot be read matches nothing, which would time out, or hold when negated.
 fn check_condition(args: &Value) -> Result<(), Value> {
     let value = args["value"].as_str().filter(|v| !v.is_empty());
     match (args["condition"].as_str(), value) {
         (Some("selector"), Some(value)) => read_selector(value).map(|_| ()),
         (Some("text" | "url"), Some(_)) => Ok(()),
-        (Some("network_idle"), _) => Ok(()),
+        (Some("network_idle"), _) if args["not"] != true => Ok(()),
         _ => Err(err("invalid_arguments", "Expected condition and value")),
     }
 }
