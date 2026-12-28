@@ -2304,3 +2304,86 @@ fn a_condition_that_cannot_be_read_is_refused_and_nothing_is_sent() {
     }
     assert_eq!(last_step(&mut e), step);
 }
+
+#[test]
+fn a_role_and_a_name_find_one_row() {
+    let mut e = page_with(
+        "<h1>Save</h1><button id=a>Save as</button><button id=b> Save\n</button><button id=gone hidden>Save</button>\
+         <input id=i placeholder=Email><button id=c>Twin</button><button id=d>Twin</button><button id=off disabled>Off</button>",
+    );
+    turns(&mut e, &[HITS]);
+    let named = |role, name| json!({"action":"click","target":{"role":role,"name":name}});
+    let r = act(&mut e, named("button", "Save"));
+    assert_eq!(r["outcome"], "dispatched", "{r}");
+    assert_eq!(r["target"]["nodeKey"], "#b");
+    let mut typed = named("textbox", "Email");
+    typed["action"] = json!("type");
+    typed["text"] = json!("x");
+    assert_eq!(act(&mut e, typed)["target"]["nodeKey"], "#i");
+    turns(&mut e, &["window.hit = null"]);
+    let step = last_step(&mut e);
+    for (role, name, code) in [
+        ("button", "Twin", "ambiguous_target"),
+        ("button", "save", "operation_failed"),
+        ("button", "Sav", "operation_failed"),
+        ("link", "Save", "operation_failed"),
+        ("button", "Off", "operation_failed"),
+    ] {
+        let r = act(&mut e, named(role, name));
+        assert_eq!(
+            (&r["code"], &r["outcome"]),
+            (&json!(code), &json!("rejected")),
+            "{role} {name}: {r}"
+        );
+    }
+    assert_eq!(last_step(&mut e), step);
+    assert_eq!(turns(&mut e, &["return window.hit"]), Value::Null);
+}
+
+#[test]
+fn a_named_target_is_brought_into_view_and_can_be_covered() {
+    let mut e = page_with("<div style='height:3000px'></div><button id=b>Low</button>");
+    let low = json!({"action":"click","target":{"role":"button","name":"Low"}});
+    let r = act(&mut e, low);
+    assert_eq!(
+        (&r["outcome"], &r["scrolled"]),
+        (&json!("dispatched"), &json!(1)),
+        "{r}"
+    );
+    let show = json!({"action":"scroll","target":{"role":"button","name":"Low"}});
+    assert_eq!(act(&mut e, show)["target"]["nodeKey"], "#b");
+    let mut e = page_with(
+        "<button id=b>Under</button><div style='position:fixed;inset:0;background:#fff'></div>",
+    );
+    let under = json!({"action":"click","target":{"role":"button","name":"Under"}});
+    assert_eq!(act(&mut e, under)["code"], "occluded_target");
+}
+
+#[test]
+fn a_named_target_that_focus_renames_is_not_clicked() {
+    let click = json!({"action":"click","target":{"role":"button","name":"Save"}});
+    for (change, clicked) in [
+        ("b.textContent = 'Delete'", false),
+        ("b.textContent = 'Delete'; c.textContent = 'Save'", false),
+        ("b.remove(); c.textContent = 'Save'", false),
+        ("c.textContent = 'Save'", true),
+    ] {
+        let mut e = page_with("<button id=b>Save</button><button id=c>Other</button>");
+        let listen = format!("const b = document.getElementById('b'), c = document.getElementById('c'); b.addEventListener('focus', () => {{ {change} }})");
+        turns(&mut e, &[HITS, &listen]);
+        let r = act(&mut e, click.clone());
+        let hit = turns(&mut e, &["return window.hit ?? null"]);
+        if clicked {
+            assert_eq!(r["target"]["nodeKey"], "#b", "{r}");
+            assert_eq!(hit, "Save");
+        } else {
+            assert_eq!(
+                (&r["code"], &r["outcome"]),
+                (&json!("stale_target"), &json!("failed")),
+                "{change}: {r}"
+            );
+            assert_eq!(hit, Value::Null, "{change}");
+        }
+        assert_replays(&mut e, "[document.activeElement.id, window.hit ?? null]");
+    }
+}

@@ -29,7 +29,7 @@ pub fn platform_unsupported(macos: bool, data: std.json.Cursor) -> str fails { s
     if data.get_field("sceneTabId")?.is_some() { return "sceneTabId requires the macOS Scene engine" }
     if data.get_field("iosurfaceIds")?.is_some() { return "iosurfaceIds require the macOS Scene engine" }
     if data.get_field("sceneId")?.is_some() { return "sceneId requires the macOS Scene engine" }
-    for key in ["expect", "media"] {
+    for key in ["expect", "media", "target"] {
         if data.get_field(key)?.is_some() { return "$key requires macOS" }
     }
     // Both only apply to a Scene or surface source.

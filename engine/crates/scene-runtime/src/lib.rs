@@ -631,7 +631,7 @@ impl SceneTab {
     fn event(&mut self, key: &str, kind: &str, detail: &Value, sid: &str) -> Result<Value, String> {
         let mut detail = detail.clone();
         if matches!(kind, "click" | "input") {
-            // The caller named an observation. What the target says has to outlive the focus
+            // The caller said what it expects, by an observation or by role and name. What the target says has to outlive the focus
             // move. Its state need not: focus can open a menu button.
             let same = detail.as_object_mut().and_then(|d| d.remove("same"));
             let says =
@@ -1435,7 +1435,7 @@ impl EngineState {
         let distance = |axis: &str| args[axis].as_f64().unwrap_or(0.0) as f32;
         let (dx, dy) = (distance("deltaX"), distance("deltaY"));
         // A locator with no distance asks for that element to be brought into view.
-        let show = action == "scroll" && args.get("locator").is_some() && (dx, dy) == (0.0, 0.0);
+        let show = action == "scroll" && points(args) && (dx, dy) == (0.0, 0.0);
         if action == "scroll" && !show {
             let x = (tab.scroll_x + dx).max(0.0);
             let y = (tab.scroll_y + dy).max(0.0);
@@ -1446,7 +1446,11 @@ impl EngineState {
             return Ok(json!({}));
         }
         let missing = || missing_target(args);
-        let key = resolve_target_key(&tab.dom, &tab.latest_frame, args).ok_or_else(missing)?;
+        let key = match args.get("target") {
+            Some(named) => named_key(&tab.latest_frame, named)?,
+            None => resolve_target_key(&tab.dom, &tab.latest_frame, args),
+        }
+        .ok_or_else(missing)?;
         let node = tab.node(&key).ok_or_else(missing)?;
         let mut target = observe::row(&tab.latest_frame, node);
         target
@@ -1491,11 +1495,12 @@ impl EngineState {
             detail["data"] = json!(text);
             detail["clear"] = json!(args["clear"] == true);
         }
-        if args.get("sceneId").is_some() && matches!(kind, "click" | "input") {
+        let said = args.get("sceneId").or(args.get("target"));
+        if said.is_some() && matches!(kind, "click" | "input") {
             detail["same"] = json!(true);
         }
         // A target in view stays where it is. One found by x and y is in view already.
-        let steps = if args.get("locator").is_some() && node.is_clipped() {
+        let steps = if points(args) && node.is_clipped() {
             self.reveal(id, &key)?
         } else {
             0
@@ -1524,9 +1529,9 @@ impl EngineState {
         if node.is_clipped() {
             return Err(err("operation_failed", "Clipped target"));
         }
-        match args
-            .get("locator")
-            .and_then(|_| tab.latest_frame.interaction_blocker(node.id))
+        match points(args)
+            .then(|| tab.latest_frame.interaction_blocker(node.id))
+            .flatten()
         {
             Some(blocker) => Err(err(
                 "occluded_target",
@@ -2325,6 +2330,25 @@ fn missing_target(args: &Value) -> Value {
         None => "operation_failed",
     };
     err(code, "Missing or stale target")
+}
+
+/// Whether the call names an element, rather than a point or the page.
+fn points(args: &Value) -> bool {
+    args.get("locator").or(args.get("target")).is_some()
+}
+
+/// The one node whose row has this role and name.
+fn named_key(frame: &SceneFrame, named: &Value) -> Result<Option<String>, Value> {
+    let says = |n: &&SceneNode| named["role"] == n.role && named["name"] == n.name;
+    let mut alike = frame.nodes.iter().filter(says);
+    let found = alike.next().map(|n| n.node_key.clone());
+    if alike.next().is_some() {
+        return Err(err(
+            "ambiguous_target",
+            "Several elements have that role and name",
+        ));
+    }
+    Ok(found)
 }
 
 fn resolve_target_key(dom: &DomArena, frame: &SceneFrame, args: &Value) -> Option<String> {

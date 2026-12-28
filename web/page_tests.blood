@@ -33,3 +33,21 @@ test "only a condition about the page can be negated" {
         r#"{"action":"click","locator":"a","expect":{"condition":"network_idle","not":true}}"#,
     ] { assert web.validate(std.json.Cursor.new(bad))? == "network_idle cannot be negated" }
 }
+
+test "target takes the place of a locator" {
+    for good in [
+        r#"{"action":"click","target":{"role":"button","name":"Save"}}"#,
+        r#"{"action":"select_option","value":"a","target":{"name":"","role":"combobox"}}"#,
+        r#"{"action":"scroll","target":{"role":"link","name":"More"}}"#,
+    ] { assert web.validate(std.json.Cursor.new(good))?.is_empty() }
+    for bad in [
+        r#"{"action":"click","locator":"a","target":{"role":"button","name":"Save"}}"#,
+        r#"{"action":"click","x":1,"y":2,"target":{"role":"button","name":"Save"}}"#,
+        r#"{"action":"click","sceneId":"sc_1","target":{"role":"button","name":"Save"}}"#,
+        r#"{"action":"click","target":{"role":"button"}}"#,
+        r#"{"action":"click","target":{"name":"Save"}}"#,
+        r#"{"action":"click","target":{"role":"","name":"Save"}}"#,
+        r#"{"action":"click","target":{"role":"button","name":"Save","nth":1}}"#,
+        r#"{"action":"click","target":{"role":"button","name":"Save","name":"Send"}}"#,
+    ] { assert !web.validate(std.json.Cursor.new(bad))?.is_empty() }
+}

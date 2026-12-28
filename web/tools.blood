@@ -15,7 +15,8 @@ pub fn tools(macos: bool) -> Vec<contract.Tool> {
     if macos {
         acting.push("sceneId")
         acting.push("expect")
-        action = "$action The answer says how far the action got in outcome. Pass expect, a preview_wait_for condition with its value, not and timeoutMs, to have the result on the page verified. A scene-node= locator takes a nodeKey from scene_query. Add sceneId to reject a target that has changed since that observation. Scene takes sceneId with aria-ref= too."
+        acting.push("target")
+        action = "$action The answer says how far the action got in outcome. Pass expect, a preview_wait_for condition with its value, not and timeoutMs, to have the result on the page verified. A scene-node= locator takes a nodeKey from scene_query. Add sceneId to reject a target that has changed since that observation. Scene takes sceneId with aria-ref= too. In place of a locator, target takes the role and the whole name of one row of scene_query, and several such rows answer ambiguous_target."
     }
     let list = [
         contract.Tool { name: "preview_open", description: move opening, required: ["url"], optional: move options },

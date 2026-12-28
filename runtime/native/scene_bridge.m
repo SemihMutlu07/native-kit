@@ -283,6 +283,21 @@ NSString *const WKSceneState = @
     "    const text = written || (button ? node.value : tag==='select' ? '' : shows()) || node.placeholder || node.title || '';"
     "    return {name:clip(text.slice(0,4096).replace(/\\s+/g,' ').trim()), labelled:!!written};"
     "  };"
+    "  const called = (el, {role, name}, whole) => kindOf(el).role === role && nameOf(el, whole).name === name;"
+    // The one element whose row has this role and name. A walk that was cut short, or not done in
+    // time, cannot say that it is the only one.
+    "  const find = (named, end) => {"
+    "    const whole = walk(document);"
+    "    let found;"
+    "    for (const el of whole.list) {"
+    "      if (performance.now() >= end) { whole.cut = true; break; }"
+    "      if (!called(el, named, whole) || !look(el)) continue;"
+    "      if (found) refuse('ambiguous_target', 'Several elements have that role and name');"
+    "      found = el;"
+    "    }"
+    "    if (whole.cut || !whole.steps) refuse('operation_failed', 'The page is too large to find one element by role and name');"
+    "    return found;"
+    "  };"
     // The target of an action, as its row reads. Only what has a row has a key.
     "  const tell = el => ({...kindOf(el), name:nameOf(el).name, ...(look(el) && {nodeKey:keyOf(el)})});"
     // What the control says about itself, never what is typed in it. The keys and the order of
@@ -314,7 +329,7 @@ NSString *const WKSceneState = @
     "    return ['tag','role','name','interactive','disabled'].every(field => now[field]===before[field]) &&"
     "      (ignoreState || ['expanded','pressed','checked','selected','filled'].every(key => state[key]===before.state?.[key]));"
     "  };"
-    "  return {documentId:prefix, elements, sweep, walk, keyOf, look, nameOf, tell, stateOf, same};"
+    "  return {documentId:prefix, elements, sweep, walk, keyOf, look, nameOf, called, find, tell, stateOf, same};"
     "})();";
 
 static NSString *const WKSceneScript = @

@@ -193,13 +193,13 @@ pub fn script(name: str) -> str {
         "#),
         // The host runs this again with the condition in expect once the event is sent.
         "preview_act" => with_boxes("${condition()} if (options.condition) return met(options); ${with_refusals(r#"
-            const {locator,x,y,action,text,clear,observed,deltaX=0,deltaY=0,expect} = options;
+            const {target:named,locator=named,x,y,action,text,clear,observed,deltaX=0,deltaY=0,expect} = options;
             // A reference names one element that an earlier call returned. Linux has no scene keys, so there
             // each scene-node= is stale.
             const [,kind,held] = /^(aria-ref|scene-node)=(.*)$/s.exec(locator??'') || [];
             const scene = globalThis[Symbol.for('dormer.scene')];
             const referred = kind==='aria-ref' ? globalThis[Symbol.for('dormer.refs')]?.get(held) : scene?.elements.get(held)?.deref();
-            const resolve = () => kind ? referred :
+            const resolve = () => kind ? referred : named ? scene.find(named,end-50) :
               locator ? safe(document).querySelector(locator) : x!=null ? safe(document).elementFromPoint(x,y) :
               action==='scroll' ? window : safe(document).activeElement;
             // WebKit can queue this script behind page work. Only spend the time left at dispatch.
@@ -212,8 +212,11 @@ pub fn script(name: str) -> str {
             try { shown = !already && !!expect && met(expect); } catch { refuse('invalid_arguments','Invalid selector in expect'); }
             // Seeing it again would say nothing about this action.
             if (shown) refuse('operation_failed','The expected result is already on the page');
+            const first = performance.now();
             let el = resolve();
-            while (!el && !kind && performance.now()<end-150) {
+            // Reading a large page by role and name takes a while. Look again only if there is time for it.
+            const took = performance.now()-first;
+            while (!el && !kind && performance.now()<end-150-2*took) {
               await new Promise(done=>setTimeout(done,30)); el = resolve();
             }
             // Once we have moved focus, a control may have opened or been selected because of it. That is
@@ -224,13 +227,14 @@ pub fn script(name: str) -> str {
               const missing = !el || !onPage(el);
               if (options.sceneId && (!observed || observed.documentId!==scene?.documentId))
                 refuse('stale_target','Observation has expired or belongs to another document');
-              const shown = options.sceneId && !missing && scene.look(el);
+              const shown = (options.sceneId || named) && !missing && scene.look(el);
               // Once the page has seen the action, a target that is gone was replaced because of it.
-              if ((kind || began) && (missing || (options.sceneId && !shown))) refuse('stale_target','Missing or stale target');
-              if (shown && !scene.same(el,shown,observed.node,focused)) refuse('stale_target','Target has changed since that observation');
+              if ((kind || began || (named && el)) && (missing || shown===null)) refuse('stale_target','Missing or stale target');
+              if (shown && named && !scene.called(el,named)) refuse('stale_target','Target has changed since it was found');
+              if (shown && observed && !scene.same(el,shown,observed.node,focused)) refuse('stale_target','Target has changed since that observation');
               // A list that hands a row to another item leaves its button reading as before.
-              const holder = shown && observed.holder && scene.elements.get(observed.holder.nodeKey)?.deref();
-              if (shown && observed.holder && !(holder && holds(holder,el) && scene.nameOf(holder).name===observed.holder.name))
+              const holder = shown && observed?.holder && scene.elements.get(observed.holder.nodeKey)?.deref();
+              if (shown && observed?.holder && !(holder && holds(holder,el) && scene.nameOf(holder).name===observed.holder.name))
                 refuse('stale_target',"Target's surroundings have changed since that observation");
               if (missing || safe(el).matches(':disabled')) refuse('operation_failed','Missing, stale or disabled target');
             }
@@ -388,6 +392,20 @@ pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
     let point = a.get_field("x")?.is_some()
     let locator = a.get_field("locator")?.is_some()
     if point != a.get_field("y")?.is_some() || (point && locator) { return "Pass a locator or both x and y" }
+    // The one element whose row has this role and this name.
+    if a.get_field("target")? is .Some(target) {
+        if point || locator { return "target replaces a locator and x and y" }
+        locator = true
+        let fields = target
+        let seen: Vec<str> = []
+        while fields.next_field()? is .Some(f) {
+            let key = f.key_str()?
+            if seen.contains(key) || (key != "role" && key != "name") { return "Unexpected or duplicate field in target: $key" }
+            if f.value.as_str()?.is_empty() && key == "role" { return "target requires a role" }
+            seen.push(move key)
+        }
+        if seen.len() != 2 { return "target requires a role and a name" }
+    }
     if a.get_field("sceneId")?.is_some() {
         let scene = a.str_or("sceneId", "")?
         if scene.is_empty() || scene.len() > 128 { return "Invalid sceneId" }
