@@ -3,7 +3,9 @@ namespace web
 pub fn tools(macos: bool) -> Vec<contract.Tool> {
     let options: Vec<str> = ["tabId", "root", "profile", "offscreen", "popups", "safari", "blockAssets", "downloadDirectory", "uploadRoot", "open", "lockOrigin", "width", "height", "timeoutMs", "backend", "clock"]
     let opening = "Open a detached tab by default. Set offscreen for a transparent backing window. Use about:blank to prepare before navigation. Set open for a window, root for kit://app/, profile for a persistent UUID store, lockOrigin for same-origin navigation. Default wk."
+    let handing = "Show or hide the same persistent WebKit view for human interaction."
     if macos {
+        handing = "$handing While it is shown the tab answers reads, preview_handoff and preview_close, and refuses the rest with human_control."
         options.push("network")
         opening = "$opening Use scene for trusted local fixtures, auto for fallback telemetry. A manual clock requires Scene. Network fixtures require an explicit manual Scene tab and never make HTTP requests."
     } else { opening = "$opening auto reports a fallback to wk." }
@@ -29,7 +31,7 @@ pub fn tools(macos: bool) -> Vec<contract.Tool> {
         contract.Tool { name: "preview_send", description: "Dispatch a native-message event to a local kit://app page.", required: ["message"], optional: ["tabId"] },
         contract.Tool { name: "preview_receive", description: "Drain local page messages sent through window.webkit.messageHandlers.native.", required: [], optional: ["tabId"] },
         contract.Tool { name: "preview_events", description: "Drain typed tab events including popup and download results.", required: [], optional: ["tabId"] },
-        contract.Tool { name: "preview_handoff", description: "Show or hide the same persistent WebKit view for human interaction.", required: ["show"], optional: ["tabId"] },
+        contract.Tool { name: "preview_handoff", description: move handing, required: ["show"], optional: ["tabId"] },
         contract.Tool { name: "preview_wait_for", description: "Wait for a CSS locator, text, URL substring or network idle.", required: ["condition"], optional: ["tabId", "value", "timeoutMs"] },
         contract.Tool { name: "preview_back", description: "Navigate back.", required: [], optional: ["tabId", "timeoutMs"] },
         contract.Tool { name: "preview_forward", description: "Navigate forward.", required: [], optional: ["tabId", "timeoutMs"] },

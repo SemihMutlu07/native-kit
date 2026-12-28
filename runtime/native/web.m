@@ -351,6 +351,10 @@ void WebCall(NSString *name, Object args, NSString *script, Reply done) {
     BOOL act = [name isEqual:@"preview_act"];
     if (!tab && act && ![sceneTabs containsObject:key]) return done(Problem(@"unknown_tab",@"Unknown tab"));
     if (!tab) return DispatchScene(name,args,done);
+    // While the handoff window is shown, a person has the tab. Reads, handoff and close still work.
+    if (tab.handoff && [@[@"preview_act",@"preview_navigate",@"preview_evaluate",@"preview_send",@"preview_set_cookies",
+        @"preview_back",@"preview_forward",@"preview_reload",@"preview_resize"] containsObject:name])
+        return done(Problem(@"human_control",@"A person has this tab. Pass show:false to preview_handoff to take it back"));
     if ([name isEqual:@"preview_status"]) return done(tab.status);
     if ([name isEqual:@"preview_close"]) { [tab dispose]; return done(@{@"closed":key}); }
     if ([name isEqual:@"preview_handoff"]) return done(Handoff(tab,[args[@"show"] boolValue]));

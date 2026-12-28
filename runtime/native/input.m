@@ -109,7 +109,7 @@ void Input(DMRTab *tab, Object args, NSString *script, Reply done) {
     if ([action isEqual:@"hover"] && !args[@"native"]) native = NO;
     // A default tab now sits in a hidden window that is ordered out. Native input still
     // needs the visible offscreen window it used to create on first use.
-    if (native && (!tab.window || tab.mediaHost || (!tab.offscreen && !tab.handoff && !tab.window.visible))) {
+    if (native && (!tab.window || tab.mediaHost || (!tab.offscreen && !tab.window.visible))) {
         if ((!tab.window || tab.mediaHost) && tab.web.superview && tab.web.window != tab.window) return done(Failure(@"Use host input for an embedded view"));
         Present(tab,YES);
     }
