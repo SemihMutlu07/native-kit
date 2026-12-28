@@ -172,6 +172,8 @@ def declarations(catalog):
             'export type MinimalCase = Omit<CheckIssue, "detail" | "new" | "screenshot" | "screenshotY"> & {html?: string};',
             'export interface CheckReport {',
             '  minimized?: MinimalCase[]; replayed?: ReplayedFinding[]; networkMocked: boolean;',
+            '  /** Absent from reports by older builds. */',
+            '  dormerVersion?: string; networkFingerprint?: string;',
             '  version: 1; backend: "wk"; input: "synthetic"; status: "pass" | "fail" | "incomplete";',
             '  pages: number; height: number; layouts: number; states: number; actions: number;',
             '  limited: boolean; warnings: string[]; incomplete: string[]; issues: CheckIssue[];',
@@ -194,7 +196,7 @@ def declarations(catalog):
                           '  & ({audioPath: string} | {audioOffsetMs?: never});'])
         elif tool['name'] == 'preview_check':
             lines.extend([f'export type {args} = {{', *fields, '} & (',
-                          '  | { deep?: false } | { replay?: never });'])
+                          '  | { deep?: false } | { replay?: never }) & ({ replay: string } | { allowChangedNetwork?: never });'])
         elif tool['name'] == 'scene_query':
             lines.extend([f'export type {args} = {{', *fields, '} & (',
                           '  | { compact?: false; sinceSceneId?: never }',

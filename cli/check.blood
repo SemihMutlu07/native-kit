@@ -7,6 +7,7 @@ fn check(args: Vec<str>) -> u8 needs { kit.Native, std.sys.Stdio, std.sys.Fs } {
     let json = args.contains("--json")
     let deep = args.contains("--deep")
     let minimize = args.contains("--minimize")
+    let changed = if args.contains("--allow-changed-network") { ",\"allowChangedNetwork\":true" } else { "" }
     let replay = ""
     let network = ""
     let directory = ""
@@ -31,7 +32,7 @@ fn check(args: Vec<str>) -> u8 needs { kit.Native, std.sys.Stdio, std.sys.Fs } {
             i += 1
             continue
         }
-        if arg == "--json" || arg == "--deep" || arg == "--minimize" { continue }
+        if arg == "--json" || arg == "--deep" || arg == "--minimize" || arg == "--allow-changed-network" { continue }
         if arg == "--help" || arg == "-h" {
             if comparing {
                 return if print_line("Usage: dormer compare BEFORE AFTER [--deep] [--save DIR] [--json]\nCompare the layout and computed styles of two local files or built folders.") { 0 } else { 1 }
@@ -46,6 +47,8 @@ With no path, look for index.html in dist, out, build or the current folder.
   --minimize       Shorten failing paths and save verified static repros with --save
   --save DIR       Write report.json and up to eight screenshots to a new folder
   --replay FILE    Repeat failing cases from a saved JSON report, with a verdict for each
+  --allow-changed-network
+                   Accept a replay with other fixtures than the report
   --json           Print one JSON object for an agent or script
 
 Exit codes: 0 passed, 1 found issues, 2 incomplete or invalid request"#
@@ -63,10 +66,10 @@ Exit codes: 0 passed, 1 found issues, 2 incomplete or invalid request"#
     let extra = if replay.is_empty() { "" } else { ",\"replay\":${std.json.encode(replay)}" }
     let files = if directory.is_empty() { "" } else { ",\"directory\":${std.json.encode(directory)}" }
     if comparing {
-        if path.is_empty() || !replay.is_empty() || minimize { return show_check(kit.error("Use dormer compare BEFORE AFTER [--deep] [--save DIR] [--json]"), json) }
+        if path.is_empty() || !replay.is_empty() || minimize || !changed.is_empty() { return show_check(kit.error("Use dormer compare BEFORE AFTER [--deep] [--save DIR] [--json]"), json) }
         return show_check(kit.call("preview_compare", "{\"baseline\":${std.json.encode(baseline)},\"path\":${std.json.encode(path)},\"deep\":$deep$files}"), json)
     }
-    show_check(kit.call("preview_check", "{\"path\":${std.json.encode(path)},\"deep\":$deep,\"minimize\":$minimize$extra$files$network}"), json)
+    show_check(kit.call("preview_check", "{\"path\":${std.json.encode(path)},\"deep\":$deep,\"minimize\":$minimize$extra$files$network$changed}"), json)
 }
 
 fn show_check(result: str, json: bool) -> u8 needs { std.sys.Stdio } {

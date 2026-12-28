@@ -504,6 +504,54 @@ def crafted(page):
     assert replay(issue)['status'] == 'pass'
 
 
+def provenance(page):
+    # The report says which Dormer and which fixtures it came from. Other fixtures
+    # can answer a recorded state with another page.
+    page.write_text("""<!doctype html><p>Cart</p><button id="go">Go</button><script>
+        fetch('/cart').then(r=>r.json()).then(cart=>{if(cart.broken)go.style.cssText='position:absolute;left:1700px'})
+        </script>""")
+    bad, good = page.parent/'bad.json', page.parent/'good.json'
+    bad.write_text('[{"url":"/cart","body":"{\\"broken\\":true}"}]')
+    good.write_text('[{"url":"/cart","body":"{}"}]')
+    report = scan(page,'--network',bad,'--save',page.parent/'mocked','--minimize')
+    saved = page.parent/'mocked/report.json'
+    lines = [json.dumps(dict(jsonrpc='2.0',id=1,method='initialize',params={}))]
+    server = json.loads(subprocess.check_output([CLI,'mcp'],input=lines[0]+'\n',text=True,timeout=30))
+    assert report['dormerVersion'] == server['result']['serverInfo']['version'], report
+    assert len(report['networkFingerprint']) == 64, report
+    reduced = json.loads((page.parent/'mocked/repro.json').read_text())
+    assert all(reduced[k] == report[k] for k in ('dormerVersion','networkFingerprint','networkMocked')), reduced
+    # Spacing and the order of keys are not content.
+    bad.write_text('[ {"body": "{\\"broken\\":true}", "url": "/cart"} ]')
+    assert not scan(page,'--network',bad,'--replay',saved)['warnings']
+    for source in (saved, page.parent/'mocked/repro.json'):
+        other = scan(page,'--network',good,'--replay',source,code=2)
+        assert any('fixtures' in w and report['networkFingerprint'][:12] in w for w in other['warnings']), other
+        allowed = scan(page,'--network',good,'--replay',source,'--allow-changed-network',code=0)
+        assert allowed['warnings'] == other['warnings'], allowed
+    # Told of a reproduced failure or not, the recorded state is not the one that ran.
+    good.write_text('[{"url":"/cart","body":"{\\"broken\\":1}"}]')
+    assert {r['verdict'] for r in scan(page,'--network',good,'--replay',saved,code=2)['replayed']} == {'reproduced'}
+    good.write_text('[{"url":"/cart","body":"{}"}]')
+    # A made-up fingerprint is another fingerprint. An older report has none and says nothing.
+    data = json.loads(saved.read_text())
+    for forged in ('0'*64, 7, None, '\x1b[2J'):
+        saved.write_text(json.dumps(dict(data,networkFingerprint=forged)))
+        answer = scan(page,'--network',bad,'--replay',saved,code=2)
+        assert answer['warnings'] and '\x1b' not in json.dumps(answer['warnings'],ensure_ascii=False), answer
+    del data['networkFingerprint'], data['dormerVersion']
+    saved.write_text(json.dumps(data))
+    assert not scan(page,'--network',good,'--replay',saved,code=0)['warnings']
+    # A report made without fixtures says so too.
+    page.write_text('<!doctype html><p>Shop</p><button id="go" style="position:absolute;left:1700px">Go</button>')
+    plain = scan(page)
+    assert 'networkFingerprint' not in plain
+    saved.write_text(json.dumps(plain))
+    page.write_text(page.read_text().replace('left:1700px','top:80px'))
+    assert scan(page,'--network',good,'--replay',saved,code=2)['warnings']
+    assert 'error' in json.loads(run(page,'--allow-changed-network','--json',code=2))
+
+
 def interactions(page):
     page.write_text('''<!doctype html>
         <input id="query" aria-label="Query" oninput="document.querySelector('button').hidden=false">
@@ -724,7 +772,7 @@ def evidence(page):
 
 
 if __name__ == '__main__':
-    for check in (form_names, command, responsive, load_replay, replay, identity, verdicts, crafted, interactions, accessibility, diagnostics, protocol, evidence):
+    for check in (form_names, command, responsive, load_replay, replay, identity, verdicts, crafted, provenance, interactions, accessibility, diagnostics, protocol, evidence):
         with tempfile.TemporaryDirectory(prefix='dormer check ') as directory:
             check(Path(directory)/'index.html')
         print(f'check {check.__name__} passed', flush=True)

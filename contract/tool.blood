@@ -10,7 +10,7 @@ pub struct Tool {
 priv fn kind_for(tool_name: str, key: str) -> str {
     if tool_name == "clock_step" && key == "frames" { return "integer" }
     match key {
-        "includeImage" | "open" | "clear" | "lockOrigin" | "save" | "preferSpeed" | "offscreen" | "marks" | "show" | "blockAssets" | "popups" | "media" | "safari" | "native" | "interactiveOnly" | "includePixels" | "deep" | "minimize" | "compact" | "not" => "boolean",
+        "includeImage" | "open" | "clear" | "lockOrigin" | "save" | "preferSpeed" | "offscreen" | "marks" | "show" | "blockAssets" | "popups" | "media" | "safari" | "native" | "interactiveOnly" | "includePixels" | "deep" | "minimize" | "allowChangedNetwork" | "compact" | "not" => "boolean",
         "width" | "height" | "count" | "maxSize" | "columns" | "bitrate" | "frameCount" | "fps" | "timeoutMs" | "maxNodes" | "minHitPx" | "step" | "offset" | "limit" => "integer",
         "x" | "y" | "deltaX" | "deltaY" | "minApca" | "minWcag" | "deltaMs" | "jumpPx" | "audioOffsetMs" | "threshold" => "number",
         "seconds" | "frames" | "variants" | "network" | "paths" | "checks" | "iosurfaceIds" | "steps" => "array",
@@ -85,7 +85,7 @@ pub fn Tool.schema_for_version(tool: Tool, domain: str, version: u64) -> str {
     let source = if tool.name == "media_transcode" && tool.optional.contains("sceneTabId") {
         r#","oneOf":[{"required":["path"]},{"required":["iosurfaceIds"]},{"required":["sceneTabId","frameCount"]}],"dependentRequired":{"frameCount":["sceneTabId"],"sceneTabId":["frameCount"],"audioOffsetMs":["audioPath"]},"not":{"anyOf":[{"required":["path","fps"]},{"required":["path","audioPath"]}]}"#
     } else if tool.name == "preview_check" {
-        r#","not":{"required":["deep","replay"],"properties":{"deep":{"const":true}}}"#
+        r#","dependentRequired":{"allowChangedNetwork":["replay"]},"not":{"required":["deep","replay"],"properties":{"deep":{"const":true}}}"#
     } else if tool.name == "preview_open" && tool.optional.contains("network") {
         r#","if":{"required":["network"]},"then":{"required":["backend","clock"],"properties":{"backend":{"const":"scene"},"clock":{"const":"manual"}}}"#
     } else if tool.name == "tab_fork" {

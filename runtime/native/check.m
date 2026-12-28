@@ -85,13 +85,21 @@ static NSArray *Named(NSArray *issues, NSDictionary *recorded, BOOL *shared) {
     return all;
 }
 
-static Object Finished(Object result, NSDictionary *recorded) {
+static Object Finished(Object result, NSDictionary *recorded, NSString *warning, BOOL allowed) {
     NSMutableDictionary *report = [result mutableCopy];
     BOOL shared = NO;
     NSArray *issues = report[@"issues"] = Named(report[@"issues"],recorded,&shared);
     if (shared) {
         report[@"incomplete"] = [report[@"incomplete"] arrayByAddingObject:@"Two findings share an id"];
         report[@"status"] = @"incomplete";
+    }
+    if (warning) {
+        report[@"warnings"] = [report[@"warnings"] arrayByAddingObject:warning];
+        // The recorded states never ran. Neither a pass nor a failure answers for them.
+        if (!allowed) {
+            report[@"incomplete"] = [report[@"incomplete"] arrayByAddingObject:@"The replay used other network fixtures than the report"];
+            report[@"status"] = @"incomplete";
+        }
     }
     if (report[@"minimized"]) {
         NSMutableArray *cases = [NSMutableArray array];
@@ -106,8 +114,8 @@ static Object Finished(Object result, NSDictionary *recorded) {
     return report;
 }
 
-static BOOL IsID(id value) {
-    return [value isKindOfClass:NSString.class] && [value length] == 12 &&
+static BOOL IsHex(id value, NSUInteger length) {
+    return [value isKindOfClass:NSString.class] && [value length] == length &&
         [value rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet].location == NSNotFound;
 }
 
@@ -151,6 +159,10 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
     options[@"single"] = @((BOOL)!directory);
     options[@"networkMocked"] = @((BOOL)(args[@"network"] != nil));
     options[@"minimize"] = args[@"minimize"] ?: @NO;
+    // Of the parsed fixtures, so a file and a tool call that say the same agree.
+    if (args[@"network"]) options[@"networkFingerprint"] =
+        Digest([NSJSONSerialization dataWithJSONObject:args[@"network"] options:NSJSONWritingSortedKeys error:nil]);
+    NSString *changed;
     NSMutableDictionary *recorded = [NSMutableDictionary dictionary];
     if (args[@"replay"]) {
         NSDictionary *attr = [fs attributesOfItemAtPath:args[@"replay"] error:nil];
@@ -165,8 +177,17 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
         if ([saved[@"networkMocked"] isEqual:@YES] && !args[@"network"])
             return done(Problem(@"invalid_arguments", @"Replay needs the original network fixtures"));
         for (Object issue in saved[@"issues"])
-            if (![issue isKindOfClass:NSDictionary.class] || (issue[@"id"] && !IsID(issue[@"id"])))
+            if (![issue isKindOfClass:NSDictionary.class] || (issue[@"id"] && !IsHex(issue[@"id"],12)))
                 return done(Problem(@"invalid_arguments", @"Expected findings from a Dormer check report"));
+        // Older reports name neither their Dormer nor their fixtures.
+        id before = saved[@"networkFingerprint"], now = options[@"networkFingerprint"];
+        if (before ? ![before isEqual:now] : (saved[@"dormerVersion"] && now)) {
+            NSString *(^brief)(id) = ^(id value) {
+                return !value ? @"none" : IsHex(value,64) ? [value substringToIndex:12] : @"not a fingerprint";
+            };
+            changed = [NSString stringWithFormat:@"The network fixtures differ from the recorded ones (recorded %@, now %@)",
+                brief(before), brief(now)];
+        }
         BOOL shared = NO;
         NSArray *issues = Named(saved[@"issues"],nil,&shared);
         if (shared) return done(Problem(@"invalid_arguments", @"Two findings in the report share an id"));
@@ -242,13 +263,14 @@ static void RunCheck(Object args, NSString *script, Object mode, Reply done) {
             if (reply[@"error"]) return finish(reply);
             Object report = reply[@"value"];
             if (![report isKindOfClass:NSDictionary.class]) return finish(Failure(@"No check result"));
-            if (report[@"issues"]) report = Finished(report,recorded);
+            if (report[@"issues"]) report = Finished(report,recorded,changed,[args[@"allowChangedNetwork"] boolValue]);
             if (evidence) {
                 NSString *output = [evidence.folder stringByAppendingPathComponent:@"report.json"];
                 NSError *error = nil;
                 if ([report[@"minimized"] count]) {
                     NSString *cases = [evidence.folder stringByAppendingPathComponent:@"repro.json"];
-                    Object minimal = @{@"version":@1, @"issues":report[@"minimized"], @"networkMocked":options[@"networkMocked"]};
+                    NSMutableDictionary *minimal = [@{@"issues":report[@"minimized"]} mutableCopy];
+                    for (NSString *key in @[@"version",@"dormerVersion",@"networkMocked",@"networkFingerprint"]) minimal[key] = report[key];
                     if (![Encoded(minimal) writeToFile:cases options:NSDataWritingWithoutOverwriting error:&error])
                         return finish(Failure(error.localizedDescription));
                 }

@@ -5,9 +5,10 @@ namespace web
 fn check_script() -> str {
     r#"
     const report = {
-        version: 1, backend: 'wk', networkMocked:!!options.networkMocked, input: 'synthetic', height: 844, limited: false,
+        version: 1, dormerVersion: '2.0.0', backend: 'wk', networkMocked:!!options.networkMocked, input: 'synthetic', height: 844, limited: false,
         pages: 0, layouts: 0, states: 0, actions: 0, issues: [], incomplete: [], warnings: [],
     };
+    if (options.networkFingerprint) report.networkFingerprint = options.networkFingerprint;
     let probe = null;
     const groups = new Map();
     const allWidths = Array.from({length: 1121}, (_, i) => 320 + i);

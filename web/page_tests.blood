@@ -22,6 +22,11 @@ test "sceneId only qualifies a reference to one node" {
     ] { assert web.validate(std.json.Cursor.new(good))?.is_empty() }
 }
 
+test "only a replay can allow changed fixtures" {
+    assert !web.validate(std.json.Cursor.new(r#"{"path":".","allowChangedNetwork":true}"#))?.is_empty()
+    assert web.validate(std.json.Cursor.new(r#"{"path":".","replay":"report.json","allowChangedNetwork":true}"#))?.is_empty()
+}
+
 test "only a condition about the page can be negated" {
     for good in [
         r#"{"condition":"text","value":"Busy","not":true}"#,
