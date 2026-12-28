@@ -53,6 +53,14 @@ final class Desktop: NSObject, NSWindowDelegate {
         let delta = try tab.call("scene_query", ["sinceSceneId": id])
         let added = delta["added"] as? [[String: Any]]
         precondition(added?.contains { $0["name"] as? String == "Ready" } == true)
+        do {
+            try tab.call("preview_run", ["steps": [["act": ["action": "click", "locator": "button"]],
+                                                   ["act": ["action": "click", "locator": "#none", "timeoutMs": 200]]]])
+            preconditionFailure("A missing target was clicked")
+        } catch let error as DormerError {
+            let steps = error.result?["steps"] as? [[String: Any]]
+            precondition(steps?.map { $0["outcome"] as? String } == ["dispatched", "rejected"])
+        }
         let png = try tab.capturePNG()
         precondition(NSImage(data: png) != nil)
         let host = NSHostingView(rootView: BrowserView(tab: tab))

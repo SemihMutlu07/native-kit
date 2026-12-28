@@ -91,6 +91,8 @@ def declarations(catalog):
              "export function call(name: 'list'): Array<{name: string, description: string, inputSchema: object}>;"]
     async_calls = ['export class Session {', '  constructor(executable?: string);', '  close(): Promise<void>;']
     lines.extend([
+        '/** What a call throws when the tool answers with an error. result is that whole answer. */',
+        'export interface DormerError<Result = Record<string, unknown>> extends Error {code: string; result: Result}',
         'export type TabEvent = ({ v: 2; tabId: string } & (',
         '  | { type: "navigation.finished" | "popup.opened"; data: {tabId: string; url: string} }',
         '  | { type: "popup.failed" | "download.failed"; data: {code: string; error: string} }',
@@ -132,11 +134,20 @@ def declarations(catalog):
             '  | {wait: StepOf<preview_wait_for_args>; act?: never; observe?: never; clock?: never}',
             '  | {observe: StepOf<scene_query_args>; act?: never; wait?: never; clock?: never}',
             '  | {clock: StepOf<clock_step_args>; act?: never; wait?: never; observe?: never};',
-            'export interface RunResult {',
+            'export type RunTarget = {tag: string; role: string; name: string; nodeKey?: string};',
+            'export interface RunCompleted {',
             '  value: true; outcome: "completed"; verified: boolean;',
-            '  steps: Array<{kind: "act"; ms: number; outcome: "dispatched" | "verified"; target?: {tag: string; role: string; name: string; nodeKey?: string}}',
+            '  steps: Array<{kind: "act"; ms: number; outcome: "dispatched" | "verified"; target?: RunTarget}',
             '    | {kind: "wait" | "clock"; ms: number} | {kind: "observe"; ms: number; result: Record<string, unknown>}>;',
             '}',
+            '/** Read this from result on the DormerError. A run that was refused has invalid_arguments and nothing more. */',
+            'export interface RunStopped {',
+            '  error: string; code: string; outcome: "stopped" | "cancelled"; stoppedAt: number;',
+            '  steps: Array<{kind: "act" | "wait" | "observe" | "clock"; ms: number; error?: string; code?: string;',
+            '    outcome?: "rejected" | "failed" | "dispatched" | "verified" | "timeout" | "ambiguous" | "cancelled";',
+            '    target?: RunTarget; result?: Record<string, unknown>}>;',
+            '}',
+            'export type RunResult = RunCompleted | RunStopped;',
         ])
     if any(tool['name'] == 'preview_check' for tool in catalog):
         lines.extend([
@@ -197,7 +208,7 @@ def declarations(catalog):
         result = {'preview_events': '{events: TabEvent[]; dropped?: number}', 'preview_check': 'CheckReport', 'preview_compare': 'ComparisonReport',
                   'scene_timeline': 'SceneTimeline', 'scene_motion': 'SceneMotion', 'scene_experiment': 'SceneExperiment',
                   'scene_seek': 'Record<string, unknown> & {tabId: string; sceneId: string; timelineId: string; clockMs: number; step: number; lastStep: number}',
-                  'preview_run': 'RunResult',
+                  'preview_run': 'RunCompleted',
                   'scene_export': '{output: string; steps: number; bytes: number; geometryOnly: true}'}.get(
             tool['name'], 'Record<string, unknown>')
         lines.append(f'export function {signature}: {result};')

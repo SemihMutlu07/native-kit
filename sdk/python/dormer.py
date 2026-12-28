@@ -11,8 +11,11 @@ import uuid
 
 
 class DormerError(RuntimeError):
-    def __init__(self, tool: str, message: str, code: str = "client"):
+    def __init__(self, tool: str, message: str, code: str = "client",
+                 result: Optional[dict[str, Any]] = None):
         self.code = code
+        # The whole answer of the tool, or None when this client refused the call.
+        self.result = result
         super().__init__(f'{tool}: {message}')
         self.tool = tool
         self.message = message
@@ -79,7 +82,7 @@ class Session:
                 self._shutdown()
                 raise
         if 'error' in result:
-            raise DormerError(tool, result['error'], result.get('code', 'operation_failed'))
+            raise DormerError(tool, result['error'], result.get('code', 'operation_failed'), result)
         return result
 
     def open(self, url: str, **options: Any) -> Tab:
