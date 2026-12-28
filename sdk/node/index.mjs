@@ -85,16 +85,30 @@ export class Session {
     this.#child.stdin.end();
   }
 
-  async call(name, args = {}) {
+  /**
+   * Aborting signal asks the host to call this off. The promise then rejects with the host's own `cancelled` answer,
+   * whose outcome says how far an action got. Work that cannot be stopped still gives its result, and Linux ignores
+   * a cancel. A signal that is already aborted sends nothing.
+   */
+  async call(name, args = {}, { signal } = {}) {
     const id = ++this.#sequence;
     const line = attempt(name, () => JSON.stringify({ v: 2, id, name, arguments: args }));
+    if (signal?.aborted) throw new DormerError(name, 'Cancelled', 'cancelled');
     if (this.#ended) throw new DormerError(name, this.#ended);
     if (this.#pending.size >= 32) throw new DormerError(name, 'Session has 32 calls in flight');
     if (Buffer.byteLength(line) > 1048576) throw new DormerError(name, 'Request exceeds 1 MiB');
-    return unwrap(name, await new Promise((resolve, reject) => {
-      this.#pending.set(id, { name, resolve, reject });
-      this.#child.stdin.write(line + '\n');
-    }));
+    const cancel = () => {
+      if (this.#pending.has(id)) this.#child.stdin.write(`{"v":2,"cancel":${id}}\n`);
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      return unwrap(name, await new Promise((resolve, reject) => {
+        this.#pending.set(id, { name, resolve, reject });
+        this.#child.stdin.write(line + '\n');
+      }));
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+    }
   }
 
   /** Reject every open call and wait for the child to end. */

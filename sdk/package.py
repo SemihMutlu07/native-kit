@@ -94,11 +94,13 @@ def declarations(catalog):
         '  close(): Promise<void>;']
     lines.extend([
         '/** What a call throws. result is the whole answer of the tool. It is undefined when the client itself gave up, with',
-        ' * code "client". */',
+        ' * code "client", and when the signal was aborted before anything was sent, with code "cancelled". */',
         'export class DormerError<Result = Record<string, unknown>> extends Error {',
         '  constructor(tool: string, message: string, code?: string, result?: Result);',
         '  tool: string; code: string; result: Result | undefined;',
         '}',
+        '/** Aborting asks the host to call the work off. The call then rejects with the answer the host gives. */',
+        'export interface CallOptions {signal?: AbortSignal}',
         'export type TabEvent = ({ v: 2; tabId: string } & (',
         '  | { type: "navigation.finished" | "popup.opened"; data: {tabId: string; url: string} }',
         '  | { type: "popup.failed" | "download.failed"; data: {code: string; error: string} }',
@@ -228,7 +230,7 @@ def declarations(catalog):
             tool['name'], 'Record<string, unknown>')
         signature = f"call(name: '{tool['name']}', args{required}: {args}"
         lines.append(f'export function {signature}): {result};')
-        async_calls.append(f'  {signature}): Promise<{result}>;')
+        async_calls.append(f'  {signature}, options?: CallOptions): Promise<{result}>;')
     lines.extend([*async_calls, '}'])
     return '\n'.join(lines) + '\n'
 

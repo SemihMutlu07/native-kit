@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import base64
+from concurrent.futures import Future
 import json
 from pathlib import Path
 import subprocess
-from threading import Lock
+from threading import Lock, RLock, Thread
+import time
 from typing import Any, Optional, Union
 import uuid
 
@@ -21,13 +23,45 @@ class DormerError(RuntimeError):
         self.message = message
 
 
+class Call(Future):
+    """A call under way, made by Session.start. result() waits for the answer or raises DormerError."""
+
+    def __init__(self, session: Session, tool: str, ident: int):
+        super().__init__()
+        self.tool = tool
+        self._session = session
+        self._id = ident
+        self._asked = False
+
+    def cancel(self) -> bool:
+        """Ask the host to call this off, from any thread. False once it has answered.
+
+        result() then raises the host's own `cancelled` answer, whose `outcome` says how far an action got.
+        Work that cannot be stopped still gives its result. Linux ignores a cancel, so there the call completes.
+        """
+        if self.done():
+            return False
+        if not self._asked:
+            self._asked = True
+            self._session._send(b'{"v":2,"cancel":%d}' % self._id)
+        return True
+
+
 class Session:
-    """Own one child process. Calls are serialized and block until the runtime replies."""
+    """Own one child process. Threads can share it: up to 32 calls run at once, one at a time on each tab."""
 
     def __init__(self, executable: Optional[Union[str, Path]] = None):
         self._binary = executable or Path(__file__).resolve().parents[1] / 'bin/dormer'
-        self._lock = Lock()
+        self._lock = RLock()
+        self._open: dict[int, Call] = {}
+        self._sequence = 0
+        # Why no more calls are taken, once that is so.
+        self._ended: Optional[str] = None
+        # Held for a whole line, so also by a write that a stuck host does not read.
+        self._writing = Lock()
+        self._closing = RLock()
         self._process = subprocess.Popen([self._binary, 'session'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        Thread(target=self._read, daemon=True).start()
 
     def __enter__(self) -> Session:
         return self
@@ -36,57 +70,109 @@ class Session:
         self.close()
 
     def close(self) -> None:
-        with self._lock:
-            self._shutdown()
+        """Fail every open call at once and end the child.
 
-    def _shutdown(self):
-        proc = self._process
-        if proc.stdout.closed:
-            return
+        The host gets 5 seconds after the end of its input to clean up, and is then killed.
+        Any thread can close, also while others wait for an answer. Closing again does nothing more.
+        """
+        self._fail('Session is closed')
+        with self._closing:
+            proc = self._process
+            end = time.monotonic() + 5
+            if self._writing.acquire(timeout=5):
+                self._writing.release()
+                self._end_input()
+            try:
+                proc.wait(timeout=max(0, end - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            self._end_input()
+
+    def _end_input(self) -> None:
         try:
-            proc.stdin.close()
-        except BrokenPipeError:
+            self._process.stdin.close()
+        except OSError:
             pass
-        proc.stdout.close()
+
+    def _fail(self, reason: str) -> None:
+        with self._lock:
+            if self._ended:
+                return
+            self._ended = reason
+            lost, self._open = self._open, {}
+        for call in lost.values():
+            call.set_exception(DormerError(call.tool, reason))
+
+    def _read(self) -> None:
+        """Hand each answer to its call. Runs on a thread of its own until the host closes its output."""
+        reason = 'Session exited'
+        with self._process.stdout as lines:
+            try:
+                for line in lines:
+                    reply = json.loads(line)
+                    result = reply['result']
+                    if reply['v'] != 2 or not isinstance(result, dict):
+                        raise ValueError('Unexpected reply')
+                    with self._lock:
+                        if self._ended:
+                            continue
+                        call = self._open.pop(reply['id'])
+                    if 'error' in result:
+                        call.set_exception(DormerError(call.tool, result['error'], result.get('code', 'operation_failed'), result))
+                    else:
+                        call.set_result(result)
+            except Exception:
+                reason = 'Lost or invalid session response'
+        self._fail(reason)
+        self.close()
+
+    def _send(self, line: bytes) -> None:
         try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+            with self._writing:
+                self._process.stdin.write(line + b'\n')
+                self._process.stdin.flush()
+        except (OSError, ValueError):
+            self._fail('Session exited')
+        except BaseException:
+            # Half a line may be out, and nothing can follow it.
+            self._fail('Session was interrupted')
+            raise
 
     def tools(self) -> list[dict[str, Any]]:
         """Read the catalog from this client's executable."""
         return json.loads(subprocess.check_output([self._binary, 'list'], timeout=10))
 
-    def call(self, tool: str, **arguments: Any) -> dict[str, Any]:
-        """Call any catalog tool. A failed command is never automatically replayed."""
+    def start(self, tool: str, **arguments: Any) -> Call:
+        """Send a call and return without waiting for its answer. The Call can be cancelled from any thread."""
+        with self._lock:
+            self._sequence += 1
+            call = Call(self, tool, self._sequence)
         try:
-            request = json.dumps({'name': tool, 'arguments': arguments}, allow_nan=False,
+            request = json.dumps({'v': 2, 'id': call._id, 'name': tool, 'arguments': arguments}, allow_nan=False,
                                  separators=(',', ':'), ensure_ascii=False).encode('utf-8')
         except (TypeError, ValueError, RecursionError) as error:
             raise DormerError(tool, str(error)) from error
         if len(request) > 1048576:
             raise DormerError(tool, 'Request exceeds 1 MiB')
         with self._lock:
-            proc = self._process
-            if proc.stdin.closed:
-                raise DormerError(tool, 'Session is closed')
-            try:
-                proc.stdin.write(request + b'\n')
-                proc.stdin.flush()
-                result = json.loads(proc.stdout.readline())
-                if not isinstance(result, dict):
-                    raise ValueError('Expected an object')
-            except (OSError, ValueError) as error:
-                self._shutdown()
-                raise DormerError(tool, 'Lost or invalid session response') from error
-            except BaseException:
-                # An interrupted read leaves the request outcome unknown.
-                self._shutdown()
-                raise
-        if 'error' in result:
-            raise DormerError(tool, result['error'], result.get('code', 'operation_failed'), result)
-        return result
+            if self._ended:
+                raise DormerError(tool, self._ended)
+            if len(self._open) >= 32:
+                raise DormerError(tool, 'Session has 32 calls in flight')
+            self._open[call._id] = call
+        self._send(request)
+        return call
+
+    def call(self, tool: str, **arguments: Any) -> dict[str, Any]:
+        """Call any catalog tool and wait for its answer. A failed command is never automatically replayed."""
+        call = self.start(tool, **arguments)
+        try:
+            return call.result()
+        except BaseException:
+            # An interrupted wait does not leave the work running.
+            call.cancel()
+            raise
 
     def open(self, url: str, **options: Any) -> Tab:
         options.setdefault('tabId', uuid.uuid4().hex)
