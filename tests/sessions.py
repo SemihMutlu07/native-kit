@@ -376,7 +376,10 @@ def profiles():
         a.ok('preview_close')
         assert b.call('preview_open',url='about:blank',profile=own)['code']=='profile_in_use', 'the second tab still has it'
         a.ok('preview_close',tabId='two')
+        # WebKit takes two seconds to write what a page saved. The next process waits for that and then gets the profile.
+        start = time.monotonic()
         b.ok('preview_open',url='about:blank',profile=own)
+        assert time.monotonic()-start>2.5, 'the profile was read before what its pages saved could be on disk'
         # A process that dies has let go, whatever it left on disk.
         b.process.kill()
         b.process.wait()

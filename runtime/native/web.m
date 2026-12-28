@@ -211,6 +211,7 @@ static NSUInteger stopping;
     DMRCancelTransfers(self);
     [self answerAudio:@"Closed"];
     [_web stopLoading];
+    RestProfile(_web.configuration.websiteDataStore);
     [_web.configuration.userContentController removeAllScriptMessageHandlers];
     _web.navigationDelegate = nil;
     _web.UIDelegate = nil;
