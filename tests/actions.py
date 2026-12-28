@@ -141,7 +141,7 @@ def inside(call, page):
     if rows['In']['box'][0]<100: return f"the frame's button is at {rows['In']['box']}, as if the frame were at the corner"
 
 
-def run(backend):
+def run(backend, cases):
     with subprocess.Popen([CLI,'session'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as process:
         def call(name, **args):
             print(json.dumps(dict(name=name,arguments=args)),file=process.stdin,flush=True)
@@ -155,7 +155,7 @@ def run(backend):
         options = dict(backend=backend,url='about:blank',width=600,height=400)
         if backend=='scene': options['clock']='manual'
         results = {}
-        for case in (below,covered,outcome,verified,toggle,focus,rerender,inside):
+        for case in cases:
             # Each case has its own page: a failed step in Scene asks for a reload.
             call('preview_close')
             assert 'error' not in call('preview_open',**options)
@@ -167,10 +167,14 @@ def run(backend):
     return results
 
 
-if __name__=='__main__':
+def main(*cases):
     failed = False
     for backend in ['scene','wk']:
-        for case, problem in run(backend).items():
+        for case, problem in run(backend,cases).items():
             print(f"{backend:5} {case:8} {'FAIL  '+str(problem)[:150] if problem else 'pass'}")
             failed |= bool(problem)
     sys.exit(1 if failed else 0)
+
+
+if __name__=='__main__':
+    main(below,covered,outcome,verified,toggle,focus,rerender,inside)

@@ -14,7 +14,7 @@ use base64::Engine as _;
 use scene_gpu::{encode_png, pixel_diff_ratio, render_rgba, render_tab_iosurface};
 use scene_ir::{audit_frame, diff_frames, ClockMode, Rect, SceneFrame, SceneNode, Viewport};
 use scene_js::{make_engine, JsEngine, JsEvalOutput};
-use scene_layout::css::{matches_selector, parse_selector_list};
+use scene_layout::css::{matches_selector, parse_selector_list, SelectorList};
 use scene_layout::dom::{DomArena, NodeId, NodeKind};
 use scene_layout::{
     build_scene_with_overrides, build_scene_with_transitions, LayoutInput, TransitionState,
@@ -779,12 +779,13 @@ impl SceneTab {
 
     // Use the same text runs as the renderer. DOM descendants alone include
     // CSS-hidden labels and join adjacent flex children into a single word.
-    /// Whether a preview_wait_for condition holds now.
-    fn shows(&self, condition: &str, value: &str) -> bool {
-        match condition {
-            "url" => self.visible_url.contains(value),
-            "text" => self.displayed_text().contains(value),
-            "selector" => find_dom_node_by_selector(&self.dom, value).is_some(),
+    /// Whether a condition that passed check_condition holds now.
+    fn shows(&self, wanted: &Value) -> bool {
+        let value = wanted["value"].as_str().unwrap_or("");
+        match wanted["condition"].as_str() {
+            Some("url") => self.visible_url.contains(value),
+            Some("text") => self.displayed_text().contains(value),
+            Some("selector") => find_dom_node_by_selector(&self.dom, value).is_some(),
             _ => self.pending_fetches == 0 && self.clock_ms >= self.idle_at,
         }
     }
@@ -1374,19 +1375,14 @@ impl EngineState {
     /// Act once, then look for the result the caller expects. Nothing here sends an event again.
     fn act(&mut self, id: &str, args: &Value) -> Result<Value, Value> {
         let expect = args.get("expect");
-        if expect.is_some_and(|expect| !valid_condition(expect)) {
-            return Err(err("invalid_arguments", "Expected condition and value"));
+        if let Some(expect) = expect {
+            check_condition(expect)?;
         }
         // Seeing a result that is there already would say nothing about this action.
         let shown = expect
             .filter(|expect| expect["condition"] != "network_idle")
             .zip(self.tabs.get(id));
-        if shown.is_some_and(|(expect, tab)| {
-            tab.shows(
-                expect["condition"].as_str().unwrap_or(""),
-                expect["value"].as_str().unwrap_or(""),
-            )
-        }) {
+        if shown.is_some_and(|(expect, tab)| tab.shows(expect)) {
             return Err(err(
                 "operation_failed",
                 "The expected result is already on the page",
@@ -1685,18 +1681,16 @@ impl EngineState {
             .get("tabId")
             .and_then(|v| v.as_str())
             .unwrap_or("default");
-        if !valid_condition(args) {
-            return err("invalid_arguments", "Expected condition and value");
+        if let Err(e) = check_condition(args) {
+            return e;
         }
-        let cond = args["condition"].as_str().unwrap_or("");
-        let value = args["value"].as_str().unwrap_or("");
         let timeout = args["timeoutMs"].as_u64().unwrap_or(15000).min(60000);
         let deadline = Instant::now() + Duration::from_millis(timeout);
         loop {
             let Some(tab) = self.tabs.get(id) else {
                 return err("unknown_tab", "Unknown tab");
             };
-            if tab.shows(cond, value) {
+            if tab.shows(args) {
                 return json!({"value":true});
             }
             if tab.clock_mode == ClockMode::Manual {
@@ -1728,13 +1722,11 @@ impl EngineState {
         let frame = Arc::clone(&tab.latest_frame);
         let role_f = args.get("role").and_then(|v| v.as_str());
         let text_f = args.get("text").and_then(|v| v.as_str());
-        let sel_f = args
-            .get("selector")
-            .and_then(Value::as_str)
-            .map(parse_selector_list);
-        if sel_f.as_ref().is_some_and(|s| s.0.is_empty()) {
-            return err("invalid_arguments", "Unsupported selector");
-        }
+        let sel_f = args.get("selector").and_then(Value::as_str);
+        let sel_f = match sel_f.map(read_selector).transpose() {
+            Ok(selectors) => selectors,
+            Err(e) => return e,
+        };
         let interactive_only = args
             .get("interactiveOnly")
             .and_then(|v| v.as_bool())
@@ -2307,11 +2299,23 @@ fn broken(mut error: Value) -> Value {
     error
 }
 
-fn valid_condition(args: &Value) -> bool {
-    match args["condition"].as_str() {
-        Some("text" | "url" | "selector") => args["value"].as_str().is_some_and(|v| !v.is_empty()),
-        condition => condition == Some("network_idle"),
+/// A selector that cannot be read matches nothing, which would time out instead of saying why.
+fn check_condition(args: &Value) -> Result<(), Value> {
+    let value = args["value"].as_str().filter(|v| !v.is_empty());
+    match (args["condition"].as_str(), value) {
+        (Some("selector"), Some(value)) => read_selector(value).map(|_| ()),
+        (Some("text" | "url"), Some(_)) => Ok(()),
+        (Some("network_idle"), _) => Ok(()),
+        _ => Err(err("invalid_arguments", "Expected condition and value")),
     }
+}
+
+fn read_selector(raw: &str) -> Result<SelectorList, Value> {
+    let selectors = parse_selector_list(raw);
+    if selectors.0.is_empty() {
+        return Err(err("invalid_arguments", "Unsupported selector"));
+    }
+    Ok(selectors)
 }
 
 fn missing_target(args: &Value) -> Value {

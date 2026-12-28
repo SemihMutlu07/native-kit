@@ -2239,3 +2239,31 @@ fn a_click_on_a_label_clicks_its_control_once() {
         "[[...document.querySelectorAll('input')].map(n => n.checked), document.activeElement.id]",
     );
 }
+
+#[test]
+fn a_condition_that_cannot_be_read_is_refused_and_nothing_is_sent() {
+    let mut e = page_with("<button id=b>Go</button>");
+    let step = last_step(&mut e);
+    let long = "a".repeat(1 << 20);
+    let deep = ":is(".repeat(500);
+    let mut odd = vec![];
+    for value in ["a:hover", "#b, a:hover", "b[", " ", &long, &deep] {
+        odd.push(json!({"condition":"selector","value":value}));
+    }
+    for condition in odd {
+        let wait = e.call("preview_wait_for", &condition);
+        assert_eq!(wait["code"], "invalid_arguments", "{wait}");
+        let r = act(
+            &mut e,
+            json!({"action":"click","locator":"#b","expect":condition}),
+        );
+        assert_eq!(
+            (&r["code"], &r["outcome"]),
+            (&json!("invalid_arguments"), &json!("rejected")),
+            "{r}"
+        );
+        assert_eq!(wait["error"], "Unsupported selector");
+        assert_eq!(r["error"], "Unsupported selector");
+    }
+    assert_eq!(last_step(&mut e), step);
+}
