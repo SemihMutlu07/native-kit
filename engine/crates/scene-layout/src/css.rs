@@ -2,7 +2,7 @@ use crate::dom::{DomArena, NodeId};
 use crate::values::{math, resolve_vars, Unit};
 use cssparser::{Delimiter, Parser, Token};
 use scene_ir::{GradientStop, LinearGradient, Rgba, StyleRef};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use taffy::prelude::{AlignContent, AlignItems};
 
@@ -630,41 +630,98 @@ fn parse_complex_selector(parser: &mut Parser, within_has: bool) -> Option<Compl
 }
 
 pub fn matches_selector(dom: &DomArena, id: NodeId, sel: &ComplexSelector) -> bool {
-    matches_from(dom, id, &sel.parts)
+    matches_from(dom, id, None, &sel.parts, &mut Seen::new()) == Match::Yes
 }
+
+/// How far a mismatch reaches. The rest of a selector that fits none of a node's ancestors fits
+/// none of theirs either, so a step that learns this ends the steps around it too. Trying their
+/// other candidates again would multiply the cost with each step.
+#[derive(Clone, Copy, PartialEq)]
+enum Match {
+    Yes,
+    /// Not this node.
+    No,
+    /// Nor any sibling before it.
+    NoSibling,
+    /// Nor any ancestor of it.
+    NoAncestor,
+}
+
+/// What a selector inside :is, :not or :has said about a node. These start afresh on every node
+/// asked about, so without this their costs would multiply when they nest.
+type Seen = HashMap<(*const ComplexSelector, NodeId), bool>;
 
 /// Match `parts` from the right, starting at `id`. Each part names the step to the next one.
-/// A descendant or sibling step tries every candidate, since the first that fits this part
-/// may not fit the rest.
-fn matches_from(dom: &DomArena, id: NodeId, parts: &[(Combinator, CompoundSelector)]) -> bool {
+/// `at` is the place of `id` among its siblings, where the caller knows it.
+fn matches_from(
+    dom: &DomArena,
+    id: NodeId,
+    at: Option<usize>,
+    parts: &[(Combinator, CompoundSelector)],
+    seen: &mut Seen,
+) -> Match {
     let Some(((step, compound), rest)) = parts.split_first() else {
-        return true;
+        return Match::Yes;
     };
-    if !matches_compound(dom, id, compound) {
-        return false;
+    if !matches_compound(dom, id, compound, seen) {
+        return Match::No;
     }
     if rest.is_empty() {
-        return true;
+        return Match::Yes;
     }
     let parent = dom.nodes[id].parent;
-    let ancestors = || std::iter::successors(parent, |&p| dom.nodes[p].parent);
-    // Element siblings before this one, nearest first.
-    let earlier = || {
-        let siblings = parent.map_or(&[][..], |p| &dom.nodes[p].children);
-        let at = siblings.iter().position(|&c| c == id).unwrap_or(0);
-        let elements = siblings[..at].iter().rev().copied();
-        elements.filter(|&c| dom.tag_name(c).is_some())
-    };
     match step {
-        Combinator::Descendant => ancestors().any(|a| matches_from(dom, a, rest)),
-        Combinator::Child => parent.is_some_and(|p| matches_from(dom, p, rest)),
-        Combinator::AdjacentSibling => earlier().take(1).any(|s| matches_from(dom, s, rest)),
-        Combinator::GeneralSibling => earlier().any(|s| matches_from(dom, s, rest)),
-        Combinator::None => false,
+        Combinator::Descendant => {
+            for above in std::iter::successors(parent, |&p| dom.nodes[p].parent) {
+                let found = matches_from(dom, above, None, rest, seen);
+                if matches!(found, Match::Yes | Match::NoAncestor) {
+                    return found;
+                }
+            }
+            Match::NoAncestor
+        }
+        Combinator::Child => match parent.map(|p| matches_from(dom, p, None, rest, seen)) {
+            // The siblings have the same parent.
+            Some(Match::No) => Match::NoSibling,
+            Some(found) => found,
+            None => Match::NoAncestor,
+        },
+        Combinator::AdjacentSibling | Combinator::GeneralSibling => {
+            let siblings = parent.map_or(&[][..], |p| &dom.nodes[p].children);
+            let at = at.or_else(|| siblings.iter().position(|&c| c == id));
+            for place in (0..at.unwrap_or(0)).rev() {
+                let before = siblings[place];
+                if dom.tag_name(before).is_none() {
+                    continue;
+                }
+                let found = matches_from(dom, before, Some(place), rest, seen);
+                if found != Match::No || *step == Combinator::AdjacentSibling {
+                    return found;
+                }
+            }
+            Match::NoSibling
+        }
+        Combinator::None => Match::No,
     }
 }
 
-fn matches_compound(dom: &DomArena, id: NodeId, c: &CompoundSelector) -> bool {
+fn matches_any(dom: &DomArena, id: NodeId, list: &[ComplexSelector], seen: &mut Seen) -> bool {
+    list.iter().any(|sel| {
+        // One plain compound costs less to match than to look up.
+        if matches!(&sel.parts[..], [(_, only)] if only.pseudos.is_empty()) {
+            return matches_compound(dom, id, &sel.parts[0].1, seen);
+        }
+        let key = (std::ptr::from_ref(sel), id);
+        if let Some(&said) = seen.get(&key) {
+            return said;
+        }
+        let said = matches_from(dom, id, None, &sel.parts, seen) == Match::Yes;
+        seen.insert(key, said);
+        said
+    })
+}
+
+fn matches_compound(dom: &DomArena, id: NodeId, c: &CompoundSelector, seen: &mut Seen) -> bool {
     if c.never_matches {
         return false;
     }
@@ -700,16 +757,13 @@ fn matches_compound(dom: &DomArena, id: NodeId, c: &CompoundSelector) -> bool {
         }
     }
     for pseudo in &c.pseudos {
-        let matches = |node, selectors: &[ComplexSelector]| {
-            selectors.iter().any(|s| matches_selector(dom, node, s))
-        };
         let matched = match pseudo {
             FunctionalPseudo::NthOfType(a, b) => {
                 let offset = i64::from(dom.type_position(id)) - b;
                 offset == 0 || (*a != 0 && offset % a == 0 && offset / a >= 0)
             }
-            FunctionalPseudo::Any(list) => matches(id, list),
-            FunctionalPseudo::Not(list) => !matches(id, list),
+            FunctionalPseudo::Any(list) => matches_any(dom, id, list, seen),
+            FunctionalPseudo::Not(list) => !matches_any(dom, id, list, seen),
             FunctionalPseudo::Has {
                 children_only,
                 selectors,
@@ -717,7 +771,7 @@ fn matches_compound(dom: &DomArena, id: NodeId, c: &CompoundSelector) -> bool {
                 let mut stack = dom.nodes[id].children.clone();
                 let mut found = false;
                 while let Some(child) = stack.pop() {
-                    if matches(child, selectors) {
+                    if matches_any(dom, child, selectors, seen) {
                         found = true;
                         break;
                     }
@@ -736,16 +790,12 @@ fn matches_compound(dom: &DomArena, id: NodeId, c: &CompoundSelector) -> bool {
         let Some(pid) = dom.nodes[id].parent else {
             return false;
         };
-        let sibs: Vec<NodeId> = dom.nodes[pid]
-            .children
-            .iter()
-            .copied()
-            .filter(|&x| dom.tag_name(x).is_some())
-            .collect();
-        if c.first_child && sibs.first() != Some(&id) {
+        let siblings = &dom.nodes[pid].children;
+        let element = |&&x: &&NodeId| dom.tag_name(x).is_some();
+        if c.first_child && siblings.iter().find(element) != Some(&id) {
             return false;
         }
-        if c.last_child && sibs.last() != Some(&id) {
+        if c.last_child && siblings.iter().rev().find(element) != Some(&id) {
             return false;
         }
     }
@@ -2234,5 +2284,133 @@ pub fn parse_color(raw: &str) -> Option<Rgba> {
             a: 255,
         }),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// What a selector means, tried every way.
+    fn plainly(dom: &DomArena, id: NodeId, parts: &[(Combinator, CompoundSelector)]) -> bool {
+        let Some(((step, compound), rest)) = parts.split_first() else {
+            return true;
+        };
+        if !matches_compound(dom, id, compound, &mut Seen::new()) {
+            return false;
+        }
+        if rest.is_empty() {
+            return true;
+        }
+        let parent = dom.nodes[id].parent;
+        let mut before: Vec<_> = parent.map_or(vec![], |p| {
+            let kids = dom.nodes[p].children.iter().copied();
+            let kids = kids.take_while(|&c| c != id);
+            kids.filter(|&c| dom.tag_name(c).is_some()).collect()
+        });
+        before.reverse();
+        let ways: Vec<_> = match step {
+            Combinator::Descendant => {
+                std::iter::successors(parent, |&p| dom.nodes[p].parent).collect()
+            }
+            Combinator::Child => parent.into_iter().collect(),
+            Combinator::AdjacentSibling => before.into_iter().take(1).collect(),
+            Combinator::GeneralSibling => before,
+            Combinator::None => vec![],
+        };
+        ways.into_iter().any(|way| plainly(dom, way, rest))
+    }
+
+    #[test]
+    fn giving_up_early_never_changes_what_a_selector_matches() {
+        let mut state = 7u32;
+        let mut pick = |n: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) % n
+        };
+        let mut matched = 0;
+        for _ in 0..60 {
+            let mut html = String::new();
+            let mut open = vec![];
+            for _ in 0..30 {
+                if pick(3) == 0 {
+                    if let Some(tag) = open.pop() {
+                        html += &format!("</{tag}> ");
+                        continue;
+                    }
+                }
+                let tag = ["div", "b", "i"][pick(3) as usize];
+                html += &format!("<{tag}>");
+                open.push(tag);
+            }
+            let dom = DomArena::parse_html(&html);
+            for _ in 0..60 {
+                let mut raw = String::new();
+                for at in 0..2 + pick(5) {
+                    if at > 0 {
+                        raw += [" ", " > ", " + ", " ~ "][pick(4) as usize];
+                    }
+                    raw +=
+                        ["div", "b", "i", "*", "b:first-child", "i:last-child"][pick(6) as usize];
+                }
+                let list = parse_selector_list(&raw);
+                for id in 0..dom.nodes.len() {
+                    let found = matches_selector(&dom, id, &list.0[0]);
+                    assert_eq!(
+                        found,
+                        plainly(&dom, id, &list.0[0].parts),
+                        "{raw} in {html}"
+                    );
+                    matched += usize::from(found);
+                }
+            }
+        }
+        assert!(matched > 1000, "{matched}");
+    }
+
+    #[test]
+    fn no_shape_of_selector_multiplies_its_steps() {
+        let deep = format!("{}<b></b>{}", "<div>".repeat(40), "</div>".repeat(40));
+        let steps = |n| "div ".repeat(n);
+        let nested = |name: &str| {
+            let inner = format!(":{name}(").repeat(11) + "i" + &" div)".repeat(11);
+            format!("{inner} b")
+        };
+        // Every level has siblings before the one that holds the next.
+        let rows = format!(
+            "{}<b></b>{}",
+            format!("{}<p>", "<i></i>".repeat(60)).repeat(20),
+            "</p>".repeat(20)
+        );
+        let flat = "<b></b>".repeat(1500);
+        for (html, selector) in [
+            (&deep, format!("i {}b", steps(12))),
+            (&deep, format!("i {}b", steps(60))),
+            (&deep, format!("i > {}b", "div div > ".repeat(25))),
+            (&deep, nested("is")),
+            (&deep, nested("where")),
+            (&deep, nested("not")),
+            (&deep, format!("i {}b", "div:has(b) ".repeat(20))),
+            (&deep, format!("i {}b", "div:not(i div div) ".repeat(20))),
+            (&rows, format!("u {}b", "i ~ p > ".repeat(18))),
+            (&rows, format!("u {}b", "i ~ i ~ i + p ".repeat(12))),
+            (&flat, format!("i ~ {}b", "b ~ ".repeat(20))),
+            (&flat, format!("i ~ {}b", "b + b ~ ".repeat(10))),
+            (&flat, format!("i ~ {}b", "b:last-child ~ ".repeat(10))),
+        ] {
+            let dom = DomArena::parse_html(html);
+            let list = parse_selector_list(&selector);
+            assert_eq!(list.0.len(), 1, "{selector}");
+            let start = Instant::now();
+            for id in 0..dom.nodes.len() {
+                matches_selector(&dom, id, &list.0[0]);
+                let took = start.elapsed();
+                assert!(
+                    took < Duration::from_secs(5),
+                    "{selector} took {took:?} by {id}"
+                );
+            }
+        }
     }
 }

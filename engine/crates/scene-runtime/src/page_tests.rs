@@ -2434,3 +2434,31 @@ fn an_observation_can_hold_one_part_of_the_page() {
         assert_eq!(r["code"], code, "{args}: {r}");
     }
 }
+
+#[test]
+fn a_long_chain_of_steps_is_answered_at_once() {
+    let mut e = page_with(&format!(
+        "{}<b>x</b>{}",
+        "<div>".repeat(40),
+        "</div>".repeat(40)
+    ));
+    let start = Instant::now();
+    for chain in [
+        "i ".to_owned() + &"div ".repeat(14) + "b",
+        ":is(".repeat(11) + "i" + &" div)".repeat(11) + " b",
+    ] {
+        let r = act(&mut e, json!({"action":"click","locator":chain}));
+        assert_eq!(r["code"], "operation_failed", "{r}");
+        let gone = json!({"condition":"selector","value":chain,"not":true});
+        assert_eq!(e.call("preview_wait_for", &gone)["value"], true);
+        let seen = e.call("scene_query", &json!({"selector":chain}));
+        assert_eq!(seen["nodes"], json!([]), "{seen}");
+        let part = e.call("scene_query", &json!({"within":chain}));
+        assert_eq!(part["code"], "operation_failed", "{part}");
+    }
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+}
