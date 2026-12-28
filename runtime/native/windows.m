@@ -9,7 +9,7 @@ void Present(DMRTab *tab, BOOL offscreen) {
     tab.mediaHost = NO;
     NSWindowStyleMask style = offscreen ? NSWindowStyleMaskBorderless :
         NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable;
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:rect styleMask:style backing:NSBackingStoreBuffered defer:NO];
+    NSWindow *window = [[DMRTabWindow alloc] initWithContentRect:rect styleMask:style backing:NSBackingStoreBuffered defer:NO];
     tab.window = window;
     window.releasedWhenClosed = NO;
     window.animationBehavior = NSWindowAnimationBehaviorNone;
