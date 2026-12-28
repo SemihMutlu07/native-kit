@@ -172,6 +172,12 @@ def part(call, page):
     if len(short['nodes'])!=2 or not short['truncated']: return f'a short answer says {short}'
     exact = call('scene_query',compact=True,within='#u',maxNodes=len(want))
     if exact['truncated']: return 'an answer that holds everything says it was cut'
+    for limit, cut in [(2,True),(len(want),False)]:
+        full = call('scene_query',within='#u',maxNodes=limit)
+        if full['truncated'] is not cut: return f'a full answer of {limit} says {full["truncated"]}'
+    for limit, cut in [(1,True),(500,False)]:
+        full = call('scene_query',maxNodes=limit)
+        if full.get('truncated') is not cut: return f'the whole page in {limit} says {full.get("truncated")}'
     leaf = call('scene_query',compact=True,within='#b')
     if [row['name'] for row in leaf['nodes']]!=['Go']: return f'one button answered {leaf}'
     found = call('scene_query',within='#u',role='button')['nodes']

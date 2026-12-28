@@ -551,7 +551,7 @@ def scene_backends(call, root, url):
     call('preview_evaluate', expression='document.body.innerHTML="<button id=tiny style=\\"position:absolute;left:10px;top:10px;width:12px;height:12px\\">Go</button><button id=other style=\\"position:absolute;left:12px;top:12px;width:80px;height:40px\\">Go</button>"')
     s1 = call('scene_query', interactiveOnly=True)
     assert s1['capability'] == 'wk_approx' and s1['rasterized'] is False and len(s1['nodes']) == 2, s1
-    assert 'truncated' not in s1, s1
+    assert s1['truncated'] is False, s1
     call('preview_open', tabId='other-doc', url='about:blank')
     call('preview_evaluate', tabId='other-doc', expression="document.body.innerHTML='<button>Go</button>'")
     other = call('scene_query', tabId='other-doc', selector='button')

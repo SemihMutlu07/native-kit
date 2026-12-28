@@ -207,6 +207,7 @@ def declarations(catalog):
             lines.extend([f'export interface {args} {{', *fields, '}'])
         signature = f"call(name: '{tool['name']}', args{required}: {args})"
         result = {'preview_events': '{events: TabEvent[]; dropped?: number}', 'preview_check': 'CheckReport', 'preview_compare': 'ComparisonReport',
+                  'scene_query': 'Record<string, unknown> & {truncated: boolean}',
                   'scene_timeline': 'SceneTimeline', 'scene_motion': 'SceneMotion', 'scene_experiment': 'SceneExperiment',
                   'scene_seek': 'Record<string, unknown> & {tabId: string; sceneId: string; timelineId: string; clockMs: number; step: number; lastStep: number}',
                   'preview_run': 'RunCompleted',

@@ -2410,8 +2410,16 @@ fn an_observation_can_hold_one_part_of_the_page() {
         assert_eq!(nodes[1]["parent"], nodes[0]["id"]);
         assert_eq!(nodes[2]["parent"], nodes[1]["id"]);
     }
-    let short = query(&mut e, json!({"compact":true,"within":"#u","maxNodes":2}));
-    assert_eq!(short["truncated"], true);
+    for compact in [true, false] {
+        for (limit, cut) in [(2, true), (3, false)] {
+            let args = json!({"compact":compact,"within":"#u","maxNodes":limit});
+            assert_eq!(query(&mut e, args)["truncated"], cut, "{compact} {limit}");
+        }
+        for (limit, cut) in [(1, true), (500, false)] {
+            let args = json!({"compact":compact,"maxNodes":limit});
+            assert_eq!(query(&mut e, args)["truncated"], cut, "{compact} {limit}");
+        }
+    }
     // A part that is not shown has no rows.
     let hidden = query(&mut e, json!({"compact":true,"within":"li[hidden]"}));
     assert_eq!(

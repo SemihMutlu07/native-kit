@@ -353,13 +353,13 @@ static NSString *const WKSceneScript = @
     "let truncated = whole.cut;"
     "const clip = {x:0,y:0,w:innerWidth,h:innerHeight};"
     "for (const el of whole.list) {"
-    "  if (nodes.length >= maxNodes) { truncated = true; break; }"
     "  const seen = scene.look(el);"
     "  if (!seen || (interactiveOnly && !seen.interactive) || (role && seen.role !== role)) continue;"
     "  if (selector) { try { if (!safe(el).matches(selector)) continue; } catch { return {error:'Invalid selector'}; } }"
     "  const {name, labelled:written} = scene.nameOf(el, whole), box = seen.box;"
     "  if (text && !name.includes(text)) continue;"
     "  if (rect && (box.x+box.w < rect.x || box.x > rect.x+rect.w || box.y+box.h < rect.y || box.y > rect.y+rect.h)) continue;"
+    "  if (nodes.length >= maxNodes) { truncated = true; break; }"
     "  const id = nodes.length, state = scene.stateOf(el);"
     "  ids.set(el, id);"
     "  if (written) labelled.push(id);"
@@ -532,11 +532,11 @@ static void QueryWK(DMRTab *tab, Object args, NSString *script, BOOL audit, Repl
             @"capability": @"wk_approx",
             @"documentId": value[@"documentId"],
             @"nodes": value[@"nodes"],
+            @"truncated": value[@"truncated"],
         };
         // A filtered, scoped or partial walk cannot prove that an element was
         // removed from a later frame. Only a complete one is the base of a patch.
         NSMutableDictionary *saved = [frame mutableCopy];
-        saved[@"truncated"] = value[@"truncated"];
         saved[@"labelled"] = [NSSet setWithArray:value[@"labelled"]];
         if (![value[@"truncated"] boolValue] && !args[@"role"] && !args[@"selector"] &&
             !args[@"text"] && !args[@"rect"] && !args[@"within"] && ![args[@"interactiveOnly"] boolValue])

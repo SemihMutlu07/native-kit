@@ -1810,7 +1810,7 @@ impl EngineState {
                 h: r.get("h")?.as_f64()? as f32,
             })
         });
-        let matched: Vec<_> = frame
+        let mut matched: Vec<_> = frame
             .nodes
             .iter()
             .filter(|n| scope.as_ref().is_none_or(|scope| scope.contains(&n.id)))
@@ -1832,9 +1832,11 @@ impl EngineState {
                     .map(|rf| n.box_rect.intersection(&rf).is_some())
                     .unwrap_or(true)
             })
-            .take(max_nodes)
             .collect();
+        let truncated = matched.len() > max_nodes;
+        matched.truncate(max_nodes);
         let mut out = frame.to_wire_json(&matched);
+        out["truncated"] = json!(truncated);
         if let Some(scope) = scope {
             for (node, row) in matched.iter().zip(out["nodes"].as_array_mut().unwrap()) {
                 if usize::try_from(node.parent).is_ok_and(|at| !scope.contains(&at)) {
