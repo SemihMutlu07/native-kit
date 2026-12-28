@@ -282,10 +282,14 @@ impl SceneTab {
     fn index_dom(&mut self) {
         self.by_key.clear();
         for n in &self.dom.nodes {
-            if self.dom.tag_name(n.id).is_some() {
-                self.by_key.entry(self.dom.node_key(n.id)).or_insert(n.id);
+            let key = self.dom.node_key(n.id);
+            // Template contents and nodes off the page have none.
+            if !key.is_empty() {
+                self.by_key.insert(key, n.id);
             }
         }
+        // A key is never issued again, so the offset of a node that left is of no use.
+        self.scrolls.retain(|key, _| self.by_key.contains_key(key));
     }
 
     // Static queries and forks need neither a JS heap nor a second layout pass.
@@ -471,6 +475,7 @@ impl SceneTab {
             dom.discard(id);
         }
         dom.check()?;
+        dom.issue_keys();
         if let Some(root) = self.local_root.as_deref() {
             let mut assets = self.assets.borrow_mut();
             assets.images(dom, root, &self.url)?;
@@ -649,7 +654,7 @@ impl SceneTab {
         let mut out = String::new();
         for item in &frame.display_list.items {
             if let scene_ir::DisplayItem::TextLine { node_id, text, .. } = item {
-                if frame.nodes[*node_id].tag == "input" {
+                if matches!(frame.nodes[*node_id].tag.as_str(), "input" | "textarea") {
                     continue;
                 }
                 for word in text.split_whitespace() {
@@ -831,7 +836,7 @@ impl EngineState {
                 | "preview_back"
                 | "preview_forward"
                 | "preview_reload"
-        ) && args.get("sceneId").is_none()
+        ) && (name == "preview_act" || args.get("sceneId").is_none())
             && args.get("step").is_none()
         {
             if let Some(tab) = self
@@ -1116,6 +1121,10 @@ impl EngineState {
             Ok(dom) => dom,
             Err(e) => return err("navigation_failed", e),
         };
+        // A tab that loads again continues its keys, so an old reference stays stale.
+        if let Some(old) = self.tabs.get(id) {
+            dom.follow(&old.dom);
+        }
         if let Some(api) = detect_unsupported_api(&dom) {
             if auto {
                 return json!({"fallback":true, "reason":"missing_api", "detail":api, "origin":"kit://app"});
@@ -1228,6 +1237,17 @@ impl EngineState {
                 "Native events require backend='wk'",
             );
         }
+        if let Some(seen) = args.get("sceneId") {
+            let (Some(seen), Some(key)) = (seen.as_str(), live_reference(args)) else {
+                return err(
+                    "invalid_arguments",
+                    "sceneId requires a scene-node= or aria-ref= locator",
+                );
+            };
+            if let Err(e) = self.check_target(&tab.latest_frame, seen, key) {
+                return e;
+            }
+        }
         // A locator with no distance asks for that element to be brought into view.
         if action == "scroll"
             && args.get("locator").is_some()
@@ -1245,10 +1265,10 @@ impl EngineState {
             ReplayEntry::Scroll(x, y)
         } else {
             let Some(key) = resolve_target_key(&tab.dom, &tab.latest_frame, args) else {
-                return err("operation_failed", "Missing or stale target");
+                return missing_target(args);
             };
             let Some(node) = tab.latest_frame.nodes.iter().find(|n| n.node_key == key) else {
-                return err("operation_failed", "Missing or stale target");
+                return missing_target(args);
             };
             if node.disabled || !node.pointer_events {
                 return err(
@@ -1269,7 +1289,7 @@ impl EngineState {
                 );
             }
             let Some(&did) = tab.by_key.get(&key) else {
-                return err("operation_failed", "Stale target");
+                return missing_target(args);
             };
             let kind = match action {
                 "click" => "click",
@@ -1328,7 +1348,7 @@ impl EngineState {
             .as_ref()
             .and_then(|key| frame.nodes.iter().find(|n| &n.node_key == key))
         else {
-            return err("operation_failed", "Missing or stale target");
+            return missing_target(args);
         };
         let key = node.node_key.clone();
         // A fixed box does not move with the page or with anything outside it.
@@ -1546,7 +1566,11 @@ impl EngineState {
                     "Compact observations require an unfiltered query",
                 );
             }
-            return self.observation(&frame, args, max_nodes);
+            let mut out = self.observation(&frame, args, max_nodes);
+            if out.get("error").is_none() {
+                out["documentId"] = json!(tab.timeline.id);
+            }
+            return out;
         }
         let rect_f = args.get("rect").and_then(|r| {
             Some(Rect {
@@ -1579,7 +1603,9 @@ impl EngineState {
             })
             .take(max_nodes)
             .collect();
-        frame.to_wire_json(&matched)
+        let mut out = frame.to_wire_json(&matched);
+        out["documentId"] = json!(tab.timeline.id);
+        out
     }
 
     fn scene_diff(&mut self, args: &Value) -> Value {
@@ -2070,14 +2096,27 @@ fn nearest(start: f32, size: f32, extent: f32) -> f32 {
     }
 }
 
+/// The node key in a reference locator. A CSS locator is resolved afresh on every call.
+fn live_reference(args: &Value) -> Option<&str> {
+    let locator = args.get("locator")?.as_str()?;
+    locator
+        .strip_prefix("scene-node=")
+        .or_else(|| locator.strip_prefix("aria-ref="))
+}
+
+fn missing_target(args: &Value) -> Value {
+    let code = match live_reference(args) {
+        Some(_) => "stale_target",
+        None => "operation_failed",
+    };
+    err(code, "Missing or stale target")
+}
+
 fn resolve_target_key(dom: &DomArena, frame: &SceneFrame, args: &Value) -> Option<String> {
+    if let Some(key) = live_reference(args) {
+        return Some(key.to_owned());
+    }
     if let Some(loc) = args.get("locator").and_then(|v| v.as_str()) {
-        if let Some(k) = loc
-            .strip_prefix("scene-node=")
-            .or_else(|| loc.strip_prefix("aria-ref="))
-        {
-            return Some(k.to_string());
-        }
         return find_dom_node_by_selector(dom, loc).map(|did| dom.node_key(did));
     }
     if let (Some(x), Some(y)) = (

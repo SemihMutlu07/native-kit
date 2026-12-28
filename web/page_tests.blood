@@ -6,3 +6,18 @@ test "unambiguous locators and required action parameters" {
     }
     assert web.validate(std.json.Cursor.new(r#"{"action":"click","x":0,"y":1}"#))?.is_empty()
 }
+
+test "sceneId only qualifies a reference to one node" {
+    for bad in [
+        r#"{"action":"click","sceneId":"sc_1","locator":"button"}"#,
+        r#"{"action":"click","sceneId":"sc_1","x":0,"y":1}"#,
+        r#"{"action":"scroll","sceneId":"sc_1","deltaY":5}"#,
+        r#"{"action":"click","sceneId":"","locator":"scene-node=#b"}"#,
+    ] { assert web.validate(std.json.Cursor.new(bad))?.contains("sceneId") }
+    let long = "{\"action\":\"click\",\"locator\":\"scene-node=#b\",\"sceneId\":\"${"x".repeat(129)}\"}"
+    assert web.validate(std.json.Cursor.new(long))? == "Invalid sceneId"
+    for good in [
+        r#"{"action":"click","sceneId":"sc_1","locator":"scene-node=#b"}"#,
+        r#"{"action":"type","text":"a","sceneId":"wk_1","locator":"aria-ref=e1-0"}"#,
+    ] { assert web.validate(std.json.Cursor.new(good))?.is_empty() }
+}

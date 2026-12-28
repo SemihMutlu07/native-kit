@@ -11,19 +11,55 @@ pub(super) fn has_children(frame: &SceneFrame, id: usize) -> bool {
         .is_some_and(|child| child.parent == id as isize)
 }
 
+fn ancestors(frame: &SceneFrame, id: usize) -> impl Iterator<Item = usize> + '_ {
+    let parent = move |id: &usize| usize::try_from(frame.nodes[*id].parent).ok();
+    std::iter::successors(parent(&id), parent)
+}
+
+/// The widest part of the page that holds this node and no more nodes that read like it than
+/// its parent does. Rows of a list read alike, and this is the row: what tells the button of
+/// one from the button of the next. A node that reads like no other has none.
+fn surroundings(frame: &SceneFrame, id: usize) -> Option<usize> {
+    let target = &frame.nodes[id];
+    let mut alike = HashMap::new();
+    for (other, node) in frame.nodes.iter().enumerate() {
+        if node.tag == target.tag && node.role == target.role && node.name == target.name {
+            for at in ancestors(frame, other) {
+                *alike.entry(at).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut path = ancestors(frame, id).peekable();
+    let near = alike[path.peek()?];
+    let mut holder = None;
+    for at in path {
+        if alike[&at] != near {
+            return holder;
+        }
+        holder = Some(at);
+    }
+    None
+}
+
 pub(super) fn rows(frame: &SceneFrame) -> Vec<Value> {
     frame
         .nodes
         .iter()
         .map(|n| {
             let r = n.box_rect;
-            let name = if has_children(frame, n.id) && !n.interactive && n.text.is_none() {
+            // Text gathered from descendants is already in their own rows.
+            let gathered = has_children(frame, n.id) && n.text.is_none() && !n.labelled;
+            let name = if gathered && !n.interactive {
                 ""
             } else {
                 &n.name
             };
-            json!({"nodeKey":n.node_key,"tag":n.tag,"role":n.role,"name":name,
-            "box":[r.x,r.y,r.w,r.h],"interactive":n.interactive,"disabled":n.disabled})
+            let mut row = json!({"nodeKey":n.node_key,"tag":n.tag,"role":n.role,"name":name,
+            "box":[r.x,r.y,r.w,r.h],"interactive":n.interactive,"disabled":n.disabled});
+            if !n.state.is_empty() {
+                row["state"] = n.state.clone().into();
+            }
+            row
         })
         .collect()
 }
@@ -53,6 +89,10 @@ pub(super) fn delta(previous: &[Value], current: &[Value], limit: usize) -> Valu
                             patch[field] = value.clone();
                         }
                     }
+                    // An absent field reads as unchanged, so say when no state is left.
+                    if now.get("state").is_none() && old.get("state").is_some() {
+                        patch["state"] = json!({});
+                    }
                     changed.push(patch);
                 }
             }
@@ -72,6 +112,51 @@ pub(super) fn delta(previous: &[Value], current: &[Value], limit: usize) -> Valu
 }
 
 impl EngineState {
+    /// A page can put another item in a node it keeps. Before acting on a reference, check that
+    /// the node still reads as it did in the observation the caller chose it from. The box may
+    /// move. The whole name counts, even where a compact row leaves it to the children.
+    pub(super) fn check_target(
+        &self,
+        now: &SceneFrame,
+        seen: &str,
+        key: &str,
+    ) -> Result<(), Value> {
+        let stale = |message| Err(err("stale_target", message));
+        // A load or a close drops its tab's frames, so this one is from the same document.
+        let Some(old) = self.frame(seen).filter(|f| f.tab_id == now.tab_id) else {
+            return stale("Observation has expired or belongs to another document");
+        };
+        let place = |frame: &SceneFrame| frame.nodes.iter().position(|n| n.node_key == key);
+        let Some(seen_at) = place(old) else {
+            return stale("Target was not in that observation");
+        };
+        let Some(now_at) = place(now) else {
+            return stale("Missing or stale target");
+        };
+        let (before, after) = (&old.nodes[seen_at], &now.nodes[now_at]);
+        let same = before.tag == after.tag
+            && before.role == after.role
+            && before.name == after.name
+            && before.interactive == after.interactive
+            && before.disabled == after.disabled
+            && before.state == after.state;
+        if !same {
+            return stale("Target has changed since that observation");
+        }
+        // A list that hands a row to another item leaves its button reading as before.
+        let kept = surroundings(old, seen_at).is_none_or(|holder| {
+            let holder = &old.nodes[holder];
+            ancestors(now, now_at).any(|at| {
+                now.nodes[at].node_key == holder.node_key && now.nodes[at].name == holder.name
+            })
+        });
+        if kept {
+            Ok(())
+        } else {
+            stale("Target's surroundings have changed since that observation")
+        }
+    }
+
     pub(super) fn observation(&self, frame: &SceneFrame, args: &Value, limit: usize) -> Value {
         let mut result = if let Some(id) = args.get("sinceSceneId").and_then(Value::as_str) {
             let Some(old) = self.frame(id).filter(|f| f.tab_id == frame.tab_id) else {

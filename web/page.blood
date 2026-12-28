@@ -1,20 +1,27 @@
 namespace web
 
 /// Both scripts need current viewport coordinates, including after scrollIntoView.
+/// They keep state under a symbol: a page can name an element or a frame after any string
+/// property of the window, in every world.
 fn with_boxes(body: str) -> str {
     let boxes = r#"
+        // A form or a document answers a member name with the child of that name. Read past it.
+        const safe = node => !/Form|Document/.test(node[Symbol.toStringTag]) ? node : new Proxy(node, {get(node,key) {
+          const value = Reflect.get(Object.getPrototypeOf(node),key,node);
+          return typeof value==='function' ? value.bind(node) : value;
+        }});
         function boxOf(el, checkHit=false) {
-          let {x,y,width,height} = el.getBoundingClientRect();
+          let {x,y,width,height} = safe(el).getBoundingClientRect();
           for (;;) {
             if (checkHit) {
-              const hit = el.getRootNode().elementFromPoint(x+width/2,y+height/2);
-              if (!hit || !el.contains(hit)) throw Error('Target is covered or outside the viewport');
+              const hit = safe(safe(el).getRootNode()).elementFromPoint(x+width/2,y+height/2);
+              if (!hit || !safe(el).contains(hit)) throw Error('Target is covered or outside the viewport');
             }
-            const doc = el.ownerDocument;
+            const doc = safe(el).ownerDocument;
             if (doc===document) return {x,y,width,height};
-            const frame = doc.defaultView?.frameElement;
+            const frame = safe(doc).defaultView?.frameElement;
             if (!frame?.isConnected || frame.contentDocument!==doc) throw Error('Stale frame');
-            const win = frame.ownerDocument.defaultView, style = win.getComputedStyle(frame);
+            const win = safe(frame.ownerDocument).defaultView, style = win.getComputedStyle(frame);
             const left = x+frame.clientLeft+parseFloat(style.paddingLeft);
             const top = y+frame.clientTop+parseFloat(style.paddingTop);
             // Convert all corners through WebKit, including transforms on the frame's ancestors.
@@ -30,6 +37,16 @@ fn with_boxes(body: str) -> str {
         }
     "#
     "${boxes}${body}"
+}
+
+/// An expected refusal comes back as a value, so that its code reaches the caller.
+fn with_refusals(body: str) -> str {
+    "const refuse = (code,message) => { throw Object.assign(Error(message),{code}); };
+    try {${body}}
+    catch (e) {
+      if (e?.code==='stale_target' || e?.code==='operation_failed') return {error:e.message,code:e.code};
+      throw e;
+    }"
 }
 
 /// The automation scripts run in a private content world. Only the console hook,
@@ -80,72 +97,104 @@ pub fn script(name: str) -> str {
               performance.getEntriesByType('resource').every(r=>performance.now()-r.responseEnd>=300);
         "#,
         "preview_snapshot" => with_boxes(r#"
-            const roles = {a:'link',button:'button',textarea:'textbox',select:'combobox',
-              img:'img',nav:'navigation',main:'main',li:'listitem',ul:'list',ol:'list',
+            const roles = {__proto__:null,a:'link',button:'button',textarea:'textbox',select:'combobox',
+              img:'img',nav:'navigation',main:'main',article:'article',li:'listitem',ul:'list',ol:'list',
               h1:'heading',h2:'heading',h3:'heading',h4:'heading',h5:'heading',h6:'heading'};
             const input = {checkbox:'checkbox',radio:'radio',button:'button',submit:'button',range:'slider'};
-            const refs = globalThis.refs = new Map();
+            const refs = globalThis[Symbol.for('dormer.refs')] = new Map();
             const epoch = crypto.getRandomValues(new Uint32Array(1))[0];
             const interactiveElements = [], accessibilityTree = [];
             let budget = 5000;
             function visit(root,depth) {
               if (depth>16) return;
-              const walker = root.ownerDocument?.createTreeWalker(root,1) || root.createTreeWalker(root,1);
+              const walker = safe(safe(root).ownerDocument || root).createTreeWalker(root,1);
               for (let el; budget>0 && refs.size<300 && (el=walker.nextNode());) {
               budget--;
-              if (el.closest('[aria-hidden=true], [inert]')) continue;
-              if (el.shadowRoot) visit(el.shadowRoot,depth+1);
-              if (!el.getClientRects().length || getComputedStyle(el).visibility !== 'visible') continue;
-              if (el.localName==='iframe' && el.contentDocument) visit(el.contentDocument,depth+1);
-              const tag = el.localName;
-              const role = el.getAttribute('role') || (tag==='input' ? input[el.type]||'textbox' : roles[tag]);
-              const active = el.tabIndex>=0 || el.isContentEditable || el.hasAttribute('onclick') ||
+              const node = safe(el);
+              if (node.closest('[aria-hidden=true], [inert]')) continue;
+              if (node.shadowRoot) visit(node.shadowRoot,depth+1);
+              if (!node.getClientRects().length || getComputedStyle(el).visibility !== 'visible') continue;
+              if (node.localName==='iframe' && node.contentDocument) visit(node.contentDocument,depth+1);
+              const tag = node.localName;
+              const role = node.getAttribute('role') || (tag==='input' ? input[node.type]||'textbox' : roles[tag]);
+              const active = node.tabIndex>=0 || node.isContentEditable || node.hasAttribute('onclick') ||
                 ['button','link','textbox','radio','checkbox','combobox','slider'].includes(role);
               if (!role && !active) continue;
-              const label = (el.getAttribute('aria-labelledby') || '').split(/\s+/)
-                .map(id => root.getElementById(id)?.textContent).join(' ').trim();
-              const name = (label || el.getAttribute('aria-label') || el.labels?.[0]?.innerText ||
-                el.alt || el.innerText || el.placeholder || el.title || '').trim().slice(0,256);
+              // A field is named by its hint, never by what it holds. A button input says its value.
+              const own = tag==='select' ? '' : tag==='input' && /^(button|submit|reset)$/.test(node.type) ? node.value : node.innerText;
+              // A label that is not shown has no rendered text, and its raw text would hold a text area's value.
+              const words = el => !el ? '' : !safe(el).getClientRects().length &&
+                (safe(el).localName==='textarea' || safe(el).querySelector('textarea')) ? '' : safe(el).innerText ?? safe(el).textContent ?? '';
+              const label = (node.getAttribute('aria-labelledby') || '').split(/\s+/).slice(0,32)
+                .map(id => words(safe(root).getElementById(id))).join(' ').trim();
+              const name = (label || node.getAttribute('aria-label') || words(node.labels?.[0]) ||
+                node.alt || own || node.placeholder || node.title || '').slice(0,4096).replace(/\s+/g,' ').trim().slice(0,256).toWellFormed();
               const ref = 'e'+epoch+'-'+refs.size;
               refs.set(ref,el);
-              const node = {ref,box:boxOf(el),role:role||'generic',name,disabled:el.matches(':disabled'),tag};
-              accessibilityTree.push(node);
-              if (active) interactiveElements.push({...node,mark:interactiveElements.length+1,locator:'aria-ref='+ref});
+              const entry = {ref,box:boxOf(el),role:(role||'generic').slice(0,256).toWellFormed(),name,disabled:node.matches(':disabled'),tag:tag.slice(0,256)};
+              accessibilityTree.push(entry);
+              if (active) interactiveElements.push({...entry,mark:interactiveElements.length+1,locator:'aria-ref='+ref});
               }
             }
             visit(document,0);
-            return {visibleText:(document.body?.innerText||'').slice(0,20000),
-              dom:document.documentElement.outerHTML.slice(0,64000),interactiveElements,accessibilityTree};
+            const page = safe(document);
+            // Half a surrogate pair, from the page or from a cut, would not survive as JSON.
+            return {visibleText:(page.body?.innerText||'').slice(0,20000).toWellFormed(),
+              dom:page.documentElement.outerHTML.slice(0,64000).toWellFormed(),interactiveElements,accessibilityTree};
         "#),
-        "preview_act" => with_boxes(r#"
-            const {locator,x,y,action,text,clear,deltaX=0,deltaY=0} = options;
-            const ref = locator?.startsWith('aria-ref=') ? globalThis.refs?.get(locator.slice(9)) : null;
-            const resolve = () => locator?.startsWith('aria-ref=') ? ref :
-              locator ? document.querySelector(locator) : x!=null ? document.elementFromPoint(x,y) :
-              action==='scroll' ? window : document.activeElement;
+        "preview_act" => with_refusals(with_boxes(r#"
+            const {locator,x,y,action,text,clear,observed,deltaX=0,deltaY=0} = options;
+            // A reference names one element that an earlier call returned. Linux has no scene keys, so there
+            // each scene-node= is stale.
+            const [,kind,held] = /^(aria-ref|scene-node)=(.*)$/s.exec(locator??'') || [];
+            const scene = globalThis[Symbol.for('dormer.scene')];
+            const referred = kind==='aria-ref' ? globalThis[Symbol.for('dormer.refs')]?.get(held) : scene?.elements.get(held)?.deref();
+            const resolve = () => kind ? referred :
+              locator ? safe(document).querySelector(locator) : x!=null ? safe(document).elementFromPoint(x,y) :
+              action==='scroll' ? window : safe(document).activeElement;
+            // An element in a frame stays connected to the frame's document when the frame goes.
+            function onPage(target) {
+              const doc = safe(target).ownerDocument;
+              if (!safe(target).isConnected || doc===document) return safe(target).isConnected;
+              const frame = safe(doc).defaultView?.frameElement;
+              return frame?.contentDocument===doc && onPage(frame);
+            }
             // WebKit can queue this script behind page work. Only spend the time left at dispatch.
             const end = performance.now() + (options.deadlineMs - Date.now());
             let el = resolve();
-            while (!el && !locator?.startsWith('aria-ref=') && performance.now()<end-150) {
+            while (!el && !kind && performance.now()<end-150) {
               await new Promise(done=>setTimeout(done,30)); el = resolve();
             }
-            function checkTarget() {
+            // Once we have moved focus, a control may have opened or been selected because of it. That is
+            // still the target. Another name or role is not.
+            function checkTarget(focused=false) {
               if (performance.now()>=end) throw Error('Input timed out');
-              if (!el || el.isConnected===false || el.matches?.(':disabled')) throw Error('Missing, stale or disabled target');
+              if (el===window) return;
+              const missing = !el || !onPage(el);
+              if (options.sceneId && (!observed || observed.documentId!==scene?.documentId))
+                refuse('stale_target','Observation has expired or belongs to another document');
+              const shown = options.sceneId && !missing && scene.look(el);
+              if (kind && (missing || (options.sceneId && !shown))) refuse('stale_target','Missing or stale target');
+              if (shown && !scene.same(el,shown,observed.node,focused)) refuse('stale_target','Target has changed since that observation');
+              // A list that hands a row to another item leaves its button reading as before.
+              const holder = shown && observed.holder && scene.elements.get(observed.holder.nodeKey)?.deref();
+              if (shown && observed.holder && !(holder && safe(holder).contains(el) && scene.nameOf(holder).name===observed.holder.name))
+                refuse('stale_target',"Target's surroundings have changed since that observation");
+              if (missing || safe(el).matches(':disabled')) refuse('operation_failed','Missing, stale or disabled target');
             }
             // WebKitGTK moves DOM focus without firing the focus event, so onfocus handlers never run.
             // Focus as usual, and fire focus ourselves only when the engine did not.
             async function focusElement(target) {
-              const root = target.getRootNode();
-              const isActive = () => root.activeElement===target || target.ownerDocument.activeElement===target;
+              const field = safe(target), doc = safe(field.ownerDocument), root = safe(field.getRootNode());
+              const isActive = () => root.activeElement===target || doc.activeElement===target;
               // Focusing the element that already has focus fires no focus event, so none is added.
-              if (isActive()) { target.focus(); return; }
+              if (isActive()) { field.focus(); return; }
               let fired = false;
-              const win = target.ownerDocument.defaultView;
+              const win = doc.defaultView;
               const seen = e => { if (e.composedPath()[0]===target) fired = true; };
               win.addEventListener('focus', seen, true);
               try {
-                target.focus();
+                field.focus();
                 // WebKit can deliver focus after focus() returns. Only wait if focus moved.
                 const until = Math.min(end, performance.now()+250);
                 while (!fired && isActive() && performance.now()<until)
@@ -154,23 +203,24 @@ pub fn script(name: str) -> str {
                 win.removeEventListener('focus', seen, true);
               }
               if (!fired && isActive()) {
-                checkTarget();
-                target.dispatchEvent(new FocusEvent('focus'));
+                checkTarget(true);
+                field.dispatchEvent(new FocusEvent('focus'));
               }
             }
             checkTarget();
+            const node = safe(el);
             if (action==='select_option') {
-              if (el.tagName!=='SELECT') throw Error('Expected select');
-              const index = [...el.options].findIndex(o=>o.value===options.value && !o.matches(':disabled'));
+              if (node.tagName!=='SELECT') throw Error('Expected select');
+              const index = [...node.options].findIndex(o=>o.value===options.value && !o.matches(':disabled'));
               if (index<0) throw Error('Missing option');
-              el.selectedIndex=index;
-              for (const name of ['input','change']) el.dispatchEvent(new Event(name,{bubbles:true}));
+              node.selectedIndex=index;
+              for (const name of ['input','change']) node.dispatchEvent(new Event(name,{bubbles:true}));
               return true;
             }
-            if (action==='upload_file' && (el.tagName!=='INPUT' || el.type!=='file' || el.ownerDocument!==document))
+            if (action==='upload_file' && (node.tagName!=='INPUT' || node.type!=='file' || node.ownerDocument!==document))
               throw Error('Expected a main document file input');
             if (options.native && action!=='type') {
-              const reveal = () => el.scrollIntoView({block:'nearest',behavior:'instant'});
+              const reveal = () => node.scrollIntoView({block:'nearest',behavior:'instant'});
               const before = locator && boxOf(el);
               if (locator) reveal();
               const after = locator && boxOf(el);
@@ -186,13 +236,13 @@ pub fn script(name: str) -> str {
                 if (locator) reveal();
               }
               if (action==='press_key' && locator) await focusElement(el);
-              checkTarget();
+              checkTarget(action==='press_key');
               const r = el===window ? {x:0,y:0,width:innerWidth,height:innerHeight} :
                 boxOf(el,locator && action!=='press_key');
               if (locator && (!r.width || !r.height)) throw Error('Target has no visible box');
               const waitForMouseUp = action==='click' || action==='double_click';
               if (waitForMouseUp) {
-                const doc = el.ownerDocument;
+                const doc = safe(node.ownerDocument);
                 globalThis.dormerMouseUp = new Promise(resolve=>{
                   function finish() {
                     doc.removeEventListener('mouseup',released,true);
@@ -209,37 +259,37 @@ pub fn script(name: str) -> str {
               return {waitForMouseUp,x:x??(r.x+r.width/2),y:y??(r.y+r.height/2)};
             }
             if (action==='hover') for (const name of ['mouseover','mouseenter','mousemove'])
-              el.dispatchEvent(new MouseEvent(name,{bubbles:true}));
+              node.dispatchEvent(new MouseEvent(name,{bubbles:true}));
             if (action==='double_click') {
-              el.click(); el.click(); el.dispatchEvent(new MouseEvent('dblclick',{detail:2,bubbles:true}));
+              node.click(); node.click(); node.dispatchEvent(new MouseEvent('dblclick',{detail:2,bubbles:true}));
             }
-            if (action==='right_click') el.dispatchEvent(new MouseEvent('contextmenu',{button:2,bubbles:true,cancelable:true}));
+            if (action==='right_click') node.dispatchEvent(new MouseEvent('contextmenu',{button:2,bubbles:true,cancelable:true}));
             // A locator with no distance asks for that element to be brought into view.
             if (action==='scroll') {
-              if (locator && !deltaX && !deltaY) el.scrollIntoView({block:'nearest',behavior:'instant'});
-              else el.scrollBy({left:deltaX,top:deltaY,behavior:'instant'});
+              if (locator && !deltaX && !deltaY) node.scrollIntoView({block:'nearest',behavior:'instant'});
+              else node.scrollBy({left:deltaX,top:deltaY,behavior:'instant'});
             }
             if (action==='click') {
-              el.scrollIntoView({block:'nearest'});
+              node.scrollIntoView({block:'nearest'});
               await focusElement(el);
-              checkTarget();
-              el.click();
+              checkTarget(true);
+              node.click();
             }
             if (action==='type') {
               await focusElement(el);
-              checkTarget();
-              if (el.isContentEditable) el.textContent = (clear?'':el.textContent)+text;
+              checkTarget(true);
+              if (node.isContentEditable) node.textContent = (clear?'':node.textContent)+text;
               else {
-                if (el.readOnly || !['INPUT','TEXTAREA'].includes(el.tagName) || el.type==='file')
+                if (node.readOnly || !['INPUT','TEXTAREA'].includes(node.tagName) || node.type==='file')
                   throw Error('Expected editable target');
                 const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set;
-                setter.call(el,(clear?'':el.value)+text);
+                setter.call(el,(clear?'':node.value)+text);
               }
-              el.dispatchEvent(new InputEvent('input',{bubbles:true,data:text,inputType:'insertText'}));
-              el.dispatchEvent(new Event('change',{bubbles:true}));
+              node.dispatchEvent(new InputEvent('input',{bubbles:true,data:text,inputType:'insertText'}));
+              node.dispatchEvent(new Event('change',{bubbles:true}));
             }
             return true;
-        "#),
+        "#)),
         "preview_send" => r#"return dispatchEvent(new CustomEvent('native-message',{detail:options.message}));"#,
         "preview_trace" => r#"
             const events = performance.getEntriesByType('resource').slice(-200).map(e=>({
@@ -269,6 +319,12 @@ pub fn validate(a: std.json.Cursor) -> str fails { std.json.Bad } {
     let point = a.get_field("x")?.is_some()
     let locator = a.get_field("locator")?.is_some()
     if point != a.get_field("y")?.is_some() || (point && locator) { return "Pass a locator or both x and y" }
+    if a.get_field("sceneId")?.is_some() {
+        let scene = a.str_or("sceneId", "")?
+        if scene.is_empty() || scene.len() > 128 { return "Invalid sceneId" }
+        let target = a.str_or("locator", "")?
+        if !target.starts_with("scene-node=") && !target.starts_with("aria-ref=") { return "sceneId requires a scene-node= or aria-ref= locator" }
+    }
     let action = a.str_or("action", "none")?
     match action {
         "none" => if a.get_field("action")?.is_some() { "Invalid action" } else { "" },

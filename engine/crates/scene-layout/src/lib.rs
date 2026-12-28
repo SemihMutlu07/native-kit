@@ -13,8 +13,8 @@ use css::{
 };
 use dom::{DomArena, NodeId, NodeKind};
 use scene_ir::{
-    compute_occlusion, contrast_over_samples, ClockMode, DisplayItem, DisplayList, Rect, Rgba,
-    SceneFrame, SceneNode, TextMetrics, Viewport,
+    compute_occlusion, contrast_over_samples, ClockMode, DisplayItem, DisplayList, NodeState, Rect,
+    Rgba, SceneFrame, SceneNode, TextMetrics, Viewport,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -538,19 +538,7 @@ fn flow_text(source: &str, style: &ComputedStyle) -> String {
 fn control_text(dom: &DomArena, id: NodeId) -> (String, bool) {
     if dom.tag_name(id) == Some("select") {
         // ponytail: reads the markup. A choice made by script or by the user is not shown.
-        let options = || {
-            let nested = |c: &NodeId| dom.nodes[*c].children.clone();
-            let children = &dom.nodes[id].children;
-            let all = children
-                .iter()
-                .copied()
-                .chain(children.iter().flat_map(nested));
-            all.filter(|c| dom.tag_name(*c) == Some("option"))
-        };
-        let chosen = options().find(|c| dom.attr(*c, "selected").is_some());
-        let text = chosen
-            .or_else(|| options().next())
-            .map(|c| dom.text_content(c));
+        let text = chosen_option(dom, &select_options(dom, id)).map(|c| dom.text_content(c));
         return (text.unwrap_or_default().trim().to_owned(), false);
     }
     match dom.attr(id, "value").filter(|v| !v.is_empty()) {
@@ -558,6 +546,81 @@ fn control_text(dom: &DomArena, id: NodeId) -> (String, bool) {
         Some(value) => (value.to_owned(), false),
         None => (dom.attr(id, "placeholder").unwrap_or("").to_owned(), true),
     }
+}
+
+fn select_options(dom: &DomArena, select: NodeId) -> Vec<NodeId> {
+    let children = &dom.nodes[select].children;
+    let nested = children.iter().flat_map(|&c| &dom.nodes[c].children);
+    let all = children.iter().chain(nested).copied();
+    all.filter(|&c| dom.tag_name(c) == Some("option")).collect()
+}
+
+fn chosen_option(dom: &DomArena, options: &[NodeId]) -> Option<NodeId> {
+    let mut marked = options
+        .iter()
+        .filter(|c| dom.attr(**c, "selected").is_some());
+    marked.next().or(options.first()).copied()
+}
+
+/// What the page says about a control, never what is typed in it. Scene keeps `checked` and
+/// `value` as attributes, so these are what a script reads back. A property with no
+/// attribute, such as `indeterminate`, never gets here and is left out. So is a choice marked
+/// in two places at once: Scene does not clear the older mark, and cannot tell which is it.
+fn node_state(dom: &DomArena, id: NodeId) -> NodeState {
+    let aria = |name, mixed: bool| {
+        let value = dom.attr(id, name)?.to_ascii_lowercase();
+        match value.as_str() {
+            "true" => Some(true.into()),
+            "false" => Some(false.into()),
+            "mixed" if mixed => Some("mixed".into()),
+            _ => None,
+        }
+    };
+    let tag = dom.tag_name(id).unwrap_or("");
+    let kind = dom.attr(id, "type").unwrap_or("").to_ascii_lowercase();
+    let toggle = tag == "input" && matches!(kind.as_str(), "checkbox" | "radio");
+    let written = |id| dom.attr(id, "value").map(|value| !value.is_empty());
+    let filled = match tag {
+        "textarea" => Some(!dom.text_content(id).is_empty()),
+        // A list box has no single value.
+        "select" if dom.attr(id, "multiple").is_none() => written(id).or_else(|| {
+            let options = select_options(dom, id);
+            let marked = |c: &&NodeId| dom.attr(**c, "selected").is_some();
+            let value = |c| written(c).unwrap_or_else(|| !dom.text_content(c).trim().is_empty());
+            (options.iter().filter(marked).count() < 2)
+                .then(|| chosen_option(dom, &options).is_some_and(value))
+        }),
+        "input" => (!matches!(
+            kind.as_str(),
+            "checkbox"
+                | "radio"
+                | "button"
+                | "submit"
+                | "reset"
+                | "image"
+                | "hidden"
+                | "file"
+                | "range"
+                | "color"
+        ))
+        .then(|| written(id).unwrap_or(false)),
+        _ => None,
+    };
+    [
+        ("expanded", aria("aria-expanded", false)),
+        ("pressed", aria("aria-pressed", true)),
+        (
+            "checked",
+            aria("aria-checked", true).or_else(|| {
+                (toggle && !dom.shares_choice(id)).then(|| dom.attr(id, "checked").is_some().into())
+            }),
+        ),
+        ("selected", aria("aria-selected", false)),
+        ("filled", filled.map(Into::into)),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some((name.to_owned(), value?)))
+    .collect()
 }
 
 fn direct_inline_text(dom: &DomArena, id: NodeId, style: &ComputedStyle) -> String {
@@ -1491,16 +1554,28 @@ fn emit_node(
     });
     let (role, interactive, focusable) = element_role(dom, id);
     let interactive = interactive && !style.disabled;
-    let label = dom
-        .accessible_label(id)
+    let written = dom.accessible_label(id);
+    let labelled = written.is_some();
+    // A field is named by its label or its hint, never by what it holds. A button input says its value.
+    let hint = |name| dom.attr(id, name).filter(|hint| !hint.trim().is_empty());
+    let holds_value = matches!(tag.as_str(), "textarea" | "select")
+        || tag == "input" && !matches!(dom.attr(id, "type"), Some("button" | "submit" | "reset"));
+    let label = written
         .or_else(|| {
-            if !direct_text.trim().is_empty() {
+            if holds_value {
+                Some(hint("placeholder").unwrap_or_default().to_owned())
+            } else if !direct_text.trim().is_empty() {
                 Some(direct_text.split_whitespace().collect::<Vec<_>>().join(" "))
             } else {
                 None
             }
         })
         .unwrap_or_else(|| dom.visible_text(id));
+    let label = if label.trim().is_empty() {
+        hint("title").unwrap_or_default().trim().to_owned()
+    } else {
+        label
+    };
     let opaque = alpha >= 1.0
         && style
             .background_gradient
@@ -1525,6 +1600,8 @@ fn emit_node(
         tag,
         role,
         name: label.chars().take(256).collect(),
+        labelled,
+        state: node_state(dom, id),
         box_rect: rect,
         clip,
         paint_order: scene_id,
@@ -2445,16 +2522,79 @@ mod tests {
         let ids = dom.collect_tags("div");
         assert_eq!(dom.node_key(ids[0]), "#x");
         assert_ne!(dom.node_key(ids[0]), dom.node_key(ids[1]));
+        // The first owner keeps its key when the ID changes hands.
         dom.remove_attr(ids[0], "id");
-        assert_eq!(dom.node_key(ids[1]), "#x");
+        dom.issue_keys();
+        assert_eq!(dom.node_key(ids[0]), "#x");
+        assert_eq!(dom.node_key(ids[1]), "html[0]>body[0]>div[1]");
         dom.set_attr(ids[0], "id", "x");
-        assert_ne!(dom.node_key(ids[0]), dom.node_key(ids[1]));
         let mut state = TransitionState::default();
         let a = frame_at(&dom, 0.0, &mut state);
         dom.set_attr(ids[0], "style", "width:51px");
         let b = frame_at(&dom, 1.0, &mut state);
         let diff = scene_ir::diff_frames(&a, &b, None);
         assert_eq!(diff.resized[0].node_key, "#x");
+    }
+
+    #[test]
+    fn a_key_the_page_guessed_is_not_issued_twice() {
+        let mut dom = DomArena::parse_html("<p id=b></p>");
+        let body = dom.find_first_tag("body").unwrap();
+        let mut seen = std::collections::HashSet::from([dom.node_key(dom.nodes[body].children[0])]);
+        let mut next = 0;
+        for round in 0..20 {
+            let old = dom.detach_children(body);
+            let markup = format!("<p id='b~{next}'></p><p id=b></p>");
+            dom.replace_children_from_html(body, &markup).unwrap();
+            old.into_iter().for_each(|id| dom.discard(id));
+            dom.issue_keys();
+            for &id in &dom.nodes[body].children {
+                let key = dom.node_key(id);
+                assert!(!key.is_empty() && seen.insert(key.clone()), "{key}");
+            }
+            let key = dom.node_key(dom.nodes[body].children[1]);
+            let serial: u64 = key.rsplit('~').next().unwrap().parse().unwrap();
+            // Two elements a round, so the page can work out the next serial and take that name.
+            assert_eq!(key.starts_with('~'), round > 0, "{key}");
+            next = serial + 2;
+        }
+    }
+
+    #[test]
+    fn issued_keys_stay_unique_and_bounded_past_the_cap() {
+        let mut dom = DomArena::parse_html("");
+        let body = dom.find_first_tag("body").unwrap();
+        let row = "<p id=a></p>".repeat(500);
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..40 {
+            dom.replace_children_from_html(body, &row).unwrap();
+            dom.issue_keys();
+            for &id in &dom.nodes[body].children {
+                assert!(seen.insert(dom.node_key(id)));
+            }
+        }
+        let last = dom.node_key(*dom.nodes[body].children.last().unwrap());
+        assert!(last.starts_with('~'), "{last}");
+        // A readable key issued before the cap stays with its node.
+        assert_eq!(dom.node_key(body), "html[0]>body[0]");
+    }
+
+    #[test]
+    fn paths_too_long_to_read_still_name_one_node() {
+        let tag = "x".repeat(300);
+        let dom = DomArena::parse_html(&format!("<{tag}><{tag}><{tag}><{tag}><{tag}>"));
+        let keys: Vec<_> = dom
+            .collect_tags(&tag)
+            .iter()
+            .map(|&id| dom.node_key(id))
+            .collect();
+        assert_eq!(keys.len(), 5);
+        assert!(keys.iter().all(|key| key.len() <= 1100));
+        assert!(keys[4].contains("node["), "{}", keys[4]);
+        assert_eq!(
+            std::collections::HashSet::<&String>::from_iter(&keys).len(),
+            5
+        );
     }
 
     #[test]

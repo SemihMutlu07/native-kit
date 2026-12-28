@@ -901,3 +901,580 @@ fn scrolling_into_view_leaves_what_cannot_scroll() {
     assert_eq!(moved["value"], true, "{moved}");
     assert!(moved["scrolled"].is_null());
 }
+
+fn keys(e: &mut EngineState, tab: &str) -> Vec<String> {
+    let frame = e.call("scene_query", &json!({"tabId":tab,"maxNodes":5000}));
+    let nodes = frame["nodes"].as_array().unwrap().iter();
+    nodes
+        .map(|n| n["nodeKey"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn key(e: &mut EngineState, selector: &str) -> String {
+    node(e, selector)["nodeKey"].as_str().unwrap().to_owned()
+}
+
+/// Click by reference and return what the page says was hit.
+fn hit(e: &mut EngineState, key: &str) -> Value {
+    turns(e, &["window.hit = null"]);
+    let locator = format!("scene-node={key}");
+    let acted = e.call("preview_act", &json!({"action":"click","locator":locator}));
+    let seen = turns(e, &["return window.hit"]);
+    assert_eq!(acted["error"].is_null(), !seen.is_null(), "{key}: {acted}");
+    seen
+}
+
+const HITS: &str =
+    "document.body.addEventListener('click', e => window.hit = e.target.textContent)";
+
+#[test]
+fn a_replaced_node_takes_its_key_with_it() {
+    let new = "const n = document.createElement('button'); n.id = 'b'; n.textContent = 'New';";
+    for (markup, old, change) in [
+        (
+            "<button id=b>Old</button>",
+            "#b",
+            "document.getElementById('b').replaceWith(n)",
+        ),
+        (
+            "<button id=b>Old</button>",
+            "#b",
+            "document.body.innerHTML = '<button id=b>New</button>'",
+        ),
+        (
+            "<button>Old</button>",
+            "html[0]>body[0]>button[0]",
+            "n.id = ''; document.body.firstChild.replaceWith(n)",
+        ),
+    ] {
+        let mut e = page_with(markup);
+        turns(&mut e, &[HITS]);
+        assert_eq!(key(&mut e, "button"), old);
+        assert_eq!(hit(&mut e, old), "Old");
+        turns(&mut e, &[&format!("{new} {change}")]);
+        let fresh = key(&mut e, "button");
+        assert!(fresh.starts_with(&format!("{old}~")), "{fresh}");
+        assert_eq!(hit(&mut e, old), Value::Null, "{change}");
+        assert_eq!(hit(&mut e, &fresh), "New", "{change}");
+        // A CSS locator means whatever matches now.
+        assert!(
+            e.call("preview_act", &json!({"action":"click","locator":"button"}))["error"].is_null()
+        );
+        // The second node is gone too, and its key is not handed on either.
+        turns(
+            &mut e,
+            &["document.body.innerHTML = '<button id=b>Third</button>'"],
+        );
+        assert!(![old, &fresh].contains(&key(&mut e, "button").as_str()));
+    }
+}
+
+#[test]
+fn a_key_stays_with_its_node_until_it_leaves() {
+    let changes = [
+        "document.body.prepend(document.createElement('button'))",
+        "document.body.prepend(document.body.children[2])",
+        "K.id = 'renamed'",
+        "K.removeAttribute('id')",
+        "const s = document.createElement('section'); document.body.append(s); s.append(K)",
+        "K.remove(); document.body.append(K)",
+        "document.body.replaceChildren(K)",
+    ];
+    for id in ["", "id=k"] {
+        let mut e = page_with(&format!(
+            "<button>One</button><button {id}>Two</button><button>Three</button>"
+        ));
+        turns(&mut e, &[HITS, "globalThis.K = document.body.children[1]"]);
+        let held = keys(&mut e, "default")[2].clone();
+        for change in changes {
+            turns(&mut e, &[change]);
+            assert_eq!(hit(&mut e, &held), "Two", "{id}: {change}");
+        }
+        // Out for a whole turn. The engine dropped the node, so the element comes back as a new one.
+        turns(&mut e, &["K.remove()"]);
+        assert_eq!(hit(&mut e, &held), Value::Null);
+        turns(&mut e, &["document.body.append(K)"]);
+        assert_eq!(hit(&mut e, &held), Value::Null);
+        assert_eq!(
+            e.call("preview_act", &json!({"action":"click","locator":"button"}))["value"],
+            true
+        );
+    }
+}
+
+#[test]
+fn a_page_cannot_forge_a_key() {
+    let mut e = page_with("");
+    let long = "x".repeat(2000);
+    let mut names: Vec<String> = [
+        "b",
+        "b~2",
+        "~5",
+        "a\"b",
+        "p>q",
+        "a',\"nodeKey\":\"#b",
+        "é\u{1}",
+    ]
+    .map(String::from)
+    .to_vec();
+    names.push(long);
+    names.extend((0..12).map(|n| format!("b~{n}")));
+    let build = format!(
+        "document.body.replaceChildren(...{}.map((id, i) => {{
+            const n = document.createElement('button'); n.id = id; n.textContent = i; return n; }}))",
+        json!(names)
+    );
+    let mut seen = std::collections::HashSet::new();
+    turns(&mut e, &[HITS]);
+    for round in 0..3 {
+        turns(&mut e, &[&build]);
+        let now: Vec<_> = keys(&mut e, "default").split_off(1);
+        assert_eq!(now.len(), names.len());
+        for key in &now {
+            assert!(
+                key.len() < 1100 && seen.insert(key.clone()),
+                "{round}: {key}"
+            );
+        }
+        for i in [0, 1, 2, 3, 4, 5, 6, 7, 19] {
+            assert_eq!(hit(&mut e, &now[i]), i.to_string(), "{}", now[i]);
+        }
+    }
+    let first = names.iter().take(7).map(|name| format!("#{name}"));
+    assert!(first.into_iter().all(|key| seen.contains(&key)));
+}
+
+#[test]
+fn replay_reissues_the_same_keys() {
+    let mut e = page_with("<button id=b>A</button><div id=list style='height:50px;overflow:auto'><p style='height:400px'></p><button id=go>Go</button></div>");
+    turns(
+        &mut e,
+        &[
+            HITS,
+            "const n = document.createElement('button'); n.id = 'b'; n.textContent = 'B'; document.getElementById('b').replaceWith(n)",
+            "const l = document.getElementById('list'); l.outer = l.cloneNode(true); l.replaceWith(l.outer)",
+            "document.body.prepend(document.createElement('button'))",
+        ],
+    );
+    let state = |e: &mut EngineState, tab: &str| {
+        let hash = e.call("scene_query", &json!({"tabId":tab}))["contentHash"].clone();
+        (keys(e, tab), hash)
+    };
+    // Recorded steps that name reissued keys.
+    let fresh = key(&mut e, "#b");
+    assert_ne!(fresh, "#b");
+    assert_eq!(hit(&mut e, &fresh), "B");
+    let go = format!("aria-ref={}", key(&mut e, "#go"));
+    let shown = e.call("preview_act", &json!({"action":"scroll","locator":go}));
+    assert_eq!(shown["scrolled"], 1, "{shown}");
+    let tip = state(&mut e, "default");
+    let last = e.call("scene_timeline", &json!({}))["lastStep"]
+        .as_u64()
+        .unwrap();
+    assert!(e.call("tab_fork", &json!({"newTabId":"copy"}))["error"].is_null());
+    assert_eq!(state(&mut e, "copy"), tip);
+    for step in 0..=last {
+        assert!(e.call("scene_seek", &json!({"step":step}))["error"].is_null());
+        let tab = format!("at{step}");
+        let forked = e.call("tab_fork", &json!({"newTabId":tab,"step":step}));
+        assert!(forked["error"].is_null(), "{forked}");
+        assert_eq!(state(&mut e, "default"), state(&mut e, &tab), "{step}");
+        e.call("preview_close", &json!({"tabId":tab}));
+    }
+    assert_eq!(state(&mut e, "default"), tip);
+    // New nodes after the fork get the same keys on both sides, and never an old one.
+    for tab in ["default", "copy"] {
+        let add =
+            json!({"tabId":tab,"expression":"document.body.innerHTML = '<button id=b>C</button>'"});
+        assert!(e.call("preview_evaluate", &add)["error"].is_null());
+    }
+    assert_eq!(state(&mut e, "default"), state(&mut e, "copy"));
+    assert!(!tip.0.contains(&key(&mut e, "#b")));
+}
+
+fn row(frame: &Value, field: &str, key: &str) -> Value {
+    let rows = frame[field].as_array().unwrap();
+    let found = rows.iter().find(|n| n["nodeKey"] == key).cloned();
+    found.unwrap_or(Value::Null)
+}
+
+#[test]
+fn compact_rows_keep_a_name_the_page_wrote() {
+    let mut e = page_with(
+        "<nav id=nav aria-label=Primary><a href='#x'>Home</a></nav>\
+         <section id=section aria-labelledby=title><h2 id=title><b>Team</b></h2></section>\
+         <label for=save>Keep it</label><button id=save disabled><i>Save</i></button>\
+         <ul id=list aria-label=' '><li>One</li></ul><div id=plain><p>Text</p></div>",
+    );
+    let frame = e.call("scene_query", &json!({"compact":true}));
+    for (key, name) in [
+        ("#nav", "Primary"),
+        ("#section", "Team"),
+        ("#save", "Keep it"),
+        // Gathered from descendants, whose own rows carry it.
+        ("#list", ""),
+        ("#plain", ""),
+    ] {
+        assert_eq!(row(&frame, "nodes", key)["name"], name, "{key}");
+    }
+}
+
+#[test]
+fn rows_state_only_what_the_page_says() {
+    for (markup, state) in [
+        ("<button id=t>x</button>", json!(null)),
+        ("<button id=t aria-expanded=false>x</button>", json!({"expanded":false})),
+        ("<button id=t aria-expanded=TRUE>x</button>", json!({"expanded":true})),
+        ("<button id=t aria-expanded=mixed aria-pressed=undefined>x</button>", json!(null)),
+        ("<button id=t aria-pressed=mixed>x</button>", json!({"pressed":"mixed"})),
+        ("<div id=t role=tab aria-selected=true>x</div>", json!({"selected":true})),
+        ("<div id=t role=checkbox aria-checked=mixed>x</div>", json!({"checked":"mixed"})),
+        ("<input id=t type=checkbox>", json!({"checked":false})),
+        ("<input id=t type=Radio checked>", json!({"checked":true})),
+        ("<input id=t type=checkbox checked aria-checked=mixed>", json!({"checked":"mixed"})),
+        ("<input id=t>", json!({"filled":false})),
+        ("<input id=t type=email value='a@b'>", json!({"filled":true})),
+        ("<input id=t type=password value=private>", json!({"filled":true})),
+        ("<input id=t placeholder=Name value=''>", json!({"filled":false})),
+        ("<input id=t type=submit value=Go>", json!(null)),
+        ("<input id=t type=range value=5>", json!(null)),
+        ("<input id=t type=file>", json!(null)),
+        ("<textarea id=t></textarea>", json!({"filled":false})),
+        ("<textarea id=t>private</textarea>", json!({"filled":true})),
+        ("<select id=t><option value=''>Pick</option><option>private</option></select>", json!({"filled":false})),
+        ("<select id=t><option value=''>Pick</option><optgroup><option selected>private</option></optgroup></select>", json!({"filled":true})),
+        // Marked twice, so which one a browser would keep is not known here.
+        (
+            "<input type=radio name=r checked><input id=t type=radio name=r checked>",
+            json!(null),
+        ),
+        (
+            "<input type=radio name=r checked><input id=t type=radio name=r>",
+            json!({"checked":false}),
+        ),
+        (
+            "<select id=t><option value='' selected>Pick</option><option selected>private</option></select>",
+            json!(null),
+        ),
+        // A list box has no single value.
+        ("<select id=t multiple><option>private</option></select>", json!(null)),
+    ] {
+        let mut e = page_with(markup);
+        let compact = e.call("scene_query", &json!({"compact":true}));
+        let full = node(&mut e, "#t");
+        for seen in [row(&compact, "nodes", "#t"), full] {
+            assert_eq!(seen["nodeKey"], "#t", "{markup}");
+            assert_eq!(seen["state"], state, "{markup}: {seen}");
+            assert_eq!(seen.get("state").is_some(), !state.is_null(), "{markup}");
+        }
+    }
+}
+
+#[test]
+fn a_state_change_reaches_the_patch_without_moving_anything() {
+    for (markup, change, state) in [
+        ("<button id=t aria-expanded=false>x</button>", "t.setAttribute('aria-expanded', 'true')", json!({"expanded":true})),
+        ("<button id=t>x</button>", "t.setAttribute('aria-pressed', 'mixed')", json!({"pressed":"mixed"})),
+        ("<div id=t aria-selected=true>x</div>", "t.setAttribute('aria-selected', 'false')", json!({"selected":false})),
+        ("<input id=t type=checkbox>", "t.checked = true", json!({"checked":true})),
+        ("<input id=t type=radio checked>", "t.checked = false", json!({"checked":false})),
+        ("<input id=t placeholder=a>", "t.value = 'a'", json!({"filled":true})),
+        ("<textarea id=t aria-label=Note style='height:40px'>a</textarea>", "t.value = ''", json!({"filled":false})),
+        ("<select id=t style='width:90px'><option value=''>a</option><option value=2>a</option></select>", "t.value = '2'", json!({"filled":true})),
+        // One key goes and the other stays: the patch carries the whole new state.
+        ("<button id=t aria-expanded=true aria-pressed=true>x</button>", "t.removeAttribute('aria-pressed')", json!({"expanded":true})),
+        // Nothing is left to state. An absent field would read as unchanged.
+        ("<button id=t aria-expanded=true>x</button>", "t.removeAttribute('aria-expanded')", json!({})),
+    ] {
+        let mut e = page_with(markup);
+        let before = e.call("scene_query", &json!({"compact":true}));
+        let run = format!("const t = document.getElementById('t'); {change}");
+        turns(&mut e, &[&run]);
+        let patch = e.call("scene_query", &json!({"sinceSceneId":before["sceneId"]}));
+        let changed = row(&patch, "changed", "#t");
+        assert_eq!(changed["state"], state, "{change}: {patch}");
+        assert!(changed["box"].is_null() && changed["name"].is_null(), "{change}: {patch}");
+        assert_eq!(patch["contentChanged"], true, "{change}");
+        let same = e.call("scene_query", &json!({"sinceSceneId":patch["sceneId"]}));
+        assert_eq!(same["changed"], json!([]));
+    }
+}
+
+#[test]
+fn typing_fills_a_field() {
+    let mut e = page_with("<input id=t type=password>");
+    let typed = json!({"action":"type","locator":"#t","text":"private"});
+    assert_eq!(node(&mut e, "#t")["state"], json!({"filled":false}));
+    assert_eq!(e.call("preview_act", &typed)["value"], true);
+    assert_eq!(node(&mut e, "#t")["state"], json!({"filled":true}));
+}
+
+#[test]
+fn a_document_id_lasts_as_long_as_the_document() {
+    let (mut site, _) = Site::open("document", &[("index.html", "<button id=b>Go</button>")]);
+    let e = &mut site.1;
+    let id = |e: &mut EngineState, args: Value| {
+        let id = e.call("scene_query", &args)["documentId"].clone();
+        assert!(id.as_str().is_some_and(|id| !id.is_empty()), "{args}");
+        id
+    };
+    let first = id(e, json!({}));
+    let old = e.call("scene_query", &json!({"compact":true}))["sceneId"].clone();
+    turns(e, &["document.body.prepend('text')"]);
+    assert_eq!(id(e, json!({"compact":true})), first);
+    assert_eq!(id(e, json!({"sinceSceneId":old})), first);
+    assert!(e.call("scene_seek", &json!({"step":0}))["error"].is_null());
+    assert_eq!(id(e, json!({})), first);
+    e.call("scene_seek", &json!({"step":1}));
+
+    assert!(e.call("tab_fork", &json!({"newTabId":"copy"}))["error"].is_null());
+    let mut seen = vec![first, id(e, json!({"tabId":"copy"}))];
+    let stale = json!({"tabId":"copy","sinceSceneId":old});
+    assert_eq!(e.call("scene_query", &stale)["code"], "unknown_scene");
+    for (load, args) in [
+        ("preview_reload", json!({})),
+        (
+            "preview_navigate",
+            json!({"url":"kit://app/index.html?again"}),
+        ),
+        ("preview_back", json!({})),
+    ] {
+        let old = e.call("scene_query", &json!({}))["sceneId"].clone();
+        let key = node(e, "#b")["nodeKey"].as_str().unwrap().to_owned();
+        assert!(e.call(load, &args)["error"].is_null(), "{load}");
+        let patch = e.call("scene_query", &json!({"sinceSceneId":old}));
+        assert_eq!(patch["code"], "unknown_scene", "{load}");
+        seen.push(id(e, json!({})));
+        // The same page loaded again has the same button. The old reference must not reach it.
+        let click = json!({"action":"click","locator":format!("scene-node={key}")});
+        assert_eq!(
+            e.call("preview_act", &click)["code"],
+            "stale_target",
+            "{load}"
+        );
+        assert_ne!(node(e, "#b")["nodeKey"], key, "{load}");
+        // The locator a page author would write still finds it, and history rebuilds its key.
+        let key = node(e, "#b")["nodeKey"].clone();
+        assert_eq!(
+            e.call("preview_act", &json!({"action":"click","locator":"#b"}))["value"],
+            true
+        );
+        assert!(
+            e.call("scene_seek", &json!({"step":0}))["error"].is_null(),
+            "{load}"
+        );
+        assert_eq!(node(e, "#b")["nodeKey"], key, "{load}");
+    }
+    for (i, id) in seen.iter().enumerate() {
+        assert!(!seen[..i].contains(id), "{seen:?}");
+    }
+}
+
+#[test]
+fn a_row_given_to_another_item_makes_its_button_stale() {
+    let row = |n| {
+        format!("<div><span id=s{n}>Item {n}</span><p><button id=b{n}>Delete</button><button id=c{n}>Delete</button></p></div>")
+    };
+    let mut e = page_with(&format!(
+        "<h1 id=h>List</h1>{}{}<button id=only>Add</button>",
+        row(1),
+        row(2)
+    ));
+    let seen = e.call("scene_query", &json!({"compact":true}))["sceneId"].clone();
+    let act = |e: &mut EngineState, id: &str| {
+        e.call(
+            "preview_act",
+            &json!({"action":"click","locator":format!("scene-node=#{id}"),"sceneId":seen}),
+        )
+    };
+    let set = |e: &mut EngineState, id: &str, text: &str| {
+        turns(
+            e,
+            &[&format!(
+                "document.getElementById('{id}').textContent = '{text}'"
+            )],
+        );
+    };
+    // Text outside the row, and in the other row, leaves the reference good.
+    set(&mut e, "h", "Lists");
+    set(&mut e, "s2", "Item 8");
+    assert_eq!(act(&mut e, "b1")["value"], true);
+    // Nothing else reads like Add, so only its own row is compared.
+    assert_eq!(act(&mut e, "only")["value"], true);
+    set(&mut e, "s1", "Item 9");
+    let stale = act(&mut e, "b1");
+    assert_eq!(stale["code"], "stale_target", "{stale}");
+    assert_eq!(
+        stale["error"],
+        "Target's surroundings have changed since that observation"
+    );
+    // The two buttons of a row read alike. What they share is the row, and it has changed.
+    assert_eq!(act(&mut e, "c1")["code"], "stale_target");
+    assert_eq!(act(&mut e, "b2")["code"], "stale_target");
+    set(&mut e, "s1", "Item 1");
+    set(&mut e, "s2", "Item 2");
+    assert_eq!(act(&mut e, "c1")["value"], true);
+}
+
+#[test]
+fn an_action_can_name_the_observation_it_came_from() {
+    let mut e = page_with(
+        "<ul><li id=item><button id=b aria-pressed=false>Archive A</button></li></ul><p>Text</p>",
+    );
+    turns(&mut e, &[HITS]);
+    let act = |e: &mut EngineState, args: Value| {
+        turns(e, &["window.hit = null"]);
+        let mut call = json!({"action":"click","locator":"scene-node=#b"});
+        call.as_object_mut()
+            .unwrap()
+            .extend(args.as_object().unwrap().clone());
+        let before = e.call("scene_timeline", &json!({}))["lastStep"].clone();
+        let r = e.call("preview_act", &call);
+        let after = e.call("scene_timeline", &json!({}))["lastStep"].clone();
+        let hit = turns(e, &["return window.hit"]);
+        assert_eq!(r["error"].is_null(), !hit.is_null(), "{args}: {r}");
+        assert_eq!(r["error"].is_null(), before != after, "{args}: {r}");
+        r
+    };
+    let seen = e.call("scene_query", &json!({"compact":true}))["sceneId"].clone();
+    // Moving the target, or changing something else, does not matter.
+    turns(
+        &mut e,
+        &["document.body.prepend('Above', document.createElement('hr'))"],
+    );
+    for locator in ["scene-node=#b", "aria-ref=#b"] {
+        let r = act(&mut e, json!({"sceneId":seen,"locator":locator}));
+        assert_eq!(r["value"], true, "{r}");
+    }
+    // Anything the caller chose the target by does, and undoing it makes the reference good.
+    for (change, undo) in [
+        ("b.textContent = 'Archive B'", "b.textContent = 'Archive A'"),
+        (
+            "b.setAttribute('aria-pressed', 'true')",
+            "b.setAttribute('aria-pressed', 'false')",
+        ),
+        ("b.setAttribute('role', 'tab')", "b.removeAttribute('role')"),
+        ("b.disabled = true", "b.disabled = false"),
+        ("b.hidden = true", "b.hidden = false"),
+    ] {
+        let run = |code| format!("const b = document.getElementById('b'); {code}");
+        turns(&mut e, &[&run(change)]);
+        let r = act(&mut e, json!({"sceneId":seen}));
+        assert_eq!(r["code"], "stale_target", "{change}: {r}");
+        turns(&mut e, &[&run(undo)]);
+        assert_eq!(
+            act(&mut e, json!({"sceneId":seen}))["value"],
+            true,
+            "{undo}"
+        );
+    }
+    // The compact row of a plain container has no name, but the item in it has changed.
+    let item = json!({"sceneId":seen,"locator":"scene-node=#item"});
+    assert_eq!(act(&mut e, item.clone())["value"], true);
+    turns(
+        &mut e,
+        &["document.getElementById('b').textContent = 'Archive C'"],
+    );
+    assert_eq!(act(&mut e, item)["code"], "stale_target");
+    assert_eq!(act(&mut e, json!({}))["value"], true);
+
+    // The key was not in that observation, or is not on the page.
+    turns(&mut e, &["const n = document.createElement('button'); n.id = 'new'; n.textContent = 'New'; document.body.append(n)"]);
+    let new = json!({"sceneId":seen,"locator":"scene-node=#new"});
+    assert_eq!(act(&mut e, new)["code"], "stale_target");
+    for locator in [
+        "scene-node=#gone",
+        "aria-ref=#gone",
+        "scene-node=",
+        "aria-ref=e1-2",
+    ] {
+        let r = act(&mut e, json!({"locator":locator}));
+        assert_eq!(r["error"], "Missing or stale target", "{locator}");
+        assert_eq!(r["code"], "stale_target", "{locator}");
+        assert_eq!(
+            act(&mut e, json!({"locator":locator,"sceneId":seen}))["code"],
+            "stale_target"
+        );
+        let show = json!({"locator":locator,"action":"scroll"});
+        assert_eq!(e.call("preview_act", &show)["code"], "stale_target");
+    }
+    // A selector that matches nothing is not a stale reference.
+    assert_eq!(
+        act(&mut e, json!({"locator":"#gone"}))["code"],
+        "operation_failed"
+    );
+
+    // Unknown, or from another tab.
+    assert_eq!(
+        act(&mut e, json!({"sceneId":"sc_999999"}))["code"],
+        "stale_target"
+    );
+    assert!(e.call("tab_fork", &json!({"newTabId":"copy"}))["error"].is_null());
+    let other = e.call("scene_query", &json!({"tabId":"copy"}))["sceneId"].clone();
+    assert_eq!(
+        act(&mut e, json!({"sceneId":other}))["code"],
+        "stale_target"
+    );
+    let now = e.call("scene_query", &json!({}))["sceneId"].clone();
+    let copy = json!({"action":"click","locator":"scene-node=#b","tabId":"copy","sceneId":now});
+    assert_eq!(e.call("preview_act", &copy)["code"], "stale_target");
+
+    // Only a reference can go stale.
+    for args in [
+        json!({"locator":"#b"}),
+        json!({"locator":"button"}),
+        json!({"locator":null,"x":20,"y":20}),
+        json!({"locator":null,"action":"scroll","deltaY":5}),
+        json!({"sceneId":7}),
+    ] {
+        let mut call = json!({"sceneId":now});
+        call.as_object_mut()
+            .unwrap()
+            .extend(args.as_object().unwrap().clone());
+        assert_eq!(act(&mut e, call)["code"], "invalid_arguments", "{args}");
+    }
+    // Every action is checked, not only a click.
+    turns(
+        &mut e,
+        &["document.getElementById('b').textContent = 'Archive D'"],
+    );
+    for action in ["hover", "double_click", "right_click", "type", "scroll"] {
+        let call = json!({"action":action,"text":"x","locator":"scene-node=#b","sceneId":seen});
+        assert_eq!(act(&mut e, call)["code"], "stale_target", "{action}");
+    }
+
+    // A reload ends every reference to the old document.
+    e.call("preview_reload", &json!({}));
+    let r = e.call(
+        "preview_act",
+        &json!({"action":"click","locator":"scene-node=#b","sceneId":now}),
+    );
+    assert_eq!(r["code"], "stale_target");
+}
+
+#[test]
+fn an_observation_expires_and_a_live_clock_still_runs_first() {
+    let mut e = page_with("<button id=b>Go</button>");
+    let click = |seen: &Value| json!({"action":"click","locator":"scene-node=#b","sceneId":seen});
+    let seen = e.call("scene_query", &json!({}))["sceneId"].clone();
+    for _ in 0..=MAX_SCENES {
+        step(&mut e, 1.);
+    }
+    assert_eq!(e.call("preview_act", &click(&seen))["code"], "stale_target");
+
+    // What the page does before the click counts, as it does without a sceneId.
+    let mut e = EngineState::new();
+    e.call("preview_open", &json!({"url":"about:blank","clock":"live"}));
+    turns(
+        &mut e,
+        &["document.body.innerHTML = '<button id=b>A</button>'"],
+    );
+    let seen = e.call("scene_query", &json!({}));
+    let later = "setTimeout(() => document.getElementById('b').textContent = 'B', 20)";
+    turns(&mut e, &[later]);
+    std::thread::sleep(Duration::from_millis(40));
+    assert_eq!(
+        e.call("preview_act", &click(&seen["sceneId"]))["code"],
+        "stale_target"
+    );
+}

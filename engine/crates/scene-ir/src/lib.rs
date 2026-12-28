@@ -239,6 +239,9 @@ pub struct StyleSource {
 
 pub type StyleSources = BTreeMap<String, Arc<StyleSource>>;
 
+/// Expanded, pressed, checked, selected and filled, each only where the page states it.
+pub type NodeState = serde_json::Map<String, serde_json::Value>;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SceneNode {
     pub id: usize,
@@ -248,6 +251,11 @@ pub struct SceneNode {
     pub tag: String,
     pub role: String,
     pub name: String,
+    /// The page wrote the name itself. It was not gathered from descendants.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub labelled: bool,
+    #[serde(default, skip_serializing_if = "NodeState::is_empty")]
+    pub state: NodeState,
     pub box_rect: Rect,
     pub clip: Rect,
     #[serde(rename = "paintOrder")]
@@ -457,6 +465,9 @@ impl SceneFrame {
                     "disabled": n.disabled,
                 });
                 let map = obj.as_object_mut().expect("object");
+                if !n.state.is_empty() {
+                    map.insert("state".into(), n.state.clone().into());
+                }
                 if let Some(t) = &n.text {
                     map.insert("text".into(), serde_json::to_value(t).unwrap_or(serde_json::Value::Null));
                 }
@@ -1332,6 +1343,8 @@ mod tests {
                 "generic".into()
             },
             name: key.into(),
+            labelled: false,
+            state: Default::default(),
             box_rect: rect,
             clip: Rect {
                 x: 0.0,
