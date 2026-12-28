@@ -54,6 +54,24 @@ test "the text of a check begins with its status and loses nothing" {
     assert result.get_field("isError")?.is_none()
 }
 
+test "every tool says what it can do and every code is named once" {
+    for macos in [true, false] {
+        for item in registry.platform_entries(macos) {
+            let hints = std.json.Cursor.new(item.tool.schema_for_version(item.domain, item.version)).field("annotations")?
+            assert hints.field("openWorldHint")?.kind()? is .Bool
+            assert hints.field("readOnlyHint")?.as_bool()? == hints.get_field("destructiveHint")?.is_none()
+            assert !item.tool.description.is_empty()
+        }
+    }
+    let codes = std.json.Cursor.new(kit.catalog()).index(0)?.field("_meta")?.field("codes")?
+    let last = ""
+    for (code, meaning) in contract.codes() {
+        assert code > last && !meaning.is_empty()
+        assert codes.next_elem()?.unwrap_or(std.json.Cursor.new("0")).as_str()? == code
+        last = code.clone()
+    }
+}
+
 test "MCP removes only the inline payload and preserves equal strings and session bytes" {
     let response = r#"{"title":"café","text":"YWJj","screenshot":{"width":3,"data": "YWJj","mimeType":"image/png","height":2},"other":{"data":"YWJj"}}"#
     let reply = kit.finish("1", response, true)
