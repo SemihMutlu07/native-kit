@@ -1,0 +1,48 @@
+#import <AppKit/AppKit.h>
+#import <objc/runtime.h>
+
+// Loaded into a Dormer session by tests/quiet.py. The session gets a clipboard of the test's own in place
+// of the real one, so no test reads, writes or loses what the owner copied. Writes a line to DORMER_TEST_LOG
+// for each thing an outside probe cannot see: a change of that clipboard, a key window and a child window.
+static void Note(const char *line) {
+    FILE *log = fopen(getenv("DORMER_TEST_LOG"),"a");
+    if (!log) abort();
+    fprintf(log,"%s\n",line);
+    fclose(log);
+}
+
+__attribute__((constructor)) static void Begin(void) {
+    if (!getenv("DORMER_TEST_LOG")) return;
+    @autoreleasepool {
+        NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
+        [board setString:@"copied by the owner" forType:NSPasteboardTypeString];
+        Method named = class_getClassMethod(NSPasteboard.class,@selector(pasteboardWithName:));
+        NSPasteboard *(*lookup)(id, SEL, NSString *) = (void *)method_getImplementation(named);
+        method_setImplementation(named,imp_implementationWithBlock(^(id type, NSString *name) {
+            return [name isEqual:NSPasteboardNameGeneral] ? board : lookup(type,@selector(pasteboardWithName:),name);
+        }));
+        method_setImplementation(class_getClassMethod(NSPasteboard.class,@selector(generalPasteboard)),
+            imp_implementationWithBlock(^(id type) { (void)type; return board; }));
+        // WebKit stops drawing a tab whose window the owner's windows happen to cover. A test must not depend on that.
+        class_addMethod(NSClassFromString(@"DMRTabWindow"),@selector(occlusionState),
+            imp_implementationWithBlock(^(id window) { (void)window; return NSWindowOcclusionStateVisible; }),"Q@:");
+        [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:nil
+            usingBlock:^(NSNotification *note) { (void)note; Note("key window"); }];
+        Method attach = class_getInstanceMethod(NSWindow.class,@selector(addChildWindow:ordered:));
+        void (*add)(id, SEL, NSWindow *, NSWindowOrderingMode) = (void *)method_getImplementation(attach);
+        method_setImplementation(attach,imp_implementationWithBlock(^(id window, NSWindow *child, NSWindowOrderingMode place) {
+            // A menu has windows inside its own. Whether one shows is for the outside probe.
+            if ([window isKindOfClass:NSClassFromString(@"DMRTabWindow")]) Note("child window");
+            add(window,@selector(addChildWindow:ordered:),child,place);
+        }));
+        __block NSInteger count = board.changeCount;
+        [NSThread detachNewThreadWithBlock:^{
+            for (;; usleep(5000)) @autoreleasepool {
+                if (board.changeCount == count) continue;
+                count = board.changeCount;
+                Note("clipboard changed");
+            }
+        }];
+        atexit_b(^{ [board releaseGlobally]; });
+    }
+}
